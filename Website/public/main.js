@@ -1,4 +1,4 @@
-import { validEmail, join } from './waitlist.js'
+import { validEmail, join, waitlistLive } from './waitlist.js'
 
 const form = document.querySelector('#waitlist')
 const email = form.elements.email
@@ -34,6 +34,10 @@ form.addEventListener('submit', async event => {
     feedback.textContent = 'Enter a valid email address.'
     email.setAttribute('aria-invalid','true')
     email.focus()
+    return
+  }
+  if (!waitlistLive) {
+    feedback.textContent = 'Preview only. No email was saved.'
     return
   }
   const controller = new AbortController()

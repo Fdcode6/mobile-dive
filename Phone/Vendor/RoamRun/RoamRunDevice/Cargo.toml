@@ -35,3 +35,7 @@ opt-level = "s"
 # release of idevice has them.
 [patch.crates-io]
 idevice = { git = "https://github.com/mh-mobile/idevice", rev = "89cdb2409643deabab99999286b4c4d091c7c068" }
+
+# Keep host proc-macro metadata intact for dyld on macOS 27 with Rust 1.95.
+[profile.release.build-override]
+strip = "none"

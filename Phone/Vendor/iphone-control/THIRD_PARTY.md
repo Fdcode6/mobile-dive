@@ -1,6 +1,6 @@
 # 第三方组件
 
-本项目自己的代码以 MIT 发布。下列组件保留各自的许可证。详细分析见 [docs/licensing.md](docs/licensing.md)。
+本项目自己的代码以 MIT 发布。下列组件保留各自的许可证。详细分析见 [docs/licensing.md](https://github.com/Derrors/iphone-control/blob/d4c72219e7d0aae7b886983ad5c34e9d4fddb757/docs/licensing.md)。
 
 | 组件 | 版本 / 提交 | 许可证 | 引入方式 | 改动 |
 |---|---|---|---|---|

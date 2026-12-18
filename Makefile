@@ -42,7 +42,7 @@ live: build/$(NAME)
 	sleep 2
 	$< --timing --panel --demo
 
-install: live-mac
+install: build/$(NAME)
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 $< "$(DESTDIR)$(BINDIR)/$(NAME)"
 

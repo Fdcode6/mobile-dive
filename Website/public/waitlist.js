@@ -11,7 +11,13 @@ export async function entry(email) {
     updateTransforms: [{ fieldPath: 'lastRequestedAt', setToServerValue: 'REQUEST_TIME' }]
   }
 }
+// Keep local previews and forks from submitting to the production waitlist.
+// This protects contributors from mistakes. Firestore rules control access.
+export const waitlistLive = ['https://mobile-dive.web.app', 'https://mobile-dive.firebaseapp.com']
+  .includes(globalThis.location?.origin)
+
 export async function join(email, signal) {
+  if (!waitlistLive) throw new Error('Waitlist disabled in preview')
   if (!validEmail(email)) throw new Error('Invalid address')
   const write = await entry(email)
   const res = await fetch('https://firestore.googleapis.com/v1/' + base + ':commit', {

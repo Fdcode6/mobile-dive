@@ -24,7 +24,7 @@ Firestore rules validate the fields and require the lowercase email's SHA-256 di
 
 ## Local preview and publishing
 
-Run the following command from this directory to view the site at http://127.0.0.1:8878. The form writes to the live database, so use a reserved example.com address for tests and clean it up afterward.
+Run the following command from this directory to view the site at http://127.0.0.1:8878. The waitlist form validates addresses locally and skips submission outside the production hosting origins. Use a made-up address such as `preview@example.com` in local tests.
 
 ```sh
 python3 -m http.server 8878 --directory public --bind 127.0.0.1
