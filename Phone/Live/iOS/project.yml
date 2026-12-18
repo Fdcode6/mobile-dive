@@ -1,0 +1,42 @@
+name: SkydiveLive
+options:
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  SkydiveLive:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: ../Shared
+        excludes:
+          - Tests
+          - "**/*.md"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.pallavag.skydive.live
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "11"
+        ENABLE_DEBUG_DYLIB: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Mobile Dive
+        CFBundleName: Mobile Dive
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Mobile Dive sends your voice to Skydive on your paired Mac while you share your screen.
+        NSCameraUsageDescription: Scan the pairing code on your Mac to set up live iPhone control.
+        NSLocalNetworkUsageDescription: Find your paired Mac on Wi-Fi to share the iPhone screen and voice during a session.
+        NSBonjourServices: ["_mobiledive._tcp"]
+        UIBackgroundModes: [audio, screen-capture]
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false

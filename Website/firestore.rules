@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /waitlist/{addressKey} {
+      function validEmail(email) {
+        return email is string
+          && email.size() <= 254
+          && email == email.lower()
+          && email.matches("^[a-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}@[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\\.[a-z]{2,63}$")
+          && !email.matches('^\\..*|.*\\.\\..*|.*\\.@.*');
+      }
+      function validEntry() {
+        let entry = request.resource.data;
+        return entry.keys().hasOnly(['email', 'lastRequestedAt'])
+          && validEmail(entry.email)
+          && addressKey == hashing.sha256(entry.email).toHexString().lower()
+          && entry.lastRequestedAt == request.time;
+      }
+      allow create: if validEntry();
+      // A repeat request can only refresh its own timestamp. The first signup
+      // stays in the document's createTime. Never return subscriber data.
+      allow update: if validEntry() && request.resource.data.email == resource.data.email;
+      allow read, delete: if false;
+    }
+  }
+}

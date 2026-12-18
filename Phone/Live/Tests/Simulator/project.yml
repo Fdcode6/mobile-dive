@@ -1,0 +1,48 @@
+name: AnswerLab
+options:
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    TARGETED_DEVICE_FAMILY: "1"
+    SWIFT_VERSION: "5.0"
+    SUPPORTED_PLATFORMS: iphonesimulator
+    ENABLE_DEBUG_DYLIB: NO
+targets:
+  AnswerLab:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.localtesting.mdanswer.SUFFIX
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: LIVE_LINK_TEST
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Lab.plist
+      properties:
+        CFBundleDisplayName: Mobile Dive QA
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+  LabUI:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UI]
+    dependencies:
+      - target: AnswerLab
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.localtesting.mdanswer.SUFFIX.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AnswerLab
+schemes:
+  AnswerLab:
+    build:
+      targets:
+        AnswerLab: all
+        LabUI: [test]
+    test:
+      targets: [LabUI]

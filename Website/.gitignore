@@ -1,0 +1,11 @@
+.firebase/
+.taste-skill/
+firebase-debug*.log
+node_modules/
+.DS_Store
+
+cue.wav
+art/canopy.png
+art/*.blend1
+
+/public/updates/*.zip

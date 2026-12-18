@@ -1,0 +1,8 @@
+[package]
+name = "skydive-video"
+version = "0.5.1"
+license = "MIT"
+edition = "2024"
+publish = false
+[lib]
+path = "media.rs"

@@ -1,0 +1,25 @@
+/* Keep OFL.txt with this file. */
+:root { --taste-gap-anybody: -0.01em; }
+.ts-title {
+  font-family: "Anybody", system-ui, sans-serif;
+  font-weight: 490;
+  letter-spacing: var(--taste-gap-anybody);
+  line-height: 1.04;
+  font-stretch: 75%;
+  word-spacing: .025em;
+}
+@font-face {
+  font-family: "Figtree";
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+  src: url("figtree.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Anybody";
+  font-weight: 100 900;
+  font-style: normal;
+  font-stretch: 50% 150%;
+  font-display: swap;
+  src: url("anybody.woff2") format("woff2");
+}

@@ -1,0 +1,5 @@
+.privacy{width:min(100% - 44px,695px);margin:clamp(54px,8vw,115px) auto;padding:0;display:block;text-align:left}
+.privacy h1{display:block;font-family:Figtree,system-ui,sans-serif;font-size:clamp(39px,5vw,63px);line-height:1.06;letter-spacing:-.045em;font-weight:620;margin:0 0 28px}
+.privacy h2{font-size:clamp(24px,3vw,30px);letter-spacing:-.025em;font-weight:600;margin:44px 0 18px}
+.privacy p{font-size:clamp(17px,1.4vw,19px);line-height:1.55;letter-spacing:-.01em;color:#c8c5c8;margin:16px 0}
+.privacy a,#privacy a{color:#ff927e;text-decoration:underline;text-underline-offset:3px}

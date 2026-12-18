@@ -1,0 +1,32 @@
+{
+  "firestore": {
+    "database": "(default)",
+    "rules": "firestore.rules"
+  },
+  "hosting": {
+    "public": "public",
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "headers": [
+      {"source": "**", "headers": [
+        {"key":"X-Content-Type-Options","value":"nosniff"},
+        {"key":"Referrer-Policy","value":"no-referrer"},
+        {"key":"Permissions-Policy","value":"camera=(), microphone=(), geolocation=(), payment=()"},
+        {"key":"Content-Security-Policy","value":"default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://firestore.googleapis.com; media-src 'self'; manifest-src 'self'; frame-ancestors 'none'; object-src 'none'"},
+        {"key":"Cache-Control","value":"public, max-age=0, must-revalidate"}
+      ]},
+      {"source": "/updates/*.zip", "headers": [
+        {"key":"Content-Type","value":"application/zip"},
+        {"key":"Cache-Control","value":"public, max-age=31536000, immutable"}
+      ]},
+      {"source": "/updates/appcast.xml", "headers": [
+        {"key":"Content-Type","value":"application/xml; charset=utf-8"},
+        {"key":"Cache-Control","value":"no-cache, no-transform"}
+      ]},
+      {"source": "**/*.@(webp|jpg|png|mp4|woff2|svg)", "headers": [
+        {"key":"Cache-Control","value":"public, max-age=86400, stale-while-revalidate=86400"}
+      ]}
+    ]
+  }
+}
