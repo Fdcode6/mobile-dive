@@ -38,4 +38,26 @@ sdk=$(sh Phone/Live/Build/sparkle.sh)
 xcrun swift Phone/Live/Build/CheckUpdate.swift "$MAC/Contents/Info.plist" "$STAGE"
 ```
 
-Never edit the signed XML. Copy the verified ZIP and appcast together into the site's `public/updates/`. Update both Mac links in `public/download.html`. Preserve earlier release URLs. See the website deployment guide. Download the published XML and ZIP into an empty directory and repeat the verification with the downloaded app plist. Also validate Gatekeeper, the ticket and the privacy page. An older build without Sparkle needs a one-time manual install.
+Never edit the signed XML. Copy the verified ZIP and appcast together into the site's `public/updates/`. Point both Mac links in `public/download.html` at the corresponding Vercel disk image. Preserve earlier release URLs. See the website deployment guide. Download the published XML and ZIP into an empty directory and repeat the verification with the downloaded app plist. Also validate Gatekeeper, the ticket and the privacy page. An older build without Sparkle needs a one-time manual install.
+
+## Finder disk image
+
+Use the verified Sparkle ZIP as the input so that initial installs and updates contain identical application code. The packaging tools run only on the release Mac.
+
+```sh
+tools=Phone/Live/Build/DiskImage
+python3 -m venv build/dmg-tools
+. build/dmg-tools/bin/activate
+python3 -m pip install -r "$tools/requirements.txt"
+sh "$tools/make.sh" "$ZIP" "$DMG"
+sh "$tools/check.sh" "$DMG" "$ZIP"
+asc notarization submit --file "$DMG" --wait
+# Confirm Accepted and match the Apple log's SHA-256 to the submitted DMG before stapling.
+xcrun stapler staple "$DMG"
+xcrun stapler validate "$DMG"
+sh "$tools/check.sh" "$DMG" "$ZIP"
+```
+
+For a local signing identity, set `DEVELOPER_ID_APPLICATION` to its name before packaging. The initial 1.0 build 11 DMG contains a cloud-signed Developer ID app and a stapled Apple ticket for the submitted disk image. The outer image has no separate Developer ID signature. Apple's [cloud signing guidance](https://developer.apple.com/forums/thread/799215) explains the distinction. An explicit primary-signature assessment on the container therefore reports no usable signature. Always verify the copied app itself and the notarization ticket.
+
+Keep the .app filename unchanged. Adding Finder metadata to hide the extension breaks strict signature checks. Compare the hosted file to the **post-staple** checksum and verify a normal Chrome download opens the drag-to-Applications window. See [hosting steps](../../../Website/README.md).

@@ -9,3 +9,4 @@ art/canopy.png
 art/*.blend1
 
 /public/updates/*.zip
+/installers/*.dmg

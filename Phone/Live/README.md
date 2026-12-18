@@ -6,7 +6,7 @@ Start with **both devices unlocked and on the same Wi-Fi**. You need an iPhone r
 
 [Mac download](https://mobile-dive.web.app/download#mac) · [iPhone TestFlight](https://testflight.apple.com/join/v1aUvTQM) · [iPhone guide](iOS/README.md) · [Agent guide](../agent.md) · [Build from source](#build-locally)
 
-Download the ZIP on Mac, unzip it and drag Mobile Dive into Applications. The welcome code opens the iPhone download in Camera. If you started on iPhone, share the Mac link from the first setup step or Settings. After pairing, the Mac app checks for signed updates automatically.
+Open the DMG on Mac and drag Mobile Dive into Applications. The welcome code opens the iPhone download in Camera. If you started on iPhone, share the Mac link from the first setup step or Settings. After pairing, the Mac app checks for signed updates automatically.
 
 ## First session
 

@@ -23,9 +23,9 @@ function show(device) {
   for (const input of devices) input.checked = input.value === device
 
   action.href = link
-  action.querySelector('span').textContent = device === 'mac' ? 'Download Mac' : 'Join TestFlight'
+  action.querySelector('span').textContent = device === 'mac' ? 'Download DMG' : 'Join TestFlight'
   notice.textContent = device === 'mac'
-    ? 'Apple silicon · Unzip and move to Applications.'
+    ? 'Apple silicon · 9 MB DMG · macOS 26+'
     : 'Install TestFlight first, then join the beta.'
 
   send.hidden = false
