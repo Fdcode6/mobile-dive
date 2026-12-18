@@ -6,6 +6,20 @@ A fresh connection and a handoff are separate experiments. Build 10 retained an 
 
 The Mac's [connection implementation](../../../Vendor/RoamRun/RoamRunDevice/src/lib.rs) uses two connections. First it verifies the already-paired peer through RemotePairing. Apple then assigns a second endpoint for the authenticated tunnel. The remote media link authenticates the two Mobile Dive apps separately. Working audio, a reachable VPN peer or a successful TCP connect alone cannot substitute for either Apple step.
 
+## Physical test on iOS 27.3
+
+A temporary development app used this diagnostic on an iPhone 18 Pro alongside Mobile Dive build 10. The labels reflected the network state selected by the tester. The app stored only the outcome labels, which we verified from its container before uninstalling it.
+
+| Origin | iPhone network | Fresh greeting |
+| --- | --- | --- |
+| Dive Check on the phone | Wi-Fi | Both local IP families connected, then closed |
+| Dive Check on the phone | 5G | Both connected, then closed |
+| Dive Check with nearby discovery | Cellular, Wi-Fi disconnected | Both connected, then closed on two attempts |
+| Paired Mac over Tailscale | Cellular | Connection refused |
+| Paired Mac over Tailscale | Back on Wi-Fi | Valid Apple handshake response |
+
+The Mac received a reply with the same greeting bytes and parser as the app. This makes a malformed greeting less likely. The phone's local connections closed before a usable response. This does not establish the cause of closure. The Mac's existing control session recovered after a two-second interruption without incrementing its connection count. That is a successful handoff, not a fresh tunnel.
+
 ## Private experiment
 
 This directory is excluded from normal app builds. To run the synthetic tests on a Mac and generate a disposable iOS development project, run these commands at the root of this checkout.
@@ -15,9 +29,11 @@ sh Phone/Live/Tests/Cellular/test.sh
 sh Phone/Live/Tests/Cellular/build.sh
 ```
 
-The second command prints the staging path. Set LAB_TEAM to the existing development team to sign using local profiles. The script does not install or upload. The debug build uses the same Mobile Dive app ID and would replace the installed copy. Install only on the intended test device with approval. Avoid replacing a TestFlight installation inadvertently.
+The second command prints a temporary project path. It builds the standalone Dive Check app by default. To sign it using a local development profile, supply `LAB_TEAM` and a separate `LAB_BUNDLE_ID`. The script never installs or uploads. Open Dive Check, choose the button that matches the network state, and keep it in the foreground. If iOS asks for Local Network access during nearby discovery, repeat the trial after approving. Uninstall the temporary app after testing.
 
-In Settings → Control diagnostics, each manual test sends only the ordinary first handshake message from the pinned [idevice implementation](https://github.com/mh-mobile/idevice/tree/89cdb2409643deabab99999286b4c4d091c7c068/idevice/src/remote_pairing) to this phone's two loopback addresses at port 49152. Recheck the port against the Mac on Wi-Fi after a reboot before interpreting a negative result. The test never sends a proof, starts pairing, transfers a key or opens a tunnel. It discards the response. The second button briefly enables [Apple peer-to-peer discovery](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api) for the existing Mobile Dive Bonjour service. It creates no hotspot and needs no new entitlement. This is an experiment in radio state, with no evidence yet that it changes RemotePairing availability.
+For the integrated panel only, use `sh Phone/Live/Tests/Cellular/build.sh --in-app`. That variant shares the Mobile Dive app ID, so installing it would replace the existing copy. Its panel is under Settings → Control diagnostics.
+
+In both variants, each manual test sends only the ordinary first handshake message from the pinned [idevice implementation](https://github.com/mh-mobile/idevice/tree/89cdb2409643deabab99999286b4c4d091c7c068/idevice/src/remote_pairing) to this phone's two loopback addresses at port 49152. Recheck the port against the Mac on Wi-Fi after a reboot before interpreting a negative result. The test never sends a proof, starts pairing, transfers a key or opens a tunnel. It discards the response. The second button briefly enables [Apple peer-to-peer discovery](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api) for the existing Mobile Dive Bonjour service. It creates no hotspot and needs no new entitlement. This is an experiment in radio state, with no evidence yet that it changes RemotePairing availability.
 
 | Trial | What to check |
 | --- | --- |
