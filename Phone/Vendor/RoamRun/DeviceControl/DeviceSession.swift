@@ -340,6 +340,17 @@ public final class DeviceSession: @unchecked Sendable {
         }) ?? 0
     }
 
+    /// Best-effort orientation for a manual viewer. Never opens/reopens a connection,
+    /// waits for another Swift operation, or retries an unknown answer. The existing
+    /// SpringBoard request has a five-second timeout; callers serialize it with input.
+    public func viewerOrientation() -> UInt8 {
+        guard lock.try() else { return 0 }
+        defer { lock.unlock() }
+        guard !closed, !broken, !refused, !another, let device else { return 0 }
+        guard (try? mayStart()) != nil else { return 0 }
+        return rr_device_way(device)
+    }
+
     /// The screen's size, asked on the connection a look holds: once, with nothing tried again for it.
     private static func screen(_ d: OpaquePointer) -> (width: Int, height: Int)? {
         guard let json = rr_device_screen(d) else { return nil }

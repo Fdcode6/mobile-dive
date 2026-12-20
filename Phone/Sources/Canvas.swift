@@ -13,7 +13,7 @@ final class PhoneVideo: @unchecked Sendable {
   private var lastDisplay = 0.0
   private var decoder = LiveDecoder()
   private var width = 0, height = 0, errors = 0
-  var show: ((CGImage) -> Void)?
+  var show: ((CGImage, FrameSpace) -> Void)?
   var failed: (() -> Void)?
   init(_ session: DeviceSession) { link = session }
   func stop() { lock.withLock { closed = true; latest = nil } }
@@ -33,16 +33,19 @@ final class PhoneVideo: @unchecked Sendable {
           }
           if rc < 0 || errors > 12 { break }
         }
-      } catch { stderrWrite("Stream unavailable. Trying still frames.\n") }
+      } catch { stderrWrite("Stream unavailable (\(error)). Trying still frames.\n") }
       if !ended {
         stderrWrite("Switching to still frames.\n")
         while !ended {
           do {
             let image = try link.look()
-            guard image.way == nil || image.way == 1 else { break }
-            DispatchQueue.main.async { if !self.ended { self.show?(image.image) } }
+            let space: FrameSpace = image.fellBack == nil ? .native : .upright(image.way)
+            DispatchQueue.main.async { if !self.ended { self.show?(image.image, space) } }
             Thread.sleep(forTimeInterval: 0.4)
-          } catch { break }
+          } catch {
+            stderrWrite("Still frame failed: \(error)\n")
+            break
+          }
         }
       }
       DispatchQueue.main.async { if !self.ended { self.failed?() } }
@@ -63,7 +66,7 @@ final class PhoneVideo: @unchecked Sendable {
     }
     guard let pixels, let image = try? LiveDecoder.image(pixels),
           let cropped = cut(image, to: (width, height)) else { return }
-    show?(cropped)
+    show?(cropped, .native)
   }
 
   func receive(_ data: Data) -> Bool {
@@ -134,6 +137,10 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
   var pending = 0, actions = 0
   var frames = 0
   var lastPicture = 0.0
+  private(set) var orientation = FrameOrientation()
+  var way: UInt8 { orientation.displayed?.way ?? 0 }
+  private var shown = (width: 0, height: 0)
+  private let fullHeight: CGFloat
   let freshness = VoiceFreshness()
   var voiceState = "Connecting"
   var inputEnabled = false {
@@ -148,6 +155,7 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     feed = PhoneVideo(session)
     let area = NSScreen.main!.visibleFrame
     let h = area.height - 28
+    fullHeight = h
     let w = round((h - 28) * 402 / 874)
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: w + 308, height: h),
@@ -177,16 +185,8 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     surface.layer?.masksToBounds = true
     surface.layer?.contentsGravity = .resize
     root.addSubview(surface)
-    surface.touch = { [weak self] a, b in
-      self?.send { session in
-        if hypot(a.x - b.x, a.y - b.y) < 0.016 {
-          try session.tap(x: a.x, y: a.y)
-        } else {
-          try session.swipe(from: (a.x, a.y), to: (b.x, b.y), milliseconds: 350)
-        }
-      }
-    }
-    feed.show = { [weak self] image in self?.display(image) }
+    surface.touch = { [weak self] a, b in self?.touch(from: a, to: b) }
+    feed.show = { [weak self] image, space in self?.display(image, space: space) }
     feed.failed = { [weak self] in self?.end("stream lost") }
   }
   func start() {
@@ -194,23 +194,59 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(nil)
     NSApp.activate(ignoringOtherApps: true)
-    if !voice { feed.begin() }
+    if !voice {
+      feed.begin()
+      watchTurn()
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 24) { [weak self] in
       if let self, !self.live { self.end("no picture") }
     }
   }
-  func display(_ image: CGImage) {
+  // Manual viewing only. Use the input queue so an orientation query cannot run inside
+  // an already accepted gesture. Inputs queued behind it still pass send's expiry check.
+  private func watchTurn() {
+    guard !ended, !voice else { return }
+    if pending == 0 {
+      queue.async { [weak self] in
+        guard let self, !self.feed.ended else { return }
+        let answer = self.feed.link.viewerOrientation()
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.observeOrientation(answer)
+          self.scheduleTurn()
+        }
+      }
+    } else { scheduleTurn() }
+  }
+  private func scheduleTurn() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watchTurn() }
+  }
+  func observeOrientation(_ answer: UInt8) {
+    guard !ended else { return }
+    orientation.observe(answer)
+  }
+  /// Fit the picture beside the panel: as tall as the window allows, narrower when it is wide.
+  private func layout(_ width: Int, _ height: Int) {
+    let area = (window.screen ?? NSScreen.main!).visibleFrame
+    let scale = min(max(1, fullHeight - 28) / CGFloat(height), max(1, area.width - 332) / CGFloat(width))
+    let w = round(CGFloat(width) * scale), h = round(CGFloat(height) * scale)
+    window.setContentSize(NSSize(width: w + 308, height: fullHeight))
+    surface.frame = NSRect(x: 294, y: round((fullHeight - h) / 2), width: w, height: h)
+    window.center()
+  }
+  func display(_ source: CGImage, space: FrameSpace = .native) {
     if ended { return }
-    guard image.width < image.height else {
-      end("turn phone upright")
-      return
+    let previous = orientation.displayed
+    guard let image = orientation.present(source, space: space,
+      swapLandscape: UserDefaults.standard.bool(forKey: "LiveSwapLandscape")) else { return }
+    if previous?.quarters != orientation.displayed?.quarters ||
+        shown.width != image.width || shown.height != image.height {
+      surface.down = nil
     }
-    if !live {
-      let height = surface.frame.height
-      let width = round(height * CGFloat(image.width) / CGFloat(image.height))
-      window.setContentSize(NSSize(width: width + 308, height: height + 28))
-      surface.frame.size.width = width
-      window.center()
+    ui.coordinateEnabled = orientation.displayed?.quarters != nil
+    if shown.width != image.width || shown.height != image.height {
+      shown = (image.width, image.height)
+      layout(image.width, image.height)
     }
     frames += 1
     lastPicture = now()
@@ -279,8 +315,18 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
       }
     }
   }
-  @objc func up() { send { try $0.swipe(from: (0.5, 0.32), to: (0.5, 0.71), milliseconds: 350) } }
-  @objc func down() { send { try $0.swipe(from: (0.5, 0.71), to: (0.5, 0.32), milliseconds: 350) } }
+  func touch(from a: CGPoint, to b: CGPoint) {
+    guard let frame = orientation.displayed,
+      let p = frame.native(a), let r = frame.native(b) else { return }
+    // Capture one displayed-frame transform before the asynchronous input runs.
+    let tap = hypot(a.x - b.x, a.y - b.y) < 0.016
+    send { session in
+      if tap { try session.tap(x: p.x, y: p.y) }
+      else { try session.swipe(from: (p.x, p.y), to: (r.x, r.y), milliseconds: 350) }
+    }
+  }
+  @objc func up() { touch(from: CGPoint(x: 0.5, y: 0.32), to: CGPoint(x: 0.5, y: 0.71)) }
+  @objc func down() { touch(from: CGPoint(x: 0.5, y: 0.71), to: CGPoint(x: 0.5, y: 0.32)) }
   @objc func enter() { send { try $0.type("\n") } }
   @objc func erase() { send { try $0.type("\u{8}") } }
   @objc func home() { send { try $0.press("home") } }
@@ -314,6 +360,9 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     feed.link.interrupt()
     window.orderOut(nil)
     surface.layer?.contents = nil
+    surface.down = nil
+    orientation = FrameOrientation()
+    ui.coordinateEnabled = false
     onEnd?(reason)
   }
 }

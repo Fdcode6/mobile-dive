@@ -16,7 +16,7 @@ build/iphone/skydive-mac-cli: $(SRC) $(PHONE_SWIFT) $(PHONE_LIB) $(wildcard $(EN
 	codesign --force --sign - --identifier io.github.pallavag.skydive-mac-cli.iphone $@.new
 	mv $@.new $@
 
-phone-test: iphone
+phone-test: iphone orientation-test
 	cd $(ENGINE) && MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_TARGET_DIR="$(PHONE_ARCHIVE)" cargo test --locked --release
 	cd Phone/Vendor/iphone-control && MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_TARGET_DIR="$(PHONE_ARCHIVE)" cargo test --locked
 	xcrun swiftc $(filter-out -O,$(PHONE_FLAGS)) $(filter-out Sources/main.swift,$(SRC)) $(PHONE_SWIFT) Phone/Tests/main.swift -o build/phone-tests
@@ -35,3 +35,16 @@ live-test:
 	sh Phone/Live/Audio/Tests/check.sh
 	sh Phone/Live/Shared/Tests/test.sh
 	sh Phone/Live/iOS/Tests/check.sh
+
+# Pure image/input geometry: no GUI, device connection, permissions or production data.
+.PHONY: orientation-test viewer-test
+build/orientation-tests: Phone/Sources/FrameOrientation.swift Phone/Tests/Orientation/main.swift | build
+	xcrun swiftc -swift-version 5 -warnings-as-errors $^ -o $@
+
+orientation-test: build/orientation-tests
+	build/orientation-tests
+
+# Exercise the real viewer with synthetic frames and an unconnected device session.
+viewer-test: iphone
+	xcrun swiftc $(filter-out -O,$(PHONE_FLAGS)) $(filter-out Sources/main.swift,$(SRC)) $(PHONE_SWIFT) Phone/Tests/Viewer/main.swift -o build/viewer-tests
+	build/viewer-tests
