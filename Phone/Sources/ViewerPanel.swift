@@ -46,6 +46,7 @@ final class ViewerModel: ObservableObject {
   @Published var canReply = false
   @Published var waiting = false
   @Published var enabled = false
+  @Published var coordinateEnabled = false
   @Published var error = ""
   @Published var level = 0.0
   private var sending: UUID?
@@ -147,7 +148,7 @@ struct ViewerPanel: View {
       HStack(spacing: 8) {
         Button("Up", systemImage: "arrow.up") { model.canvas?.up() }
         Button("Down", systemImage: "arrow.down") { model.canvas?.down() }
-      }
+      }.disabled(!model.coordinateEnabled)
       caption("Type on iPhone")
       field("Select a phone field first", $model.input) { model.canvas?.typeText() }
       HStack(spacing: 7) {
@@ -202,7 +203,9 @@ struct ViewerPanel: View {
         controls.padding(.horizontal, 2).padding(.vertical, 3)
       }.scrollBounceBehavior(.basedOnSize)
       VStack(alignment: .leading, spacing: 10) {
-        Text(model.error.isEmpty ? model.counter : model.error)
+        Text(!model.coordinateEnabled && model.enabled
+          ? "Orientation unavailable. Touch and scrolling paused."
+          : model.error.isEmpty ? model.counter : model.error)
           .font(.system(size: 13, weight: .medium).monospacedDigit())
           .foregroundStyle(model.error.isEmpty ? DiveStyle.mid : DiveStyle.accent).lineLimit(2)
         Button(task == nil && !voice ? "Close viewer" : "End session", systemImage: voice ? "stop.fill" : "xmark") {

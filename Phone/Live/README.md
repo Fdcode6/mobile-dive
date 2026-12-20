@@ -26,6 +26,30 @@ Tap **×** at the bottom right on iPhone, choose **End session** on Mac or stop 
 - **Read an answer.** During voice, Skydive can use the Mac viewer’s **Answer → Send answer** control. On iPhone tap the centered answer to read the full text. **Received on iPhone** confirms receipt by the app. The iPhone does not play back Skydive’s voice. Optional **Answer notifications** can reveal text on the Lock Screen.
 - **Set the Action Button.** On supported iPhones choose **Settings → Action Button → Shortcut → Toggle Mobile Dive**. Hold to start the sharing flow or hold again to end a call. Apple still presents the system picker. The older Skydive Remote dictation shortcut is a separate [one-shot workflow](../README.md#legacy-dictation-shortcut).
 
+## Manual viewer orientation
+
+The Mac **View iPhone** window fits portrait and landscape pictures. For native display frames,
+manual viewing periodically asks the existing device connection for the interface orientation.
+The picture and its inverse touch mapping change together; an orientation answer alone does not
+retarget a click on the last displayed picture. A rotation during a drag cancels that gesture.
+Device PNG fallback images already come upright. If their orientation is unknown, the picture
+stays visible and touch/scrolling pause until a new frame supplies a usable mapping.
+
+Orientation requests run only while the manual viewer is open, never from status reports or
+voice sessions. They do not open a new connection, retry, or change pairing. A request can take
+up to the existing five-second SpringBoard timeout. Controls show “Checking orientation…”
+and pause during the request; input made during that pause is discarded, not queued or replayed.
+Polling waits until any active drag finishes. The voice viewer retains its existing portrait-only
+display and freshness gates. Orientation is queried separately from capture, so
+rapid physical rotation and orientation direction still require testing on each device. The
+`LiveSwapLandscape` Mac preference reverses the two landscape directions for devices that need it.
+
+This does not enable landscape capture in the iPhone broadcast encoder, which still requires
+portrait buffers, or fix devices on which CoreDevice refuses screen sharing. Still-frame fallback
+continues to depend on the existing screenshot service. No release or phone installation is
+needed for the isolated checks: `make orientation-test` uses synthetic pixels;
+`make viewer-test` briefly opens the real viewer with synthetic frames and no device connection.
+
 ## Away from home
 
 While on the same Wi-Fi, connect Tailscale on both devices using the same account. Use the standalone Mac app in Applications. In the Mac **Setup guide → Away from home**, choose **Enable remote access**. Scan the updated QR code on the phone. In the Mac dashboard, check that **iPhone control** says **Tailscale** before leaving Wi-Fi.

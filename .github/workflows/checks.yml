@@ -35,3 +35,5 @@ jobs:
         run: sh Phone/Live/Tests/Cellular/test.sh
       - name: Test CLI parsing without opening Skydive
         run: make test
+      - name: Test displayed-frame orientation and coordinate mapping
+        run: make orientation-test

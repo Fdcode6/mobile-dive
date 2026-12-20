@@ -365,6 +365,7 @@ final class PhoneService: NSObject {
       "nearby_status": discovery.state, "travel_enabled": config.hasTailscale, "travel_ready": travelReady,
       "listening": listener.listening, "busy": canvas != nil, "connections": sessionCount,
       "pid": Int(getpid()), "frames": canvas?.frames ?? 0, "inputs": canvas?.actions ?? 0,
+      "interface_way": Int(canvas?.way ?? 0),
     ]
     #if LIVE
     if let companion { state.merge(companion.report()) { _, b in b } }
