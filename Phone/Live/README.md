@@ -37,8 +37,10 @@ stays visible and touch/scrolling pause until a new frame supplies a usable mapp
 
 Orientation requests run only while the manual viewer is open, never from status reports or
 voice sessions. They do not open a new connection, retry, or change pairing. A request can take
-up to the existing five-second SpringBoard timeout; queued input still expires after three
-seconds rather than being replayed late. Orientation is queried separately from capture, so
+up to the existing five-second SpringBoard timeout. Controls show “Checking orientation…”
+and pause during the request; input made during that pause is discarded, not queued or replayed.
+Polling waits until any active drag finishes. The voice viewer retains its existing portrait-only
+display and freshness gates. Orientation is queried separately from capture, so
 rapid physical rotation and orientation direction still require testing on each device. The
 `LiveSwapLandscape` Mac preference reverses the two landscape directions for devices that need it.
 

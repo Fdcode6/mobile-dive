@@ -138,6 +138,7 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
   var frames = 0
   var lastPicture = 0.0
   private(set) var orientation = FrameOrientation()
+  private(set) var orientationPending = false
   var way: UInt8 { orientation.displayed?.way ?? 0 }
   private var shown = (width: 0, height: 0)
   private let fullHeight: CGFloat
@@ -146,7 +147,7 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
   var inputEnabled = false {
     didSet {
       surface.down = nil
-      ui.enabled = inputEnabled && live && !ended
+      ui.enabled = inputEnabled && live && !ended && !orientationPending
     }
   }
   let voice: Bool
@@ -202,27 +203,41 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
       if let self, !self.live { self.end("no picture") }
     }
   }
-  // Manual viewing only. Use the input queue so an orientation query cannot run inside
-  // an already accepted gesture. Inputs queued behind it still pass send's expiry check.
   private func watchTurn() {
     guard !ended, !voice else { return }
-    if pending == 0 {
-      queue.async { [weak self] in
-        guard let self, !self.feed.ended else { return }
-        let answer = self.feed.link.viewerOrientation()
-        DispatchQueue.main.async { [weak self] in
-          guard let self else { return }
-          self.observeOrientation(answer)
-          self.scheduleTurn()
-        }
+    let started = queryOrientation(read: { [feed] in feed.link.viewerOrientation() },
+      completion: { [weak self] in self?.scheduleTurn() })
+    if !started { scheduleTurn() }
+  }
+  // Pause before queueing the read. Input is rejected, never retained behind a slow query.
+  @discardableResult
+  func queryOrientation(read: @escaping () -> UInt8, completion: @escaping () -> Void = {}) -> Bool {
+    guard !ended, !feed.ended, !voice, pending == 0, surface.down == nil,
+      !orientationPending else { return false }
+    orientationPending = true
+    surface.down = nil
+    ui.enabled = false
+    ui.status = "Checking orientation…"
+    queue.async { [weak self] in
+      guard let self, !self.feed.ended else { return }
+      let answer = read()
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !self.ended, !self.feed.ended else { return }
+        self.orientationPending = false
+        self.surface.down = nil
+        self.observeOrientation(answer)
+        self.ui.enabled = self.live
+        self.ui.status = self.live ? "Connected" : "Connecting…"
+        completion()
       }
-    } else { scheduleTurn() }
+    }
+    return true
   }
   private func scheduleTurn() {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watchTurn() }
   }
   func observeOrientation(_ answer: UInt8) {
-    guard !ended else { return }
+    guard !ended, !voice else { return }
     orientation.observe(answer)
   }
   /// Fit the picture beside the panel: as tall as the window allows, narrower when it is wide.
@@ -236,15 +251,28 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
   }
   func display(_ source: CGImage, space: FrameSpace = .native) {
     if ended { return }
+    // Landscape handling is manual-only; retain the voice viewer's portrait requirement.
+    if voice && source.width >= source.height {
+      end("turn phone upright")
+      return
+    }
     let previous = orientation.displayed
-    guard let image = orientation.present(source, space: space,
-      swapLandscape: UserDefaults.standard.bool(forKey: "LiveSwapLandscape")) else { return }
-    if previous?.quarters != orientation.displayed?.quarters ||
-        shown.width != image.width || shown.height != image.height {
+    guard let image = orientation.present(source, space: voice ? .native : space,
+      swapLandscape: !voice && UserDefaults.standard.bool(forKey: "LiveSwapLandscape")) else { return }
+    if !voice && (previous?.quarters != orientation.displayed?.quarters ||
+        shown.width != image.width || shown.height != image.height) {
       surface.down = nil
     }
     ui.coordinateEnabled = orientation.displayed?.quarters != nil
-    if shown.width != image.width || shown.height != image.height {
+    if voice {
+      if !live {
+        let height = surface.frame.height
+        let width = round(height * CGFloat(image.width) / CGFloat(image.height))
+        window.setContentSize(NSSize(width: width + 308, height: height + 28))
+        surface.frame.size.width = width
+        window.center()
+      }
+    } else if shown.width != image.width || shown.height != image.height {
       shown = (image.width, image.height)
       layout(image.width, image.height)
     }
@@ -257,9 +285,9 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     CATransaction.commit()
     if !live {
       live = true
-      ui.status = voice ? voiceState : "Connected"
+      ui.status = orientationPending ? "Checking orientation…" : voice ? voiceState : "Connected"
       ui.counter = "Click to tap  ·  Drag to swipe"
-      ui.enabled = !voice || inputEnabled
+      ui.enabled = !orientationPending && (!voice || inputEnabled)
       window.makeKeyAndOrderFront(nil)
       window.makeFirstResponder(nil)
       NSApp.activate(ignoringOtherApps: true)
@@ -270,7 +298,8 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
     }
   }
   private var canSend: Bool {
-    !ended && live && pending < 10 && (!voice || (inputEnabled && freshness.canSend(at: now())))
+    !ended && live && !orientationPending && pending < 10 &&
+      (!voice || (inputEnabled && freshness.canSend(at: now())))
   }
   func send(recoverable: Bool = false, _ op: @escaping (DeviceSession) throws -> Void) {
     guard canSend else { return }
@@ -351,6 +380,7 @@ final class PhoneCanvas: NSObject, NSWindowDelegate {
   func end(_ reason: String) {
     if ended { return }
     ended = true
+    orientationPending = false
     if voice { freshness.pause() }
     ui.enabled = false
     ui.input = ""
