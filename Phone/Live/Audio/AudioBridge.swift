@@ -1,5 +1,6 @@
 import AudioToolbox
 import CoreAudio
+import Darwin
 import Foundation
 import AppKit
 
@@ -33,14 +34,18 @@ final class AudioBridge {
         return Array(ids.prefix(Int(n / 4)))
     }
 
-    private static func uid(_ object: AudioObjectID) -> String? {
+    private static func string(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
         guard object != kAudioObjectUnknown else { return nil }
-        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
+        var a = AudioObjectPropertyAddress(mSelector: selector,
                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
         var value: Unmanaged<CFString>?
         var n = UInt32(MemoryLayout<CFString>.size)
         guard AudioObjectGetPropertyData(object, &a, 0, nil, &n, &value) == noErr else { return nil }
         return value?.takeRetainedValue() as String?
+    }
+
+    private static func uid(_ object: AudioObjectID) -> String? {
+        string(object, kAudioDevicePropertyDeviceUID)
     }
 
     private static func id(_ uid: String) -> AudioObjectID? {
@@ -70,13 +75,36 @@ final class AudioBridge {
         return uint(hal, mic) == id
     }
 
-    private static func readers(of id: AudioObjectID) -> [UInt32] {
+    private struct InputReader {
+        let pid: UInt32
+        let bundleID: String?
+    }
+
+    private static func readers(of id: AudioObjectID) -> [InputReader] {
         guard id != 0 else { return [] }
         return list(hal, kAudioHardwarePropertyProcessObjectList).compactMap { process in
             guard uint(process, kAudioProcessPropertyIsRunningInput) == 1,
                   list(process, kAudioProcessPropertyDevices, input).contains(id) else { return nil }
-            return uint(process, kAudioProcessPropertyPID)
+            let bundle = string(process, kAudioProcessPropertyBundleID)
+            return InputReader(pid: uint(process, kAudioProcessPropertyPID),
+                               bundleID: bundle?.isEmpty == false ? bundle : nil)
         }
+    }
+
+    static func executablePath(of pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    static func isAllowedVoiceReader(pid: UInt32, skydivePID: pid_t,
+                                     bundleID: String?, executablePath: String?) -> Bool {
+        if skydivePID > 0 && pid == UInt32(skydivePID) { return true }
+        guard pid <= UInt32(Int32.max),
+              executablePath == "/usr/libexec/replayd" else { return false }
+        let resolvedBundle = bundleID ?? NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier
+        return resolvedBundle == "com.apple.replayd"
     }
 
     // Preflight touches device metadata only. This does not request microphone access.
@@ -95,16 +123,19 @@ final class AudioBridge {
     var anyInputClient: Bool { !Self.readers(of: selected).isEmpty }
     // ScreenCaptureKit opens the device via Apple's replayd on macOS 27.
     // Only accept that system helper or the verified Skydive process.
-    func hasVoiceReader(_ pid:pid_t)->Bool {
-        let readers=Self.readers(of:selected)
-        return !readers.isEmpty && readers.allSatisfy { id in
-            if id == UInt32(pid) {return true}
-            let app=NSRunningApplication(processIdentifier:pid_t(id))
-            return app?.bundleIdentifier=="com.apple.replayd" && app?.executableURL?.path=="/usr/libexec/replayd"
+    // replayd is a LaunchAgent, so NSRunningApplication(processIdentifier:)
+    // can return nil; use Core Audio's process bundle ID and proc_pidpath instead.
+    func hasVoiceReader(_ pid: pid_t) -> Bool {
+        let readers = Self.readers(of: selected)
+        return !readers.isEmpty && readers.allSatisfy { reader in
+            if pid > 0 && reader.pid == UInt32(pid) { return true }
+            let path = reader.pid <= UInt32(Int32.max) ? Self.executablePath(of: pid_t(reader.pid)) : nil
+            return Self.isAllowedVoiceReader(pid: reader.pid, skydivePID: pid,
+                                             bundleID: reader.bundleID, executablePath: path)
         }
     }
     func isUsingInput(pid: pid_t) -> Bool {
-        pid > 0 && Self.readers(of: selected).contains(UInt32(pid))
+        pid > 0 && Self.readers(of: selected).contains { $0.pid == UInt32(pid) }
     }
 
     var routeValid: Bool {

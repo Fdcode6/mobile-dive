@@ -26,6 +26,16 @@ import Foundation
         precondition(next() == zero)
         let bridge = AudioBridge()
         precondition(!bridge.routeValid && !bridge.anyInputClient && !bridge.isUsingInput(pid: getpid()))
+        precondition(AudioBridge.executablePath(of: getpid())?.hasSuffix("/audio") == true)
+        precondition(AudioBridge.isAllowedVoiceReader(pid: 42, skydivePID: 42, bundleID: nil, executablePath: nil))
+        precondition(AudioBridge.isAllowedVoiceReader(pid: 1209, skydivePID: 42, bundleID: "com.apple.replayd",
+                                                      executablePath: "/usr/libexec/replayd"))
+        precondition(!AudioBridge.isAllowedVoiceReader(pid: 1209, skydivePID: 42, bundleID: "com.apple.replayd",
+                                                       executablePath: "/tmp/replayd"))
+        precondition(!AudioBridge.isAllowedVoiceReader(pid: 1209, skydivePID: 42, bundleID: "com.example.other",
+                                                       executablePath: "/usr/libexec/replayd"))
+        precondition(!AudioBridge.isAllowedVoiceReader(pid: 999, skydivePID: 42, bundleID: nil,
+                                                       executablePath: "/usr/bin/say"))
         bridge.stop()
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let fixture = Bundle(url: URL(fileURLWithPath: CommandLine.arguments[2]))!
