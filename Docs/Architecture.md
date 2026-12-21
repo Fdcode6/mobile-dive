@@ -12,7 +12,9 @@ The screen and mic are shared after explicit system consent. The app rescales fr
 
 A session identifier, fresh media and a matching foreground process gate input. From build 15, the local accessibility check asks only for the foreground process ID. It no longer walks the page or classifies labels, apps or screenshots. A blank transition frame is skipped. Anything visible in a shared frame, including sensitive information, can reach OpenAI. Stop sharing before handling private tasks.
 
-A changed foreground process invalidates pending input. If a command fails or needs confirmation, the client reports failure, discards dependent input, and waits for the screen to be presented again. It never grants approval on the user's behalf or replays an uncertain action. A provider refusal leaves the session available for follow-up if the provider keeps it open. System stops, loss of control or media, expiration, explicit hangup and device lock can still end the session.
+A changed foreground process invalidates pending input. If a command fails or needs confirmation, the client reports failure, discards dependent input, and waits for the screen to be presented again. It never grants approval on the user's behalf or replays an uncertain action. A provider refusal leaves the session available for follow-up if the provider keeps it open. System stops, media loss, expiration, explicit hangup and device lock can still end the session.
+
+From build 16, a stalled foreground lookup pauses input without terminating the call. The monitor reopens the read channel first. After repeated failures it tries a replacement driver on the existing approved tunnel. Each recovery requires a new presentation before input resumes. Local notifications announce recovery and unresolved issues. The app coalesces answer fragments before showing a notification. Disabling alerts does not disable voice control.
 
 Ending a session cancels further actions, closes media, releases the driver and stops the local route. Check iPhone VPN settings if teardown reports an error. If a cellular transition is interrupted, restore Cellular Data manually.
 

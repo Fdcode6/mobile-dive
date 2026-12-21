@@ -19,6 +19,14 @@ import CoreText
         return context.makeImage()!
     }
     static func main() async throws {
+        var recovery=ControlRecovery()
+        precondition(recovery.step(at:2,lastValid:0) == .poll && !recovery.paused)
+        precondition(recovery.step(at:3,lastValid:0) == .reopenContext && recovery.paused)
+        precondition(recovery.step(at:4,lastValid:0) == .poll && recovery.paused)
+        precondition(recovery.step(at:5,lastValid:0) == .reopenContext)
+        precondition(recovery.step(at:10,lastValid:0) == .replaceDriver)
+        recovery.restored()
+        precondition(!recovery.paused && recovery.step(at:11,lastValid:10) == .poll)
         let fixture = sample([("apple.com",0.08),("MacBook Pro",0.14),("Buy",0.18),
                               ("Learn more",0.38),("Search or enter website",0.86)],light:true)
         let test = TestSession()
@@ -40,11 +48,15 @@ import CoreText
             command("address",["type":"computer.click","x":360,"y":1100]),
             command("url",["type":"computer.text","text":"apple.com"]),
             command("go",enter),
-            command("scroll",["type":"computer.scroll","dy":-120]),
+            command("scroll",["type":"computer.scroll","dy":-120])
+        ],Array(repeating:"succeeded",count:4))
+        test.present()
+        try await send([
             command("product",click)
-        ],Array(repeating:"succeeded",count:5))
+        ],["succeeded"])
         precondition(test.events==5 && test.taps==2)
         let driver=test.driver!
+        precondition(driver.reads==0)
         for (n,mode) in [TestDriver.Outcome.changed,.uncertain].enumerated() {
             driver.result=mode
             try await send([command("fail\(n)",click),command("dependent\(n)",enter)],["failed","failed"])
@@ -66,6 +78,15 @@ import CoreText
         test.present()
         try await send([command("retry",click)],["succeeded"])
         precondition(test.events==9 && driver.attempts==11)
+        try await send([command("toolbar",["type":"computer.click","x":360,"y":1240]),command("siteMenu",["type":"computer.click","x":676,"y":71])],["succeeded","succeeded"])
+        precondition(test.events==11)
+        try await send([command("outside",["type":"computer.click","x":721,"y":120])],["failed"])
+        precondition(test.counters["fail-click-bounds"]==1 && test.counters["blocked"]==1)
+        precondition(test.counters["fail-click-delivery"]==3 && test.counters["fail-click-checking"]==1)
+        test.present()
+        let prior=driver.reads
+        try await send([command("home",["type":"computer.press","key":"home"])],["succeeded"])
+        precondition(driver.reads==prior+1)
         try await test.message(["type":"session.closed"])
         precondition(test.ended)
         print("Apple product fixture, taps, Return, swipe, failed actions, stale batch, deduplication, refusal, confirmation, follow-up and close passed")
@@ -88,16 +109,20 @@ final class Sink {
 }
 final class TestDriver {
     enum Outcome {case changed,uncertain,sent}
-    var attempts=0,result=Outcome.sent
+    var reads=0,attempts=0,result=Outcome.sent
     func issue(_ c:Gesture,app:String?,expected:Int32,before:Double)async->Outcome {
         precondition(expected==42);attempts+=1;return result
     }
     func resolve(_ name:String)async->String?{nil}
-    func current()async->FlightScene?{ FlightScene(ok:true,pid:42) }
+    func current()async->FlightScene?{ reads+=1;return FlightScene(ok:true,pid:42) }
 }
 final class TestSession {
+    var counters=[String:Int]()
+    var onStep:((SessionStep)->Void)?
+    var scrolling=false
     var ended=false,active=true,alive=true,checking=false,pending=false
     var frame:CGImage?
+    var lastFrameAt=20.0,lastContext=0.0
     var latestFrame:CGImage? {frame}
     var service:TestSession? {self}
     var session:TestSession? {self}

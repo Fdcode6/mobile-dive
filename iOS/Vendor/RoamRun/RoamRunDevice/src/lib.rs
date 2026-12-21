@@ -1421,13 +1421,30 @@ fn tap_steps(x: u16, y: u16) -> Vec<Touch> {
 /// as a drag, not a tap), down at the end, up.
 fn drag_steps(from: (u16, u16), to: (u16, u16), samples: u32, every: u64) -> Vec<Touch> {
     let samples = samples.max(1);
-    let along = |a: u16, b: u16, i: u32| (a as f64 + (b as f64 - a as f64) * (i as f64 / samples as f64)).round() as u16;
-    let mut steps = Vec::with_capacity(samples as usize * 2 + 2);
+    // Finish vertical scrolling with the finger at rest. A constant-speed
+    // release is a flick in UIScrollView. Keep horizontal paging unchanged.
+    let scroll = from.1.abs_diff(to.1) > from.0.abs_diff(to.0);
+    let along = |a: u16, b: u16, i: u32| {
+        let t = i as f64 / samples as f64;
+        let fraction = if scroll { t + t * t - t * t * t } else { t };
+        (a as f64 + (b as f64 - a as f64) * fraction).round() as u16
+    };
+    let mut steps = Vec::with_capacity(samples as usize * 2 + 14);
+    let tail = if scroll { i32::from(to.1).saturating_sub(i32::from(from.1)).clamp(-480,480) } else { 0 };
+    let slow = (i32::from(to.1)-tail) as u16;
     for i in 0..samples {
-        steps.push(Touch::At(finger(true, along(from.0, to.0, i), along(from.1, to.1, i))));
+        steps.push(Touch::At(finger(true, along(from.0, to.0, i), along(from.1, slow, i))));
         steps.push(Touch::Wait(every));
     }
+    if scroll {
+        for i in 0..6 {
+            let y = (i32::from(slow) + tail*i/6) as u16;
+            steps.push(Touch::At(finger(true, to.0, y)));
+            steps.push(Touch::Wait(32));
+        }
+    }
     steps.push(Touch::At(finger(true, to.0, to.1)));
+    if scroll {steps.push(Touch::Wait(50));}
     steps.push(Touch::At(finger(false, to.0, to.1)));
     steps
 }
@@ -2616,6 +2633,24 @@ mod tests {
         ]);
         assert_eq!(drag.iter().filter(|s| matches!(s, Touch::Wait(16))).count(), 4);
         assert_eq!(drag_steps((5, 5), (9, 9), 0, 16).len(), 4);   // never no samples
+    }
+
+    #[test]
+    fn vertical_scroll_lands_at_rest() {
+        for (from, to) in [(60000, 4000), (30000, 46000), (22000, 18000)] {
+            let steps = drag_steps((32000, from), (32000, to), 16, 16);
+            let points: Vec<_> = steps.iter().filter_map(|s| match s {
+                Touch::At(c) => Some((c[0].touching, c[0].y)),
+                _ => None,
+            }).collect();
+            assert_eq!(points[0], (true, from));
+            assert_eq!(&points[points.len()-2..], &[(true,to),(false,to)]);
+            assert!(points.windows(2).all(|p| if from>to {p[0].1>=p[1].1} else {p[0].1<=p[1].1}));
+            assert!(points[points.len()-8..].windows(2).all(|p| p[0].1.abs_diff(p[1].1)<=80));
+            assert!(matches!(steps[steps.len()-2],Touch::Wait(50)));
+        }
+        let horizontal = drag_steps((30000,1000),(2000,1000),16,16);
+        assert_eq!(horizontal.len(),34);
     }
 
     /// Each frame's two fingers, in pixels of a screen `size`.

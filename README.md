@@ -21,9 +21,13 @@
 
 **OpenAI receives the shared display, including notifications, and your voice.** Calls use your Skydive allowance. Stay present, supervise actions and stop before opening anything sensitive. [Privacy](https://mobile-dive.web.app/privacy) · [Security](SECURITY.md)
 
+### Answers and connection issues
+
+Starting in build 16, allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. A brief loss of control pauses touch input while the app reconnects. Screen and voice sharing continue until you stop them or the session ends.
+
 ## How it works
 
-ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Build 15 checks that the same app is still foreground before sending input. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
+ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive checks that the same app is still foreground before sending input. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
 
 - **Setup** requires Developer Mode. If it’s missing, pairing with Xcode once may be necessary. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
 - **Cellular** may require briefly switching Cellular Data off and back on when prompted. The local VPN can disconnect your usual VPN. Reconnect it afterward.

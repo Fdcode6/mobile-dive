@@ -455,6 +455,15 @@ struct LiveView: View {
                     Text("Start pairing on trusted Wi-Fi, then open Developer Mode in Settings.")
                 }
             }
+            Section {
+                Button("Notifications", systemImage: "bell") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            } footer: {
+                Text("Answers and issues can appear while you use other apps. Choose when iOS shows previews in Notifications.")
+            }
         }
         .environment(\.defaultMinListRowHeight, 52)
         .scrollContentBackground(.hidden)

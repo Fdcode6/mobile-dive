@@ -70,6 +70,15 @@ final class FlightDriver:@unchecked Sendable {
         guard n>0,n<=4096 else {return nil}
         return try? JSONDecoder().decode(FlightScene.self,from:Data(bytes:raw,count:n))
     }
+    /// Drop a stalled read channel, retaining the paired connection and HID.
+    func reopenContext() async -> FlightScene? {
+        await serial { [self] in
+            guard !stopped,run.device != nil else {return nil}
+            if let context {flight_context_free(context)}
+            context=flight_context_new()
+            return read(1800)
+        }
+    }
     func current(budget:UInt32=650)async ->FlightScene? {
         await serial{[self] in read(budget)}
     }

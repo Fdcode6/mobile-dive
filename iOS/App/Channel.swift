@@ -74,7 +74,7 @@ enum Gesture:Codable, Equatable {
         switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
     }
     var valid:Bool {
-        func good(_ x:Double,_ y:Double)->Bool {x.isFinite && y.isFinite && x>=0.005 && x<0.995 && y>=0.058 && y<0.96}
+        func good(_ x:Double,_ y:Double)->Bool {x.isFinite && y.isFinite && x>=0 && x<1 && y>=0 && y<1}
         switch self {
         case let .tap(x,y):return good(x,y)
         case let .drag(x,y,u,v,d):return good(x,y) && good(u,v) && (0.15...0.65).contains(d) && (x != u || y != v)

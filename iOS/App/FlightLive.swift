@@ -7,6 +7,7 @@ import AVFAudio
 /// has shared both tracks and iOS has finished switching to the Home Screen.
 @MainActor final class FlightLive: ObservableObject {
     let account=GlideAccount()
+    private let notices = SessionNotices.local()
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
     @Published private(set) var phase=SoloPhase.idle
@@ -39,6 +40,8 @@ import AVFAudio
     private var pid:Int32=0
     private var revision:UInt64=0
     private var pending=false
+    private var recovery=ControlRecovery()
+    private var recoveryCount=0
     private var frames=0, rejected=0, taps=0, switches=0
     private var latencies=[Int]()
     private var now:TimeInterval {ProcessInfo.processInfo.systemUptime}
@@ -78,7 +81,7 @@ import AVFAudio
     private func audit(_ code:String){
         knownPhase=code
         let times=latencies.sorted()
-        let report:[String:Any]=["phase":code,"events":events,"taps":taps,"navigation":switches,
+        let report:[String:Any]=["reconnections":recoveryCount,"commands":session?.counters ?? [:],"phase":code,"events":events,"taps":taps,"navigation":switches,
             "frames":frames,"mic":session?.input.deliveredFrames ?? 0,"dropped":session?.input.droppedFrames ?? 0,
             "rejected":rejected,"seconds":activeSeconds,"views":Int(revision),
             "medianTapMS":times.isEmpty ? 0:times[times.count/2],"updated":Int(Date().timeIntervalSince1970)]
@@ -122,6 +125,11 @@ import AVFAudio
         }
         call=Task{
             do {
+                if !test {
+                    await SessionNotices.requestIfNeeded()
+                    try check(id)
+                    try await waitActive(id,limit:8)
+                }
                 let data=try PairStore.read()
                 path.mark("route-start")
                 try await route.start()
@@ -419,8 +427,20 @@ import AVFAudio
                 catch {if self.ticket==id {self.finish(self.readable(error),code:self.knownPhase=="opening-home" ? "home-failed":"service-failed")}}
             }
         }
-        service.valid={ [weak self] in self?.ready(id)==true }
-        service.onAnswer={ [weak self] value in if self?.ticket==id {self?.lastAnswer=value} }
+        service.valid={ [weak self] in self?.mediaReady(id)==true }
+        service.onAnswer={ [weak self] value in
+            guard let self,self.ticket==id else {return}
+            self.lastAnswer=value
+            self.notices.answer(value)
+        }
+        service.onStep={ [weak self] event in
+            guard let self,self.ticket==id,!self.recovery.paused else {return}
+            switch event {
+            case .failed:self.notices.stalled()
+            case .success:self.notices.recovered()
+            case .review:self.notices.issue("Skydive needs your attention. Check the current screen.")
+            }
+        }
         service.onFrame={ [weak self] in if self?.ticket==id {self?.frames+=1} }
         service.onError={ [weak self] reason in if self?.ticket==id {self?.finish(reason,code:"service-end")} }
         service.onConnected={ [weak self] in
@@ -453,20 +473,24 @@ import AVFAudio
                top != ProcessInfo.processInfo.processIdentifier, capture.lastFrameAt>departed,
                capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
                 try check(id)
+                recovery.restored();recoveryCount=0
                 pid=top;revision=1;changed=departed;lastContext=now;started=now
                 phase = .live;status=""
                 session.changeView(revision,after:departed)
                 session.arm()
                 audit("live")
-                supervise(id,driver:driver)
+                supervise(id)
                 return
             }
         }
         throw GlideError("Home didn’t finish opening. Leave the phone unlocked and try again.")
     }
     private func ready(_ id:UUID)->Bool {
+        mediaReady(id) && !recovery.paused && now-lastContext<ControlRecovery.expiry
+    }
+    private func mediaReady(_ id:UUID)->Bool {
         guard ticket==id,phase == .live,app.applicationState == .background,app.isProtectedDataAvailable,
-              let capture,capture.latestFrame != nil,now-capture.lastAudioAt<2,now-lastContext<2.4 else {return false}
+              let capture,capture.latestFrame != nil,now-capture.lastAudioAt<2 else {return false}
         return true
     }
     private func adopt(_ front:FlightScene,since start:Double,force:Bool=false) {
@@ -477,20 +501,57 @@ import AVFAudio
             session?.changeView(revision,after:start)
         }
     }
-    private func supervise(_ id:UUID,driver:FlightDriver) {
+    private func supervise(_ id:UUID) {
         monitor=Task { [weak self] in
             while !Task.isCancelled {
                 do {try await Task.sleep(for:.milliseconds(245))}catch{return}
-                guard let self,self.ticket==id,self.phase == .live else {return}
+                guard let self,self.ticket==id,self.phase == .live,let driver=self.driver else {return}
                 guard !self.pending else {continue}
                 let previous=self.lastContext
-                let front=await driver.current()
-                guard self.ticket==id,!self.pending, self.lastContext==previous else {continue}
+                let wasPaused=self.recovery.paused
+                let action=self.recovery.step(at:self.now,lastValid:previous)
+                if !wasPaused && self.recovery.paused {
+                    self.session?.fence()
+                    self.recoveryCount+=1
+                    self.notices.recovered()
+                    self.notices.issue("Reconnecting controls. Screen and voice sharing are still on.")
+                    self.audit("recovering")
+                }
+                let front:FlightScene?
+                switch action {
+                case .poll:front=await driver.current()
+                case .reopenContext:front=await driver.reopenContext()
+                case .replaceDriver:front=await self.replaceDriver(id,old:driver)
+                }
+                guard self.ticket==id,!self.pending,self.lastContext==previous else {continue}
                 if let front,front.valid {
-                    self.adopt(front,since:previous)
+                    let resumed=self.recovery.paused || self.now-previous>=ControlRecovery.expiry
+                    if self.recovery.paused {
+                        self.notices.recovered()
+                        self.notices.issue("Controls are back. You can keep talking.")
+                        self.notices.recovered()
+                    }
+                    self.recovery.restored()
+                    self.adopt(front,since:previous,force:resumed)
                 }
             }
         }
+    }
+
+    /// Reuse only the already approved, still-connected local route. Never
+    /// request pairing, start a new VPN or replay an action in the background.
+    private func replaceDriver(_ id:UUID,old:FlightDriver) async ->FlightScene? {
+        guard tunnel?.connected==true,let data=try? PairStore.read() else {return nil}
+        let replacement=FlightDriver()
+        guard await replacement.open(data) == .ready,
+              ticket==id,!Task.isCancelled,let front=await replacement.current(budget:2000),
+              front.valid,ticket==id,phase == .live,driver===old,!Task.isCancelled else {
+            await replacement.close()
+            return nil
+        }
+        driver=replacement
+        await old.close()
+        return front
     }
     private func tick(_ id:UUID){
         if !app.isProtectedDataAvailable {stop();return}
@@ -501,7 +562,6 @@ import AVFAudio
         }
         activeSeconds=Int(now-started)
         if activeSeconds>=600 {finish(nil,code:"time-limit");return}
-        if !pending && now-lastContext>=3 {finish(unavailable,code:"lost-context");return}
         if let capture,now-capture.lastAudioAt>4 {finish("Phone audio stopped. Start again.",code:"audio-stopped");return}
         if activeSeconds>8 && (frames==0 || session?.input.deliveredFrames==0) {
             finish("The screen or microphone isn’t reaching Skydive.",code:"no-media");return
@@ -542,23 +602,36 @@ import AVFAudio
         }
         events+=1
         if case .tap=command {taps+=1;latencies.append(Int(1000*(now-origin)))}
-        if command.navigation {
-            switches+=1
-            service.fence()
-            // Let iOS finish app activation before reading the foreground process.
-            if case .open = command {try await Task.sleep(for:.milliseconds(900))}
-            else {try await Task.sleep(for:.milliseconds(600))}
+        // The driver just verified the PID. The monitor and the next
+        // input will independently detect any subsequent foreground change.
+        lastContext=now
+        guard command.navigation else {return true}
+        switches+=1
+        service.fence()
+        // Accept the first actual transition instead of sleeping on every launch.
+        // Spotlight and the app switcher can remain in the same process.
+        for poll in 0..<9 {
+            let next=await driver.current()
+            try check(id)
+            if let next,next.valid {
+                if next.pid != top || capture.lastFrameAt > origin || poll == 8 {
+                    adopt(next,since:origin,force:true)
+                    return true
+                }
+            }
+            if now>=deadline {break}
+            try await Task.sleep(for:.milliseconds(45))
         }
-        let next=await driver.current()
-        try check(id)
-        if let next,next.valid {
-            adopt(next,since:origin,force:command.navigation)
-        } else {service.fence()}
+        service.fence()
         return true
     }
     func stop(){finish(nil,code:"stopped")}
     private func finish(_ reason:String?,code:String){
         guard phase != .idle && phase != .stopping else {return}
+        if !checking {
+            let message = code=="time-limit" ? "The ten-minute session ended." : reason
+            notices.finish(message)
+        }
         ticket=UUID()
         phase = .stopping
         let path=link

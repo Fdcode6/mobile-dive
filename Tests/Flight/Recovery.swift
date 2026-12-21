@@ -1,0 +1,46 @@
+// The script inserts the real monitoring and retry code into this controlled session.
+import Foundation
+enum State { case live, background, ready }
+struct FakeApp {var applicationState=State.background;var isProtectedDataAvailable=true}
+struct Capture {var latestFrame:Int?=1;var lastAudioAt=0.0}
+struct Route {var connected=true}
+enum PairStore {static func read()throws->Data{Data()}}
+class Feed {
+    var revisions=0, fences=0
+    func fence(){fences+=1}
+    func changeView(_ n:UInt64,after:Double){revisions+=1}
+}
+@MainActor final class FlightDriver {
+    var closed=false,failed=false,resets=0
+    func current(budget:Int=650)async->FlightScene?{failed ? nil:FlightScene(ok:true,pid:42)}
+    func reopenContext()async->FlightScene? {resets+=1;return nil}
+    func open(_ data:Data)async->State {.ready}
+    func close()async{closed=true}
+}
+@main @MainActor final class Trial {
+    let ticket=UUID(),app=FakeApp()
+    var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
+    var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
+    var monitor:Task<Void,Never>?, pending=false,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
+    lazy var notices=SessionNotices{self.messages.append($0)}
+    func audit(_ s:String){precondition(s=="recovering")}
+    func advance(_ time:Double){now=time;capture?.lastAudioAt=time}
+    static func main()async throws {
+        let t=Trial(), old=t.driver!
+        old.failed=true
+        t.advance(4)
+        t.supervise(t.ticket)
+        defer {t.monitor?.cancel()}
+        for _ in 0..<40 where old.resets<1 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.mediaReady(t.ticket) && !t.ready(t.ticket) && t.recovery.paused && old.resets==1)
+        t.advance(7)
+        for _ in 0..<40 where old.resets<2 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.mediaReady(t.ticket) && !t.ready(t.ticket) && old.resets==2)
+        t.advance(12)
+        for _ in 0..<40 where t.recovery.paused {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.driver !== old && old.closed && t.ready(t.ticket) && !t.ready(UUID()))
+        precondition(t.recoveryCount==1 && t.session?.fences==1 && t.session?.revisions==1)
+        precondition(t.messages.count==2)
+        print("Passed 12s control loss, active media, suspended input, two channel resets, driver replacement, view invalidation and recovery notices")
+    }
+}

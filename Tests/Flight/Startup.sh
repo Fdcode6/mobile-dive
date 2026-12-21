@@ -63,6 +63,7 @@ struct Screen {var bounds:CGRect = .zero}
         return Data([43])
     }
 }
+enum SessionNotices {static func requestIfNeeded()async{}}
 struct Front {let valid:Bool;let pid:Int32}
 @MainActor class FlightDriver {
     func installedImageStatus()async->Int32 {scenario == .invisibleImage ? 0 : 1}
