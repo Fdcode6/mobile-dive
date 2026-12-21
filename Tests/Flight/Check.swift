@@ -1,0 +1,214 @@
+import XCTest
+
+@MainActor final class UI: XCTestCase {
+    func open(_ args: String...) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = args
+        app.launch()
+        // Active states intentionally hide Settings. Wait for the relevant
+        // view rather than requiring a hidden control in their AX tree.
+        if !args.contains("--test-preview") {
+            XCTAssertTrue(app.buttons["flight.settings"].firstMatch.waitForExistence(timeout: 12))
+        }
+        return app
+    }
+    @discardableResult
+    func button(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        let element = app.buttons[name].firstMatch
+        XCTAssertTrue(element.waitForExistence(timeout: 6), name)
+        XCTAssertTrue(element.isHittable && element.isEnabled, name)
+        return element
+    }
+    func visible(_ app: XCUIApplication, _ text: String, _ why: String = "") {
+        XCTAssertTrue(app.staticTexts[text].firstMatch.waitForExistence(timeout: 8), why.isEmpty ? text : why)
+    }
+    func capture(_ app: XCUIApplication, _ name: String) {
+        let image = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        image.name = "flight-" + name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+    func testVoicePresentation() {
+        for (state, title) in [("warming", "Warming up"), ("listening", "I’m listening")] {
+            let app = open("--test-paired", "--test-signed-in", "--test-preview", state)
+            defer { app.terminate() }
+            visible(app, title)
+            let stop = button(app, "flight.stop")
+            XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+            XCTAssertFalse(app.buttons["flight.start"].exists)
+            let settings = app.buttons["flight.settings"].firstMatch
+            XCTAssertFalse(settings.exists && settings.isHittable)
+            capture(app, state)
+            stop.tap()
+            button(app, "flight.start")
+        }
+    }
+
+    func testReplyAndReturn() {
+        let app = open("--test-paired", "--test-signed-in", "--test-preview", "reply")
+        defer { app.terminate() }
+        let reply = button(app, "flight.answer")
+        capture(app, "reply")
+        reply.tap()
+        visible(app, "83 × 17 is 1,411.")
+        button(app, "flight.done")
+        capture(app, "answer")
+        button(app, "flight.done").tap()
+        button(app, "flight.start")
+        button(app, "flight.settings").tap()
+        button(app, "flight.logout")
+        capture(app, "account")
+        button(app, "flight.done").tap()
+        button(app, "flight.answer")
+    }
+
+    func testPreparing() {
+        let app=open("--test-missing","--test-progress")
+        defer {app.terminate()}
+        button(app,"flight.pair").tap()
+        button(app,"flight.details").tap()
+        button(app,"flight.details.done")
+        capture(app,"details")
+        button(app,"flight.details.done").tap()
+        button(app,"flight.prepare").tap()
+        visible(app,"Preparing")
+        XCTAssertTrue(app.progressIndicators["flight.preparation.progress"].waitForExistence(timeout:6))
+        capture(app,"preparing")
+        XCTAssertEqual(app.progressIndicators.count,1,app.debugDescription)
+        XCTAssertTrue((app.progressIndicators.firstMatch.value as? String)?.contains("49") == true)
+        XCTAssertGreaterThanOrEqual(app.buttons["flight.stop"].frame.height,44)
+        for word in ["Developer","GitHub","signing","20.5 MB","Apple","ticket"] {
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS[c] %@",word)).firstMatch.exists)
+        }
+        button(app,"flight.stop").tap()
+        button(app,"flight.verify")
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+    }
+    func testPairingRecovery() {
+        let app=open("--test-paired","--test-signed-in","--test-repair","--test-missing")
+        defer {app.terminate()}
+        button(app,"flight.settings").tap()
+        button(app,"flight.guide").tap()
+        button(app,"flight.verify").tap()
+        visible(app,"Reconnect this iPhone")
+        button(app,"flight.repair")
+        capture(app,"reconnect")
+        button(app,"flight.repair").tap()
+        visible(app,"Set up iPhone controls")
+        XCTAssertFalse(app.buttons["flight.connect"].exists)
+        button(app,"flight.prepare").tap()
+        visible(app,"Controls verified")
+        button(app,"flight.finish")
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+    }
+    func testReturningGuide() {
+        let app = open("--test-paired","--test-signed-in","--test-missing")
+        defer { app.terminate() }
+        button(app,"flight.settings").tap()
+        button(app,"flight.guide").tap()
+        visible(app,"Check this iPhone")
+        capture(app,"paired")
+        button(app,"flight.verify").tap()
+        visible(app,"Set up iPhone controls")
+        button(app,"flight.prepare").tap()
+        visible(app,"Controls verified")
+        capture(app,"finished")
+        button(app,"flight.guide.tap").tap()
+        button(app,"Test one tap")
+        app.navigationBars["Local controls"].buttons.firstMatch.tap()
+        button(app,"flight.finish").tap()
+        button(app,"flight.start")
+        app.terminate()
+        app.launch()
+        button(app,"flight.start")
+        XCTAssertFalse(app.buttons["flight.verify"].exists)
+    }
+    func testGuestPairingAndAccountEntry() {
+        let app = open()
+        defer { app.terminate() }
+        visible(app,"Your iPhone, by voice")
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+        button(app,"flight.pair")
+        capture(app,"guest")
+        button(app,"flight.help").tap()
+        button(app,"flight.done")
+        capture(app,"help")
+        button(app,"flight.done").tap()
+        button(app,"flight.pair").tap()
+        visible(app,"Controls verified")
+        button(app,"flight.connect")
+        visible(app,"Independent app. Experimental sign-in opens in Safari and may be labeled Codex.")
+        XCTAssertFalse(app.buttons["test.closeLogin"].exists)
+        capture(app,"connect")
+        button(app,"flight.connect").tap()
+        button(app,"test.closeLogin").tap()
+        button(app,"flight.connect")
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+    }
+    func testForegroundTouch() {
+        let app = open("--test-paired")
+        defer { app.terminate() }
+        button(app,"flight.settings").tap()
+        button(app,"flight.test")
+        capture(app,"settings")
+        button(app,"flight.test").tap()
+        button(app,"Test one tap")
+        capture(app,"tap")
+        button(app,"Test one tap").tap()
+        visible(app,"No verified tap","A positive transport response is not an actual tap")
+        button(app,"Test one tap").tap()
+        visible(app,"Testing")
+        button(app,"Cancel").tap()
+        visible(app,"Test stopped")
+        button(app,"Test one tap").tap()
+        visible(app,"Testing")
+        app.images["Local touch target"].firstMatch.tap()
+        visible(app,"Touch verified","Only the actual event can confirm")
+        capture(app,"target")
+        app.navigationBars["Local controls"].buttons.firstMatch.tap()
+        button(app,"flight.verify")
+    }
+    func testMissingSupportBeforeSignIn() {
+        let app = open("--test-missing")
+        defer { app.terminate() }
+        button(app,"flight.pair").tap()
+        visible(app,"Set up iPhone controls")
+        XCTAssertFalse(app.buttons["flight.connect"].exists)
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+        button(app,"flight.prepare")
+        capture(app,"prepare")
+        button(app,"flight.prepare").tap()
+        visible(app,"Controls verified")
+        button(app,"flight.connect")
+        XCTAssertFalse(app.buttons["test.closeLogin"].exists)
+        XCTAssertFalse(app.buttons["flight.start"].exists)
+    }
+    func testCheckCannotStartSharing() {
+        let app = open("--test-paired","--test-signed-in")
+        defer { app.terminate() }
+        if app.buttons["flight.skip"].exists { button(app,"flight.skip").tap() }
+        button(app,"flight.settings").tap()
+        button(app,"flight.check").tap()
+        visible(app,"Controls verified")
+        button(app,"flight.start")
+        XCTAssertFalse(app.buttons["flight.stop"].exists)
+        XCTAssertFalse(app.staticTexts["Share your screen"].exists)
+    }
+    func testErrorRecoveryAndSharingCancel() {
+        let app = open("--test-paired","--test-signed-in","--test-error")
+        defer { app.terminate() }
+        if app.buttons["flight.skip"].exists { button(app,"flight.skip").tap() }
+        if app.buttons["flight.dismiss"].exists {button(app,"flight.dismiss").tap()}
+        visible(app,"Ready when you are")
+        button(app,"flight.start")
+        capture(app,"ready")
+        button(app,"flight.start").tap()
+        visible(app,"Share your screen")
+        capture(app,"sharing")
+        let settings = app.buttons["flight.settings"].firstMatch
+        XCTAssertTrue(!settings.exists || !settings.isHittable)
+        button(app,"flight.stop").tap()
+        button(app,"flight.start")
+    }
+}

@@ -1,0 +1,27 @@
+# Development
+
+Use Xcode 27.3 with its iOS SDK, XcodeGen, Rust 1.95.0, Python 3 and a signing team supporting Network Extensions for both identifiers. For a first build on macOS from the repository root, run
+
+```sh
+rustup toolchain install 1.95.0
+rustup target add --toolchain 1.95.0 aarch64-apple-ios
+FLIGHT_FETCH_LOCKED=1 bash Tools/prepare.sh
+open build/TestFlight/src/MobileDive.xcodeproj
+```
+
+The script checks the WebRTC 159 binary download against SHA-256, stages the vendored Rust sources with the pinned lockfile and generates a physical iPhone project. Later builds use the local crate cache. Edit iOS sources, then rerun preparation. Generated files are disposable. Internal Flight type names and existing storage keys remain for compatibility.
+
+For an independent fork change both identifiers in iOS/project.yml and the matching provider in iOS/App/RecoveryTunnel.swift. Add your own bundle ID to the exclusions in FlightPolicy.swift and iOS/Native/Context.rs. Adjust the archive assertions and tests. Use your own signing team. Do not share signing keys, tokens or pairing material.
+
+## Checks
+
+- `make test` runs isolated policy, control response, route and startup tests on macOS.
+- `make ui` creates a disposable iOS 27.2 simulator and exports screenshots under build/TestFlight. It uses local service doubles and never signs in.
+- `make extended` after preparation runs the remaining vision, asset, application name and native preparation checks. Offline host tests require a populated Cargo cache.
+- `bash Website/verify.sh` checks the static site. See [hosting](../Website/README.md).
+
+## Release
+
+Increment CURRENT_PROJECT_VERSION in iOS/project.yml for both targets. Keep MARKETING_VERSION at 1.0 for this beta. Archive the MobileDive scheme with Release and a generic iOS destination. Run `python3 Tests/Flight/archive.py path/to/MobileDive.xcarchive`, export using App Store Connect signing with automatic build renumbering off, and verify the final app and extension signatures. Preserve the camera purpose string for the linked WebRTC SDK even though the app does not request camera access.
+
+Upload only with authorization. Check processing and the account holder’s export declaration before requesting external review. Describe the independent login, device control, local tunnel and developer support flow accurately. An accepted upload does not establish on-device behavior.

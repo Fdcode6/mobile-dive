@@ -1,0 +1,13 @@
+[package]
+name = "ictl-ax"
+version = "0.5.1"
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/Derrors/iphone-control"
+[dependencies]
+idevice = { version = "=0.1.68", features = ["dvt"] }
+plist = "1"
+tokio = { version = "1", features = ["rt", "sync", "io-util", "macros", "time"] }
+thiserror = "2"
+tracing = "0.1"

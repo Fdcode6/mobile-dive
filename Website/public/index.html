@@ -1,124 +1,63 @@
 <!doctype html>
-<html lang="en" prefix="og: https://ogp.me/ns#">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Mobile Dive — Your iPhone, hands-free</title>
-  <meta name="description" content="Control your iPhone by voice with Skydive on your Mac. Mobile Dive lets you tap, swipe, and type across apps in one conversation. Join the waitlist.">
-  <link rel="canonical" href="https://mobile-dive.web.app/">
-  <meta name="theme-color" content="#0b0b0e">
-  <meta name="color-scheme" content="dark">
-  <meta name="apple-mobile-web-app-title" content="Mobile Dive">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="icon" type="image/png" sizes="64x64" href="/icon.png">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Mobile Dive">
-  <meta property="og:title" content="Mobile Dive — Your iPhone, hands-free">
-  <meta property="og:description" content="Tell Skydive what to do on your iPhone. Your paired Mac handles the taps, swipes, and typing. Join the waitlist.">
-  <meta property="og:url" content="https://mobile-dive.web.app/">
-  <meta property="og:locale" content="en_US">
-  <meta property="og:image" content="https://mobile-dive.web.app/share.jpg">
-  <meta property="og:image:secure_url" content="https://mobile-dive.web.app/share.jpg">
-  <meta property="og:image:type" content="image/jpeg">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Mobile Dive. Your iPhone, hands-free. A dark iPhone displays a live voice session.">
-  <meta property="og:video" content="https://mobile-dive.web.app/mobile-dive.mp4">
-  <meta property="og:video:secure_url" content="https://mobile-dive.web.app/mobile-dive.mp4">
-  <meta property="og:video:type" content="video/mp4">
-  <meta property="og:video:width" content="1280">
-  <meta property="og:video:height" content="720">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Mobile Dive — Your iPhone, hands-free">
-  <meta name="twitter:description" content="Control your iPhone by voice with Skydive on your Mac. Join the waitlist.">
-  <meta name="twitter:image" content="https://mobile-dive.web.app/share-x.jpg">
-  <meta name="twitter:image:alt" content="Mobile Dive. Your iPhone, hands-free. Voice control with Skydive on your Mac.">
-  <link rel="preload" as="font" type="font/woff2" href="/figtree.woff2" crossorigin>
-  <link rel="stylesheet" href="/font.css">
-  <link rel="stylesheet" href="/main.css">
-  <script type="module" src="/main.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mobile Dive — Control your iPhone by voice</title>
+<meta name="description" content="Ask Skydive to open apps, tap and type on your iPhone. Get the standalone Mobile Dive beta and setup guide for iOS 27.">
+<link rel="canonical" href="https://mobile-dive.web.app/">
+<link rel="icon" href="/dive.png"><link rel="apple-touch-icon" href="/dive.png">
+<meta name="theme-color" content="#f8fbff">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Mobile Dive — Your iPhone, by voice">
+<meta property="og:description" content="Talk to Skydive and watch it work across your iPhone apps. Independent beta for iOS 27.">
+<meta property="og:url" content="https://mobile-dive.web.app/">
+<meta property="og:image" content="https://mobile-dive.web.app/mobile-dive-14.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mobile Dive listening on iPhone">
+<meta name="twitter:card" content="summary_large_image">
+<link href="/font.css" rel="stylesheet"><link href="/site.css" rel="stylesheet">
+<script defer src="/site.js"></script>
 </head>
 <body>
-  <div class="page">
-    <header>
-      <a class="brand" href="/" aria-label="Mobile Dive home"><img src="/mark.svg" alt="" width="36" height="36">Mobile Dive</a>
-      <button class="how" data-open="how" aria-haspopup="dialog">How it works <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
-    </header>
-    <main>
-      <div class="visual" aria-hidden="true">
-        <div class="flight">
-          <img class="orbit" src="/orbit.svg" width="680" height="680" alt="">
-          <div class="phone">
-            <img class="display" src="/session.webp" fetchpriority="high" width="828" height="1800" alt="">
-          </div>
-        </div>
-      </div>
-      <section class="copy" aria-labelledby="heading">
-        <h1 id="heading" class="ts-title">Your iPhone,<br><span>hands-free.</span></h1>
-        <p>Talk to Skydive on your iPhone. It taps, swipes, and types for you through your paired Mac.</p>
-        <div class="signup">
-          <form method="post" id="waitlist" novalidate>
-            <div class="control">
-              <svg class="mail" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="m3 6 7.7 5.8a2.2 2.2 0 0 0 2.6 0L21 6"/></svg>
-              <input id="email" name="email" aria-label="Email address" type="email" inputmode="email" autocomplete="email" placeholder="Email address" maxlength="254" autocapitalize="none" spellcheck="false" enterkeyhint="send" required aria-describedby="status">
-              <input aria-hidden="true" class="trap" type="text" name="company_url" tabindex="-1" autocomplete="off">
-              <button type="submit" class="ts-button"><span>Join waitlist</span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
-            </div>
-          </form>
-          <div class="confirmed" tabindex="-1" hidden>
-            <span class="tick"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg></span>
-            <div><strong>You’re on the waitlist.</strong><span>We’ll email you when access opens.</span></div>
-          </div>
-          <div role="status" aria-live="polite" id="status"></div>
-          <noscript>Enable JavaScript to join the waitlist.</noscript>
-        </div>
-      </section>
-    </main>
-    <footer>
-      <span>© 2026 Mobile Dive</span>
-      <nav aria-label="More"><button data-open="privacy" aria-haspopup="dialog">Privacy</button>
-        <button data-open="share" aria-haspopup="dialog">Share <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M8 9H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-3M12 15V2m-5 5 5-5 5 5"/></svg></button>
-      </nav>
-    </footer>
-  </div>
-  <dialog id="how" aria-labelledby="how-title">
-    <form method="dialog"><button class="close" aria-label="Close"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></form>
-    <h2 id="how-title">How it works</h2>
-    <div class="step">
-      <svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><path d="M16 5H5a2 2 0 0 0-2 2v13h10M1 22h12"/><rect x="16" y="9" width="10" height="16" rx="2"/><path d="M20 22h2"/></svg>
-      <div><h3>Pair your devices</h3><p>Start on the same Wi-Fi with iPhone Developer Mode on. Pair your phone with Mobile Dive on your Mac. You’ll need Skydive in ChatGPT for voice control.</p></div>
-    </div>
-    <div class="step">
-      <svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><rect x="10" y="2" width="8" height="16" rx="4"/><path d="M5 13a9 9 0 0 0 18 0m-9 9v4"/></svg>
-      <div><h3>Start talking</h3><p>Open Mobile Dive or use your Action Button. Share your entire screen with the microphone on. Skydive can see and control both devices during a session.</p></div>
-    </div>
-    <div class="step">
-      <svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><path d="M3 12v4m5-9v14m6-18v22m6-17v12m5-8v4"/></svg>
-      <div><h3>Keep the conversation going</h3><p>Try “Open Calculator,” then “Multiply 83 by 17.” Your Mac sends the taps back to your iPhone. End the session from the app or stop screen sharing.</p></div>
-    </div>
-    <button class="ts-button back-to-form">Join waitlist</button>
-  </dialog>
-  <dialog id="privacy" aria-labelledby="privacy-title">
-    <form method="dialog"><button class="close" aria-label="Close"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></form>
-    <h2 id="privacy-title">Waitlist privacy</h2>
-    <p>When you join, Mobile Dive stores your email and signup time in Google Firebase to let you know when you can get access. The list is private.</p>
-    <p>This page uses no advertising or analytics cookies. Your microphone and screen stay off.</p>
-    <p>You can ask to be removed by replying to your invitation.</p>
-    <p><a href="/privacy">App privacy and controls</a></p>
-  </dialog>
-  <dialog id="share" aria-labelledby="share-title">
-    <form method="dialog"><button class="close" aria-label="Close"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></form>
-    <h2 id="share-title">Share Mobile Dive</h2>
-    <img class="preview" src="/share.jpg" width="1200" height="630" alt="Mobile Dive. Your iPhone, hands-free." loading="lazy">
-    <div class="destinations">
-      <button id="copy-link"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16a3 3 0 0 1-1-2.3V6a3 3 0 0 1 3-3h7.5A3 3 0 0 1 16 4"/></svg><span>Copy link</span></button>
-      <a rel="noopener noreferrer" target="_blank" href="https://x.com/intent/post?text=Mobile%20Dive%20brings%20Skydive%20to%20your%20iPhone.&amp;url=https%3A%2F%2Fmobile-dive.web.app%2F"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M2 2h6.4l5.05 6.73L19.3 2h2.35l-7.09 8.12L22.7 22h-6.4l-5.86-8.13L3.4 22H1.05l8.28-9.52L2 2Zm3.25 1.8 12 16.4h2.26L7.44 3.8Z"/></svg>Post on X</a>
-      <a target="_blank" rel="noopener noreferrer" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fmobile-dive.web.app%2F">LinkedIn</a>
-      <a class="save-video" href="/mobile-dive.mp4" download="Mobile-Dive.mp4"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save video</a>
-      <button id="native-share" hidden>More…</button>
-    </div>
-    <p id="copy-status" role="status"></p>
-  </dialog>
-</body>
-</html>
+<header><a class="brand" href="/"><img src="/dive.png" alt="" width="42" height="42">Mobile Dive</a>
+<nav><a href="#setup">Setup</a><a href="#faq">FAQ</a><a href="https://github.com/PallavAg/mobile-dive">GitHub ↗</a></nav></header>
+<main>
+<section class="hero">
+<div class="intro"><h1>Your iPhone,<br>by voice.</h1>
+<p>Ask Skydive to open apps, tap, swipe and type as you talk.</p>
+<a class="ts-button" href="https://testflight.apple.com/join/v1aUvTQM"><svg width="22" height="24" viewBox="0 0 24 26" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="13" r="10.7"/><circle cx="12" cy="13" r="2.4"/><path d="M12 10.5V3m-2 11.3-6.6 3.8m10.6-3.8 6.6 3.8"/></g></svg><span>Open TestFlight</span></a>
+<small>iOS 27+ · Requires Skydive access</small>
+</div>
+<div class="show">
+<div class="phone"><img id="screen" src="/listening.webp" width="402" height="874" fetchpriority="high" alt="Mobile Dive listening on iPhone"></div>
+<div class="say" id="quote">“What’s 83 times 17?”</div>
+<div class="choice" role="group" aria-label="Preview app screens">
+<button type="button" aria-pressed="true" data-view="listening">Listening</button><button type="button" aria-pressed="false" data-view="reply">Answer</button><button type="button" aria-pressed="false" data-view="ready">Ready</button>
+</div></div>
+</section>
+<aside class="release"><b>Updating from the original beta?</b> Look for build 14 or later in TestFlight. If you see build 11, wait for the standalone update. You’ll pair again on your iPhone.</aside>
+<div class="guide">
+<section id="setup"><h2>Set up on iPhone.</h2>
+<p>Start on trusted Wi-Fi with your phone unlocked. You’ll need Developer Mode and a ChatGPT account with Skydive access.</p>
+<ol>
+<li><h3>Pair this iPhone</h3>Allow Local Network. In Settings → Privacy &amp; Security → Developer Mode, select Mobile Dive and approve pairing. Restart if iOS asks, then return to the app.</li>
+<li><h3>Check controls</h3>Approve the local VPN. If prompted, review Setup details and tap Download and install. Then try Test one tap. Leave the blue target untouched.</li>
+<li><h3>Connect ChatGPT</h3>Review the sign-in in Safari. Mobile Dive is an independent client. Its experimental sign-in may appear as Codex. Continue only if you’re comfortable.</li>
+</ol></section>
+<section class="first"><h2>Try a first call.</h2>
+<p>Tap <b>Start Skydive</b>. Turn on the microphone, choose <b>Share Entire Screen</b> and dismiss the panel. When Home appears, try saying</p>
+<blockquote>“Open Calculator and multiply 47 by 29.”</blockquote>
+<p>When you see 1,363, say “Now add ten.” You should see 1,373. Stop with the sharing indicator at the top of your screen.</p>
+<p class="note">Your whole screen, including notifications, and your voice go to OpenAI. Stay present and stop before opening anything sensitive. Calls use your Skydive allowance.</p>
+</section></div>
+<section id="faq"><h2>Good to know.</h2>
+<details><summary>Do I need a computer?</summary><p>Calls run from your phone with internet access. If Developer Mode is missing, you may need to pair with Xcode once. We’ve tested restoring developer support on a previously prepared phone. A first setup on a never-paired phone is still unverified.</p></details>
+<details><summary>How does the local VPN work?</summary><p>It connects Mobile Dive to developer services on this same phone for touch control. It can disconnect your existing VPN. Reconnect that VPN after the session.</p></details>
+<details><summary>Can I use cellular?</summary><p>Set up on Wi-Fi first. When starting on cellular, follow any prompts to briefly turn Cellular Data off and back on. This interrupts data temporarily. If you cancel, check that data is back on.</p></details>
+<details><summary>What if I’m upgrading?</summary><p>The standalone build replaces the companion on your phone. Open the setup guide, pair again and connect your account. The old desktop viewer and its shortcuts aren’t part of this version.</p></details>
+<details><summary>What are the limits?</summary><p>Keep the phone upright and unlocked. Sessions last up to ten minutes. Typing supports the US keyboard character set. Protected screens and ambiguous commands may stop an action. Review every step.</p></details>
+</section>
+</main>
+<footer><span>Mobile Dive · Independent software</span><a href="/privacy">Privacy</a><a href="https://github.com/PallavAg/mobile-dive/issues">Support</a></footer>
+</body></html>

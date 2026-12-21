@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo="$PWD"
+d="$repo/build/TestFlight"
+src="$d/src"
+vendor="$repo/iOS/Vendor"
+bash Tools/prepare-media.sh
+mkdir -p "$src" "$d/engine"
+rsync -a --delete iOS/App/ "$src/App/"
+rsync -a --delete iOS/Route/ "$src/Route/"
+cp iOS/{project.yml,Flight.entitlements} "$src/"
+ln -sfn "$repo/build/SDK/WebRTC.xcframework" "$src/WebRTC.xcframework"
+rsync -a --delete "$vendor/" "$d/engine/"
+cd "$d/engine/RoamRun/RoamRunDevice"
+sed -i '' '/^\[dependencies\]$/a\
+ictl-ax = { path = "../../Context" }\
+sha2 = "0.10"
+' Cargo.toml
+sed -i '' '/^idevice = { version/s/features = \[/features = ["cryptexd", "mobile_image_mounter", /' Cargo.toml
+cp "$vendor/Context/DiveFlight.lock" Cargo.lock
+cp "$repo/iOS/Native/Context.rs" "$repo/iOS/Native/Names.rs" src/
+cp "$repo/iOS/Native/Context.h" "$src/App/"
+printf '\n#[path="Names.rs"] mod flight_names;\n#[path="Context.rs"] mod flight_context;\n' >>src/lib.rs
+cp "$repo/iOS/Native/Pair.rs" src/Pair.rs
+printf '\n#[path="Pair.rs"] mod flight_pair;\n' >>src/lib.rs
+cp "$repo/iOS/Native/Pair.h" "$src/App/"
+cp "$repo/iOS/Native/Image.rs" src/Image.rs
+printf '\n#[path="Image.rs"] mod flight_image;\n' >>src/lib.rs
+cp "$repo/iOS/Native/Image.h" "$src/App/"
+if [[ "${FLIGHT_FETCH_LOCKED:-0}" == 1 ]]; then
+    cargo fetch --locked --target aarch64-apple-ios
+fi
+IPHONEOS_DEPLOYMENT_TARGET=27.0 CARGO_TARGET_DIR="$d/runtime" cargo build --locked --offline --release --target aarch64-apple-ios >"$d/flight-core.log" 2>&1 || { tail -22 "$d/flight-core.log";exit 1; }
+cp "$d/runtime/aarch64-apple-ios/release/libroamrun_device.a" "$src/"
+cd "$src"; xcodegen generate >/dev/null

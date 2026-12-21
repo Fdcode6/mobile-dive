@@ -1,41 +1,12 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0b0b0e">
-  <meta name="color-scheme" content="dark">
-  <meta name="description" content="What Mobile Dive shares, how the Mac is paired, and how to stop or revoke access.">
-  <title>Privacy and control · Mobile Dive</title>
-  <link rel="canonical" href="https://mobile-dive.web.app/privacy">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/font.css">
-  <link rel="stylesheet" href="/download.css">
-  <link rel="stylesheet" href="/privacy.css">
-</head>
-<body>
-  <header>
-    <a class="brand" href="/" aria-label="Mobile Dive home"><img src="/mark.svg" alt="" width="36" height="36">Mobile Dive</a>
-    <a href="/">Home</a>
-  </header>
-  <main class="privacy">
-    <h1>Privacy and control</h1>
-    <p>Mobile Dive connects your iPhone to a Mac you trust. Your Mac can control the paired phone. Only pair a computer you own and keep its QR code private.</p>
-    <h2>During a session</h2>
-    <p>When you share your entire screen and turn on the microphone, Mobile Dive sends both to the paired Mac over an encrypted connection. This includes notifications and sounds around you. The manual Mac viewer can also display and control the phone without a voice call.</p>
-    <p>The Mac routes your voice into Skydive using a virtual microphone. Other Mac apps listening to the selected input may hear that audio. Skydive uses its online service and can see and control your Mac as well as the phone in the viewer. Close sensitive windows first and handle approvals, sign-ins and purchases yourself.</p>
-    <p>Mobile Dive has no hosted media server. Optional remote access uses Tailscale, which may relay encrypted traffic. Review the policies of the services you use, including <a href="https://openai.com/policies/privacy-policy/">OpenAI</a> and, if enabled, <a href="https://tailscale.com/privacy-policy">Tailscale</a>.</p>
-    <h2>What stays on your devices</h2>
-    <p>Mobile Dive keeps pairing credentials in Keychain. It uses the camera to scan the private pairing code and doesn’t save camera images. The companion apps don’t save screen recordings or microphone audio. Local diagnostics include connection events, error messages, timing and counts of frames and actions.</p>
-    <p>The latest reply appears in the iPhone app until you clear it, start another session or change the pairing. If you opt into answer notifications, previews may appear on the Lock Screen or in Notification Center. You can switch them off in Mobile Dive settings.</p>
-    <h2>Stop and disconnect</h2>
-    <p>Tap End session, stop sharing at the top of your screen or close the viewer. Quit Mobile Dive on the Mac to disconnect. In the iPhone app, Forget this Mac removes the voice pairing. To revoke device control too, remove the paired Mac under Settings → Privacy &amp; Security → Developer Mode.</p>
-    <h2>App updates</h2>
-    <p>After pairing, the Mac app checks for signed updates on Firebase Hosting by default. You can turn off Automatic Updates in the Mobile Dive menu. The check does not send your pairing code, screen or audio. Apple handles iPhone beta distribution through TestFlight.</p>
-    <h2>Waitlist</h2>
-    <p>Joining the waitlist stores your email address and signup time in Google Firebase so we can contact you about availability. Website visitors can’t read the list. The website has no advertising or analytics cookies. You can request removal by replying to your invitation.</p>
-  </main>
-  <footer><span>© 2026 Mobile Dive</span><a href="/">Home</a></footer>
-</body>
-</html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy · Mobile Dive</title><link rel="canonical" href="https://mobile-dive.web.app/privacy"><link rel="icon" href="/dive.png"><link rel="stylesheet" href="/font.css"><link rel="stylesheet" href="/site.css"></head>
+<body><header><a class="brand" href="/"><img src="/dive.png" alt="" width="42" height="42">Mobile Dive</a><a href="/">Back to home</a></header>
+<main class="privacy"><h1>Privacy</h1>
+<p>Mobile Dive is an independent iPhone app. This page covers the standalone beta starting with build 14.</p>
+<h2>Before you share</h2><p>The app stores your pairing and sign-in credentials in the iPhone Keychain. The local VPN connects to developer services on this iPhone and can disconnect another VPN. The tap test works without signing in or sending your screen or voice to OpenAI.</p>
+<p>If developer support is missing, the app offers a download from a community mirror on GitHub. GitHub receives the download request. The app checks the files and sends device identifiers to Apple to authorize installation. Review Setup details before choosing to download.</p>
+<h2>During a session</h2><p>When you approve sharing, OpenAI receives your voice and the entire shared display, including notifications and anything you switch to. The app sends session and action feedback and receives instructions and answers directly. Mobile Dive doesn't operate a media relay. The model can make mistakes. Stay present, avoid sensitive screens and stop with the sharing indicator before entering private information.</p>
+<p>The independent sign-in may appear as Codex. Your account and service use are subject to <a href="https://openai.com/policies/privacy-policy/">OpenAI’s privacy policy</a>. See also <a href="https://www.apple.com/legal/privacy/">Apple’s privacy policy</a> and <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub’s privacy statement</a>.</p>
+<h2>On your phone</h2><p>Mobile Dive keeps local diagnostic data such as connection state, timing and action counts. Those records exclude microphone recordings, screenshots and typed text. Sign out in Settings to remove the saved session. To clear pairing, open Test one tap and use its menu to remove local setup. Revoke trust separately in Developer Mode and remove the VPN in iPhone Settings.</p>
+<h2>Website and feedback</h2><p>This site uses Firebase Hosting. It has no advertising or analytics scripts. If you previously joined the waitlist, your email address and signup time remain in Firebase for beta availability. Reply to your invitation to request removal. For privacy questions or deletion requests, use the developer contact in TestFlight. Never include sign-in codes or pairing details.</p>
+<p>For the previous companion, see the <a href="https://github.com/PallavAg/mobile-dive/blob/eaf5c9b/Website/public/privacy.html">earlier privacy notice</a>.</p></main></body></html>

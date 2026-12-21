@@ -1,49 +1,33 @@
-#!/bin/sh
-# Restore missing public archives into a fresh checkout and validate before publishing.
-set -eu
-cd "$(dirname "$0")/.."
-mkdir -p Website/installers
-while read -r hash name; do
-  case "$name" in Mobile-Dive-*-Mac-arm64.zip|Mobile-Dive-*-Mac-arm64.dmg) ;; *) exit 2 ;; esac
-  case "$name" in */*) exit 2 ;; esac
-  case "$name" in
-    *.dmg) dir=Website/installers; origin=https://mobile-dive-downloads.vercel.app ;;
-    *.zip) dir=Website/public/updates; origin=https://mobile-dive.web.app ;;
-  esac
-  if [ ! -f "$dir/$name" ]; then
-    tmp=$(mktemp)
-    trap 'rm -f "$tmp"' EXIT
-    curl -fsSL --retry 3 "$origin/updates/$name" -o "$tmp"
-    echo "$hash  $tmp" | shasum -a 256 -c -
-    cp "$tmp" "$dir/$name"
-    rm "$tmp"
-    trap - EXIT
-  fi
-  echo "$hash  $dir/$name" | shasum -a 256 -c -
-done <Website/SHA256SUMS
-xcrun swift Phone/Live/Build/CheckUpdate.swift Phone/Live/Build/Info.plist Website/public/updates
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
 python3 - <<'PY'
-import hashlib, pathlib, re, xml.etree.ElementTree as ET
-site = pathlib.Path('Website')
-release = site/'public/updates'
-manifest = (site/'SHA256SUMS').read_text().splitlines()
-files = sorted(release.iterdir()) + sorted((site/"installers").glob("*.dmg"))
-assert all(p.is_file() and not p.is_symlink() for p in files)
-assert {p.name for p in files} == {'appcast.xml'} | {s.split()[1] for s in manifest}
-item = ET.parse(release/'appcast.xml').find('channel/item/enclosure')
-link = item.attrib['url'].removeprefix('https://mobile-dive.web.app')
-assert link.endswith('.zip')
-link = link[:-4] + '.dmg'
-dmg = site/'installers'/pathlib.Path(link).name
-assert dmg.is_file()
-link = 'https://mobile-dive-downloads.vercel.app' + link
-html = (site/'public/download.html').read_text()
-for name in ('get', 'mac-link'):
-    assert re.search(f'id="{name}"[^>]*href="{re.escape(link)}"', html)
-assert re.search('id="iphone-link" href="https://testflight.apple.com/join/[A-Za-z0-9]+"',html)
-assert html.count('https://testflight.apple.com/join/') == 2
-import subprocess
-subprocess.run(['xcrun', 'stapler', 'validate', dmg],check=True)
-subprocess.run(['sh', 'Phone/Live/Build/DiskImage/check.sh', dmg, release/dmg.with_suffix('.zip').name],check=True)
-print('Download links and release inventory verified')
+import json,pathlib,re
+from html.parser import HTMLParser
+root=pathlib.Path('public')
+class Check(HTMLParser):
+ def handle_starttag(self,tag,attrs):
+  for k,v in attrs:
+   if k in ('src','href') and v.startswith('/') and v!='/':
+    p=root/v[1:]
+    assert p.is_file() or p.with_suffix('.html').is_file(),v
+for f in ('privacy','index'):
+ text=(root/(f+'.html')).read_text()
+ Check().feed(text)
+ assert not re.search(r'Mac app|\.dmg|\.zip|Dive Flight|Tailscale',text,re.I)
+assert 'https://testflight.apple.com/join/v1aUvTQM' in (root/'index.html').read_text()
+assert all((root/(name+'.webp')).stat().st_size>4096 for name in ('ready','listening','reply'))
+assert json.load(open('firebase.json'))['hosting']['public']=='public'
 PY
+# Preserve the signed feed for people still on the old release.
+cd public/updates
+read -r sha file < ../../legacy.sha256
+test "$file" = Mobile-Dive-1.0-11-Mac-arm64.zip
+if [[ ! -s "$file" ]]; then
+  tmp=$(mktemp)
+  trap 'rm -f "$tmp"' EXIT
+  curl -fLsS "https://mobile-dive.web.app/updates/$file" -o "$tmp"
+  echo "$sha  $tmp" | shasum -a 256 -c -
+  mv "$tmp" "$file"
+fi
+shasum -a 256 -c ../../legacy.sha256

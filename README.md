@@ -1,70 +1,34 @@
-<p align="center">
-  <img src="Phone/Live/iOS/App/Assets.xcassets/AppIcon.appiconset/Icon.png" width="78" alt="">
-</p>
-
+<p align="center"><img src="Website/public/dive.png" alt="" width="86"></p>
 <h1 align="center">Mobile Dive</h1>
+<p align="center">Talk to Skydive and watch it tap, swipe, type and switch apps on your iPhone.</p>
+<p align="center"><a href="https://mobile-dive.web.app/">Website</a> · <a href="https://testflight.apple.com/join/v1aUvTQM">TestFlight</a> · <a href="https://mobile-dive.web.app/#setup">Setup</a> · <a href="Docs/Development.md">Build from source</a></p>
 
 <p align="center">
-  <strong>Talk to Skydive on your iPhone. Your Mac handles the taps, swipes, and typing.</strong>
+  <img width="28%" src="Website/public/ready.webp" alt="Mobile Dive ready to start">
+  <img width="28%" src="Website/public/listening.webp" alt="Listening during a session">
+  <img width="28%" src="Website/public/reply.webp" alt="Answer to 83 times 17">
 </p>
 
-<p align="center">
-  <a href="https://mobile-dive.web.app/">Website</a> ·
-  <a href="https://mobile-dive.web.app/download#mac">Download for Mac</a> ·
-  <a href="https://testflight.apple.com/join/v1aUvTQM">Join TestFlight</a> ·
-  <a href="Phone/Live/README.md">Setup guide</a>
-</p>
+**Starting with 1.0 (14), Mobile Dive runs on the iPhone itself.** If TestFlight still offers build 11, wait for the standalone update. Updating replaces the previous companion. You’ll set up your phone again. [Previous companion source](https://github.com/PallavAg/mobile-dive/tree/eaf5c9b414c2580a1f7b176abfa00a6922f8db22).
 
-https://github.com/user-attachments/assets/15baad3b-0065-44ff-857f-5a939783c87d
+## First call
 
-<p align="center"><a href="https://mobile-dive.web.app/mobile-dive.mp4">Watch the 30-second demo with sound</a></p>
+1. Start on trusted Wi-Fi with an unlocked iPhone on iOS 27 or later. Tap **Pair this iPhone**, allow Local Network and approve Mobile Dive in Settings → Privacy & Security → Developer Mode. Restart if prompted.
+2. Tap **Check controls**. Approve the temporary VPN. If offered, review **Setup details** and choose **Download and install**. Use **Test one tap** before signing in.
+3. **Connect ChatGPT** using an account with Skydive access. This is an independent, experimental integration. The sign-in may appear as Codex. Only continue if you recognize and accept the request.
+4. Tap **Start Skydive**, enable the microphone, choose **Share Entire Screen** and dismiss the panel. At Home, say “Open Calculator and multiply 47 by 29.” Then try “Now add ten.” Look for 1,363 and then 1,373.
+5. Stop with the sharing indicator or return to Mobile Dive and tap **Stop Skydive**.
 
-## One conversation, across apps
+**OpenAI receives the shared display, including notifications, and your voice.** Calls use your Skydive allowance. Stay present, supervise actions and stop before opening anything sensitive. [Privacy](https://mobile-dive.web.app/privacy) · [Security](SECURITY.md)
 
-Say **“Open Notes and make a gear list for tonight’s shoot.”** Then **“Add a spare battery.”** Then **“Check off the camera.”** Keep talking as you switch apps, or take over on the phone at any time.
+## How it works
 
-Mobile Dive sends your screen and voice to your paired Mac. Skydive works in a live iPhone viewer, and the Mac sends controls back through Apple’s developer tools. You can also use the viewer manually or ask Skydive to send a written answer to your phone.
+ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive checks the foreground app and screen state before sending input. There’s no desktop relay or separate automation app.
 
-<details>
-<summary><strong>See the current iPhone and Mac apps</strong></summary>
+- **Setup** requires Developer Mode. If it’s missing, pairing with Xcode once may be necessary. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
+- **Cellular** may require briefly switching Cellular Data off and back on when prompted. The local VPN can disconnect your usual VPN. Reconnect it afterward.
+- **Controls** work in unlocked portrait mode. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names and protected screens can block actions.
 
-<p align="center">
-  <img src="Website/public/ready-blue.webp" width="25%" alt="Mobile Dive on iPhone, ready to start Skydive">
-  &nbsp;&nbsp;
-  <img src="Website/public/viewer-blue.webp" width="46%" alt="Mac viewer with iPhone display, app switcher, typing, and answer controls">
-  &nbsp;&nbsp;
-  <img src="Website/public/session-blue.webp" width="25%" alt="The iPhone listening during an active voice session">
-</p>
+[Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Licenses and credits](NOTICE)
 
-</details>
-
-## Try the beta
-
-You’ll need an **Apple silicon Mac** running macOS 26 or later with Skydive access in ChatGPT, and an **iPhone** running iOS 27 or later with Developer Mode enabled.
-
-1. [Install both apps](https://mobile-dive.web.app/download). Start on the same Wi-Fi with both devices unlocked.
-2. Choose **Pair iPhone** on the Mac. Enter the control code in iPhone Settings → Privacy & Security → Developer Mode. Then scan the private QR code with Mobile Dive.
-3. Finish the Mac’s microphone and Accessibility checks. Close the manual viewer, tap **Start Skydive** on iPhone, enable the microphone, and choose **Share Entire Screen**.
-
-Once you see **Listening**, try “Open Calculator and calculate 83 times 17.” Tap **×** to stop. You can also [set up the Action Button](Phone/Live/iOS/README.md).
-
-**Away from home?** [Tailscale is optional](Phone/Live/README.md#away-from-home). A connection started on Wi-Fi can survive the switch to cellular. If it drops, you may need Wi-Fi again to restore control.
-
-## Privacy and control
-
-Skydive can see and operate **both devices**. Screen sharing includes visible notifications. Stop sharing before opening sensitive content. Mobile Dive sends media directly to the paired Mac over an encrypted connection. Skydive uses its own online service.
-
-[Privacy](https://mobile-dive.web.app/privacy) · [Disconnect and remove the microphone](Phone/Live/Audio/README.md) · [Troubleshooting](Phone/Live/README.md#troubleshooting)
-
-## Build from source
-
-With Xcode 27, the Metal Toolchain, XcodeGen, and Rust 1.95 installed, run these commands from the repository root.
-
-```sh
-make live-mac   # Builds build/live/Mobile Dive.app
-make live-ios   # Checks the iPhone build without signing by default
-```
-
-[Contributing](CONTRIBUTING.md) · [Device control](Phone/README.md) · [Media transport](Phone/Live/Shared/README.md) · [Security](SECURITY.md)
-
-Mobile Dive is an independent project and is unaffiliated with OpenAI or Apple. Released under the [MIT license](LICENSE). Thanks to [RoamRun and iphone-control](Phone/Vendor/README.md), [VoiceGlowKit](Phone/Live/Design/README.md#voiceglowkit), and [Sparkle](Phone/Live/Build/Sparkle-LICENSE.txt).
+Independent project by PallavAg. Unaffiliated with Apple or OpenAI.

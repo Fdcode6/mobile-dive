@@ -1,0 +1,321 @@
+import Foundation
+import CryptoKit
+import Network
+
+/// The signed app contains only the expected names, lengths and digests.
+/// No pairing material or device information goes to the community mirror.
+enum FlightAssets {
+    enum Problem: LocalizedError, Equatable {
+        case wifi, storage, mirror, integrity, request, apple, denied, malformed, oversized
+        var errorDescription: String? {
+            switch self {
+            case .wifi: return "Join a trusted Wi-Fi network and try again."
+            case .storage: return "Couldn’t save temporary developer files. Check available space."
+            case .mirror: return "Couldn’t download developer files from GitHub. Check Wi-Fi and try again."
+            case .integrity: return "The developer files didn’t match this build. Nothing was installed."
+            case .request: return "Couldn’t prepare a request for Apple. Restart setup with the phone unlocked."
+            case .apple: return "Couldn’t reach Apple securely. Check Wi-Fi and try again."
+            case .denied: return "Apple didn’t authorize this developer image. A newer build may be needed."
+            case .malformed: return "Apple’s response couldn’t be verified. Try again later."
+            case .oversized: return "The download exceeded its expected size. Setup stopped."
+            }
+        }
+    }
+
+    struct Asset: Sendable {
+        let key: String
+        let name: String
+        let size: Int
+        let sha256: String
+    }
+
+    // From Xcode 27.3, build 27C47. The mirror's BuildManifest.plist changes
+    // four Info.Path entries to flat names. The four payloads match Xcode.
+    static let manifest = Asset(key: "", name: "BuildManifest.plist", size: 804_097,
+        sha256: "82dfaea6380c3c4e4c9f2d367b0f8524d3ccf3669ad5ce7d4a4f84b9daed61cb")
+    static let payloads = [
+        Asset(key: "Cryptex1,CryptexInfoPlist", name: "Image.dmg.cryptex_info", size: 428,
+              sha256: "d4cc2a0ac05e7df055e508a121188f046e0c811fb51df3196b47fa6d27631dfc"),
+        Asset(key: "Cryptex1,GenericTrustCache", name: "Image.dmg.trustcache", size: 1_983,
+              sha256: "d679b8aba65c3b38a0effb50c6e64865bcf83501bf614e212bd1343731b540ba"),
+        Asset(key: "Cryptex1,GenericVolume", name: "Image.dmg.root_hash", size: 229,
+              sha256: "757685da3dbc0d572682359ae9fb6ddcc53bf46f9af178359d55a03c6d40f500"),
+        Asset(key: "Cryptex1,GenericDmg", name: "Image.dmg", size: 19_717_632,
+              sha256: "e4b0de4bdf85edaacd01da60813e19aace08c727acb4ceb0e5309c7a3d2d8cea")
+    ]
+    static let mirror = URL(string: "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!
+    static let controller = URL(string: "https://gs.apple.com/TSS/controller?action=2")!
+    static let ticketLimit = 512 * 1024
+
+    static func prepare(progress: @escaping @Sendable (Int) -> Void) async throws -> URL {
+        try await requireWiFi()
+        return try await stage(in: FileManager.default.temporaryDirectory, progress: progress) { file, onBytes in
+            let request = assetRequest(file)
+            return try await Transfer(limit: file.size, failure: .mirror, onBytes: onBytes)
+                .fetch(request, using: configuration())
+        }
+    }
+
+    typealias Download = @Sendable (Asset, @escaping @Sendable (Int) -> Void) async throws -> Data
+
+    /// The caller owns the returned directory on success. Every partial
+    /// download is local to one attempt and removed on error or cancellation.
+    static func stage(in parent: URL, progress: @escaping @Sendable (Int) -> Void,
+                      download: Download) async throws -> URL {
+        try Task.checkCancellation()
+        let files = [manifest] + payloads
+        let total = files.reduce(0) { $0 + $1.size }
+        let directory = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        } catch { throw Problem.storage }
+        var success = false
+        defer { if !success { try? fm.removeItem(at: directory) } }
+        var digests = [String:Data]()
+        var downloaded = 0
+        progress(0)
+        for file in files {
+            try Task.checkCancellation()
+            let offset = downloaded
+            let body = try await download(file) { bytes in
+                progress(min(99, (offset + bytes) * 100 / total))
+            }
+            try Task.checkCancellation()
+            guard body.count == file.size,
+                  SHA256.hash(data: body).map({ String(format: "%02x", $0) }).joined() == file.sha256 else {
+                throw Problem.integrity
+            }
+            if file.key.isEmpty {
+                digests = try manifestDigests(body)
+            } else {
+                guard Data(SHA384.hash(data: body)) == digests[file.key] else { throw Problem.integrity }
+            }
+            // Only compiled-in names can reach the file system.
+            let target = directory.appendingPathComponent(file.name)
+            do {
+                #if os(iOS)
+                try body.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
+                #else
+                try body.write(to: target, options: [.withoutOverwriting])
+                #endif
+            } catch { throw Problem.storage }
+            downloaded += body.count
+        }
+        try Task.checkCancellation()
+        progress(100)
+        try Task.checkCancellation()
+        success = true
+        return directory
+    }
+
+    static func manifestDigests(_ body: Data) throws -> [String: Data] {
+        guard let plist = dictionary(body), plist["ProductBuildVersion"] as? String == "27C47",
+              let identities = plist["BuildIdentities"] as? [[String:Any]] else { throw Problem.integrity }
+        let selected = identities.filter {
+            let info = $0["Info"] as? [String:Any]
+            return (info?["Variant"] as? String)?.hasSuffix("Developer Disk Image Cryptex") == true
+        }
+        guard selected.count == 1,
+              let parts = selected[0]["Manifest"] as? [String:[String:Any]] else { throw Problem.integrity }
+        var result = [String:Data]()
+        for file in payloads {
+            guard let part = parts[file.key], let info = part["Info"] as? [String:Any],
+                  info["Path"] as? String == file.name,
+                  let digest = part["Digest"] as? Data, digest.count == 48 else { throw Problem.integrity }
+            result[file.key] = digest
+        }
+        return result
+    }
+
+    static func ticket(for request: Data) async throws -> Data {
+        try Task.checkCancellation()
+        let post = try ticketRequest(request)
+        try await requireWiFi()
+        let result = try await Transfer(limit: ticketLimit, failure: .apple)
+            .fetch(post, using: configuration())
+        try Task.checkCancellation()
+        return try parseTicket(result)
+    }
+
+    static func assetRequest(_ file: Asset) -> URLRequest {
+        var request = URLRequest(url: mirror.appendingPathComponent(file.name))
+        request.setValue("MobileDive/1", forHTTPHeaderField: "User-Agent")
+        request.allowsCellularAccess = false
+        return request
+    }
+
+    static func ticketRequest(_ body: Data) throws -> URLRequest {
+        guard body.count <= ticketLimit, let d = dictionary(body),
+              d["@Cryptex1,Ticket"] as? Bool == true,
+              let nonce = d["Cryptex1,Nonce"] as? Data, !nonce.isEmpty,
+              let id = d["Cryptex1,UDID"] as? Data, !id.isEmpty else { throw Problem.request }
+        var req = URLRequest(url: controller)
+        req.allowsCellularAccess = false
+        req.httpMethod = "POST"
+        req.httpBody = body
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
+        req.setValue("InetURL/1.0", forHTTPHeaderField: "User-Agent")
+        return req
+    }
+
+    static func parseTicket(_ data: Data) throws -> Data {
+        guard data.count <= ticketLimit else { throw Problem.oversized }
+        let success = Data("STATUS=0&MESSAGE=SUCCESS&REQUEST_STRING=".utf8)
+        guard data.starts(with: success) else {
+            if data.starts(with: Data("STATUS=".utf8)), !data.starts(with: Data("STATUS=0&".utf8)) {
+                throw Problem.denied
+            }
+            throw Problem.malformed
+        }
+        let payload = data.dropFirst(success.count)
+        guard let text = String(data: payload, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              text.hasSuffix("</plist>"), !text.contains("&REQUEST_STRING="),
+              let plist = dictionary(Data(text.utf8)),
+              let ticket = (plist["Cryptex1,Ticket"] ?? plist["ApImg4Ticket"]) as? Data,
+              (64...256*1024).contains(ticket.count) else { throw Problem.malformed }
+        // iOS is the authority for the signature and the target device.
+        return ticket
+    }
+
+    private static func dictionary(_ data: Data) -> [String:Any]? {
+        try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String:Any]
+    }
+
+    private static func requireWiFi() async throws {
+        try Task.checkCancellation()
+        let monitor = NWPathMonitor()
+        defer { monitor.cancel() }
+        let status = AsyncStream<Bool> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status == .satisfied && path.usesInterfaceType(.wifi))
+                continuation.finish()
+            }
+            monitor.start(queue: DispatchQueue.global(qos: .utility))
+        }
+        for await available in status {
+            try Task.checkCancellation()
+            guard available else { throw Problem.wifi }
+            return
+        }
+        throw CancellationError()
+    }
+
+    static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCredentialStorage = nil
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.allowsCellularAccess = false
+        c.waitsForConnectivity = false
+        c.timeoutIntervalForRequest = 20
+        c.timeoutIntervalForResource = 90
+        return c
+    }
+
+    /// One data task per request. Foundation serializes callbacks on its
+    /// private delegate queue. Cancellation can arrive on any thread.
+    final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let limit: Int
+        private let failure: Problem
+        private let onBytes: @Sendable (Int) -> Void
+        private var body = Data()
+        private var fault: Problem?
+        private var accepted = false
+        private var reply: CheckedContinuation<Data, Error>?
+        private var lastPercent = -1
+        private let lock = NSLock()
+        private var active: URLSessionDataTask?
+        private var cancelled = false
+
+        init(limit: Int, failure: Problem, onBytes: @escaping @Sendable (Int) -> Void = { _ in }) {
+            self.limit = limit
+            self.failure = failure
+            self.onBytes = onBytes
+        }
+
+        func fetch(_ request: URLRequest, using config: URLSessionConfiguration) async throws -> Data {
+            try Task.checkCancellation()
+            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let task = session.dataTask(with: request)
+                    reply = continuation
+                    lock.withLock {
+                        active = task
+                        if cancelled { task.cancel() } else { task.resume() }
+                    }
+                }
+            } onCancel: {
+                self.lock.withLock {
+                    self.cancelled = true
+                    self.active?.cancel()
+                }
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+                              ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url == dataTask.originalRequest?.url, http.url?.scheme == "https" else {
+                fault = failure
+                completionHandler(.cancel)
+                return
+            }
+            guard http.expectedContentLength <= Int64(limit) else {
+                fault = .oversized
+                completionHandler(.cancel)
+                return
+            }
+            accepted = true
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard fault == nil, accepted else { return }
+            guard data.count <= limit - body.count else {
+                fault = .oversized
+                dataTask.cancel()
+                return
+            }
+            body.append(data)
+            let percent = body.count * 100 / limit
+            if percent > lastPercent {
+                lastPercent = percent
+                onBytes(body.count)
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let wasCancelled = lock.withLock {
+                active = nil
+                return cancelled
+            }
+            guard let reply else { return }
+            self.reply = nil
+            if wasCancelled { reply.resume(throwing: CancellationError()) }
+            else if let fault { reply.resume(throwing: fault) }
+            else if error != nil || !accepted { reply.resume(throwing: failure) }
+            else { reply.resume(returning: body) }
+        }
+    }
+}

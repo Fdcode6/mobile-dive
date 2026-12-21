@@ -1,39 +1,11 @@
 name: Checks
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
+on: [push, pull_request]
 permissions:
   contents: read
-
 jobs:
-  repository:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  offline:
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check local documentation links
-        run: python3 tests/docs.py
-      - name: Test website without production requests
-        run: node --test Website/tests/*.mjs
-
-  mac:
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify packaging with synthetic data
-        run: python3 -B Phone/Live/Build/test_release.py
-      - name: Check cellular diagnostics against a local test peer
-        run: sh Phone/Live/Tests/Cellular/test.sh
-      - name: Test CLI parsing without opening Skydive
-        run: make test
-      - name: Test displayed-frame orientation and coordinate mapping
-        run: make orientation-test
+      - uses: actions/checkout@v4
+      - run: make test

@@ -1,0 +1,57 @@
+#!/bin/bash
+# Exercise the exact resolver on synthetic dictionaries. No live phone, app records or account.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/flight-names.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+mkdir -p "$work/src"
+cat >"$work/Cargo.toml" <<'TOML'
+[package]
+name = "flight-names-check"
+version = "0.0.1"
+edition = "2021"
+[dependencies]
+plist = "1"
+TOML
+cp iOS/Vendor/Context/DiveFlight.lock "$work/Cargo.lock"
+sed -n '/^use plist::Value;/,/^\/\/\/ # Safety/{ /^\/\/\/ # Safety/!p; }' iOS/Native/Names.rs >"$work/src/lib.rs"
+cat >>"$work/src/lib.rs" <<'RS'
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn record(id:&str,label:&str,kind:&str)->Value{
+        let mut dict=plist::Dictionary::new();
+        for (k,v) in [("CFBundleIdentifier",id),("CFBundleDisplayName",label),("ApplicationType",kind),("CFBundlePackageType","APPL")]{
+            dict.insert(k.to_string(),Value::String(v.to_string()));
+        }
+        Value::Dictionary(dict)
+    }
+    #[test] fn exact_name_for_system_and_user(){
+        for kind in ["User","System"]{
+            let a=record("sample.tides","Tide Guide",kind);
+            assert_eq!(resolve(vec![a.clone()],"  TIDE   guide ").as_deref(),Some("sample.tides"));
+            for query in ["tid","Guide","","sample.tides","Tide Guides"]{ assert_eq!(resolve(vec![a.clone()],query),None); }
+        }
+    }
+    #[test] fn no_guess_for_duplicate_names(){
+        let a=record("first.charts","Charts","User");
+        let b=record("second.charts","Charts","System");
+        assert_eq!(resolve(vec![a,b],"Charts"),None);
+    }
+    #[test] fn skip_hidden_apps_and_app_clips(){
+        for (k,v) in [("IsHidden",Value::Boolean(true)),("IsAppClip",Value::Boolean(true)),
+           ("SBAppTags",Value::Array(vec![Value::String("hidden".into())])),
+           ("CFBundlePackageType",Value::String("XPC!".into())),
+           ("ApplicationType",Value::String("Internal".into()))]{
+            let mut a=record("sample.tides","Tide Guide","User");
+            a.as_dictionary_mut().unwrap().insert(k.into(),v);
+            assert!(resolve(vec![a],"Tide Guide").is_none());
+        }
+    }
+    #[test] fn missing_and_malformed_rows(){
+        let bad=vec![Value::String("not an app".into()),Value::Dictionary(plist::Dictionary::new()),record("","Calendar","System")];
+        assert!(resolve(bad,"Calendar").is_none());
+    }
+}
+RS
+cd "$work"; cargo test --offline --lib
