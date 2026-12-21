@@ -20,8 +20,10 @@ enum SessionStep: Equatable { case failed, success, review }
     private var pending: String?
     private var delivered: String?
     private var warned = false
+    private var reportedOutage = false
+    private var lastIssue: TimeInterval?
 
-    init(delay: Duration = .milliseconds(380), retryDelay: Duration = .seconds(2),
+    init(delay: Duration = .milliseconds(380), retryDelay: Duration = .seconds(20),
          post: @escaping (Event) -> Void) {
         self.delay = delay
         self.retryDelay = retryDelay
@@ -55,16 +57,20 @@ enum SessionStep: Equatable { case failed, success, review }
         warned = false
     }
     func stalled() {
-        guard trouble == nil, !warned else { return }
+        guard trouble == nil, !warned, !reportedOutage else { return }
         trouble = Task { [weak self, retryDelay] in
             do { try await Task.sleep(for: retryDelay) } catch { return }
-            self?.issue("That step didn’t go through. Try another instruction.")
+            guard let self, !Task.isCancelled else {return}
+            self.reportedOutage = true
+            self.issue("Controls are still offline. Check your connection or stop sharing.")
         }
     }
     func issue(_ text: String) {
         trouble?.cancel()
         trouble = nil
-        guard !warned else { return }
+        let now=ProcessInfo.processInfo.systemUptime
+        guard !warned, lastIssue.map({now-$0 >= 60}) ?? true else { return }
+        lastIssue=now
         warned = true
         post(.issue(text))
     }
@@ -73,6 +79,8 @@ enum SessionStep: Equatable { case failed, success, review }
         flush()
         if let reason, !reason.isEmpty { post(.issue(reason)) }
         delivered = nil
+        lastIssue = nil
+        reportedOutage = false
         warned = false
     }
 }

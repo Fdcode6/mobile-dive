@@ -16,3 +16,9 @@ The offline command test exercises the production event handler and delivery fun
 On an iPhone 18 Pro a local WebKit page measured scroll position on finger release and 840 ms later. The original five vertical swipes drifted by 112–714 points. After slowing the last part of the gesture, ten swipes in both directions had zero additional movement in whole points. Pages can still snap to their own positions. The temporary measurement page is excluded from the app.
 
 The owner confirmed live Apple product browsing, scroll stopping and notification delivery on development builds. A later foreground timeout motivated the recovery change. The controller test uses a simulated connection, not a physical outage.
+
+## 1.0 (17) quiet recovery
+
+A 74-second live session on build 16 recovered three times. The session stayed active until the owner ended sharing. The original counters do not identify the cause. A separate WebKit test on the same phone passed 168 foreground lookups, with a maximum measured latency of 245 ms. It used a local page without a live call.
+
+Build 17 records only fixed failure categories for the lookup. It retries a failed read before dispatch if the original command deadline allows it. It never retries a delivered gesture. The automated test simulates a 12-second outage, two channel resets and a replacement driver without a notification. Notification tests also cover a persistent issue and suppression of repeat alerts.

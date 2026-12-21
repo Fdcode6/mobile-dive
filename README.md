@@ -23,7 +23,7 @@
 
 ### Answers and connection issues
 
-Starting in build 16, allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. A brief loss of control pauses touch input while the app reconnects. Screen and voice sharing continue until you stop them or the session ends.
+Allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. From build 17 a brief loss of control pauses touch input while the app reconnects silently. Screen and voice sharing continue until you stop them or the session ends.
 
 ## How it works
 

@@ -129,6 +129,7 @@ struct Front {let valid:Bool;let pid:Int32}
     var app=MockApp(), phase:State = .idle, signedIn = scenario != .signedOut, signingIn=false, pending=false
     var checking=false,checked=false,restoreData=false,link:FlightPath?
     var needsPairing=false, installedHere=false,preparing=false,readyForLogin=false,supportStep:SupportStep = .idle
+    var retiredReads=[String:Int](),recoveryCount=0
     var ticket=UUID(), tunnel:RecoveryTunnel?, driver:FlightDriver?
     var ticks=0, taps=0, events=0, switches=0, frames=0, rejected=0, latencies=[Int](), activeSeconds=0
     var launched=0.0, started=0.0, lastContext=0.0, lastAudit=0.0, revision=0, pid=0

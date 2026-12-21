@@ -62,24 +62,43 @@ final class FlightDriver:@unchecked Sendable {
             run.close();cache.removeAll()
         }
     }
+    // Fixed category counters only, never screen content or app identities.
+    private let statsLock=NSLock()
+    private var failures=[String:Int]()
+    var readFailures:[String:Int] {statsLock.withLock{failures}}
+    private func resetReader() {
+        if let context {flight_context_free(context)}
+        context=flight_context_new()
+    }
     private func read(_ timeout:UInt32)->FlightScene? {
         guard !stopped,let d=run.device,let context else {return nil}
         guard let raw=flight_context_read(context,d,timeout) else {return nil}
         defer {rr_string_free(raw)}
         let n=strnlen(raw,4097)
         guard n>0,n<=4096 else {return nil}
-        return try? JSONDecoder().decode(FlightScene.self,from:Data(bytes:raw,count:n))
+        let result=try? JSONDecoder().decode(FlightScene.self,from:Data(bytes:raw,count:n))
+        if result?.valid != true {
+            let category:String
+            switch result?.reason {
+            case "timeout":category="timeout"
+            case "foreground","invalid-pid":category="foreground"
+            case "ax-unavailable","ax-handshake","ax-closed","ax-connect":category="channel"
+            case "busy":category="busy"
+            default:category="other"
+            }
+            statsLock.withLock { failures[category,default:0]+=1 }
+        }
+        return result
     }
     /// Drop a stalled read channel, retaining the paired connection and HID.
     func reopenContext() async -> FlightScene? {
         await serial { [self] in
             guard !stopped,run.device != nil else {return nil}
-            if let context {flight_context_free(context)}
-            context=flight_context_new()
+            resetReader()
             return read(1800)
         }
     }
-    func current(budget:UInt32=650)async ->FlightScene? {
+    func current(budget:UInt32=950)async ->FlightScene? {
         await serial{[self] in read(budget)}
     }
     func resolve(_ name:String)async->String? {
@@ -112,8 +131,18 @@ final class FlightDriver:@unchecked Sendable {
     func issue(_ input:Gesture,app:String?=nil,expected:Int32,before:TimeInterval)async ->Delivery {
         guard FlightPolicy.supports(input) else {return .changed}
         return await serial { [self] in
-            guard !stopped,let d=run.device,
-                  let front=read(520),front.valid,front.pid==expected,
+            guard !stopped,let d=run.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
+            var result=read(650)
+            // One repair of a failed lookup *before* sending anything. A PID
+            // mismatch must never trigger a retry. Neither may a sent gesture.
+            if result?.valid != true,!stopped {
+                let remaining=before-ProcessInfo.processInfo.systemUptime
+                if remaining>0.2 {
+                    resetReader()
+                    result=read(UInt32(min(remaining,0.85)*1000))
+                }
+            }
+            guard let front=result,front.valid,front.pid==expected,
                   ProcessInfo.processInfo.systemUptime<before,!stopped else {return .changed}
             let p:UnsafeMutablePointer<CChar>?
             switch input {

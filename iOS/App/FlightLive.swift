@@ -42,6 +42,7 @@ import AVFAudio
     private var pending=false
     private var recovery=ControlRecovery()
     private var recoveryCount=0
+    private var retiredReads=[String:Int]()
     private var frames=0, rejected=0, taps=0, switches=0
     private var latencies=[Int]()
     private var now:TimeInterval {ProcessInfo.processInfo.systemUptime}
@@ -81,7 +82,8 @@ import AVFAudio
     private func audit(_ code:String){
         knownPhase=code
         let times=latencies.sorted()
-        let report:[String:Any]=["reconnections":recoveryCount,"commands":session?.counters ?? [:],"phase":code,"events":events,"taps":taps,"navigation":switches,
+        let readFailures=retiredReads.merging(driver?.readFailures ?? [:],uniquingKeysWith:+)
+        let report:[String:Any]=["lookups":readFailures,"reconnections":recoveryCount,"commands":session?.counters ?? [:],"phase":code,"events":events,"taps":taps,"navigation":switches,
             "frames":frames,"mic":session?.input.deliveredFrames ?? 0,"dropped":session?.input.droppedFrames ?? 0,
             "rejected":rejected,"seconds":activeSeconds,"views":Int(revision),
             "medianTapMS":times.isEmpty ? 0:times[times.count/2],"updated":Int(Date().timeIntervalSince1970)]
@@ -113,6 +115,7 @@ import AVFAudio
         supportStep = prepare ? .checking : .idle
         path.mark(prepare ? "prepare" : (test ? "check":"start"))
         phase = .waking;status="Starting the local connection…";error=nil;lastAnswer=nil
+        retiredReads.removeAll();recoveryCount=0
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
         launched=now;started=0;lastContext=0;lastAudit=0;revision=0;pid=0
         audit("opening")
@@ -436,7 +439,7 @@ import AVFAudio
         service.onStep={ [weak self] event in
             guard let self,self.ticket==id,!self.recovery.paused else {return}
             switch event {
-            case .failed:self.notices.stalled()
+            case .failed:break
             case .success:self.notices.recovered()
             case .review:self.notices.issue("Skydive needs your attention. Check the current screen.")
             }
@@ -504,7 +507,7 @@ import AVFAudio
     private func supervise(_ id:UUID) {
         monitor=Task { [weak self] in
             while !Task.isCancelled {
-                do {try await Task.sleep(for:.milliseconds(245))}catch{return}
+                do {try await Task.sleep(for:.milliseconds(550))}catch{return}
                 guard let self,self.ticket==id,self.phase == .live,let driver=self.driver else {return}
                 guard !self.pending else {continue}
                 let previous=self.lastContext
@@ -514,7 +517,7 @@ import AVFAudio
                     self.session?.fence()
                     self.recoveryCount+=1
                     self.notices.recovered()
-                    self.notices.issue("Reconnecting controls. Screen and voice sharing are still on.")
+                    self.notices.stalled()
                     self.audit("recovering")
                 }
                 let front:FlightScene?
@@ -527,8 +530,6 @@ import AVFAudio
                 if let front,front.valid {
                     let resumed=self.recovery.paused || self.now-previous>=ControlRecovery.expiry
                     if self.recovery.paused {
-                        self.notices.recovered()
-                        self.notices.issue("Controls are back. You can keep talking.")
                         self.notices.recovered()
                     }
                     self.recovery.restored()
@@ -549,6 +550,7 @@ import AVFAudio
             await replacement.close()
             return nil
         }
+        retiredReads.merge(old.readFailures,uniquingKeysWith:+)
         driver=replacement
         await old.close()
         return front
@@ -639,6 +641,7 @@ import AVFAudio
         let restore=restoreData || (path?.kind == .offline && status.contains("Cellular Data"))
         let oldDriver=driver,route=tunnel,screen=capture
         status="";oldDriver?.stop()
+        retiredReads.merge(oldDriver?.readFailures ?? [:],uniquingKeysWith:+)
         driver=nil;tunnel=nil;capture=nil
         call?.cancel();monitor?.cancel();watchdog?.cancel()
         call=nil;monitor=nil;watchdog=nil

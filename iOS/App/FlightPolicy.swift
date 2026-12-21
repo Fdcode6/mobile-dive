@@ -4,6 +4,7 @@ import Foundation
 struct FlightScene:Decodable, Sendable {
     let ok:Bool
     var pid:Int32?
+    var reason:String?
     var valid:Bool {ok && (pid ?? 0)>0}
 }
 
