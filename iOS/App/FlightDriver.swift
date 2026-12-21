@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 
 /// All native operations are serialized, including close. Revocation uses the
 /// native cancellation flag so a pending gesture can release its contact.
@@ -10,7 +9,6 @@ final class FlightDriver:@unchecked Sendable {
     private let lock=NSLock()
     private var cancelled=false
     private var stopped:Bool { lock.withLock{cancelled} }
-    var size:CGSize = .zero // initialized once on the main actor before open
     private var cache=[String:String]()
     func stop(){lock.withLock{cancelled=true};run.cancel()}
     private func serial<T:Sendable>(_ fn:@escaping @Sendable () -> T)async ->T {
@@ -64,23 +62,19 @@ final class FlightDriver:@unchecked Sendable {
             run.close();cache.removeAll()
         }
     }
-    private func read(_ inspect:Bool,_ point:CGPoint?,_ timeout:UInt32)->FlightScene? {
+    private func read(_ timeout:UInt32)->FlightScene? {
         guard !stopped,let d=run.device,let context else {return nil}
-        let raw:UnsafeMutablePointer<CChar>?
-        if let point {
-            raw=flight_context_tap_read(context,d,point.x,point.y,size.width,size.height,timeout)
-        } else {raw=flight_context_read(context,d,inspect,timeout)}
-        guard let raw else {return nil}
+        guard let raw=flight_context_read(context,d,timeout) else {return nil}
         defer {rr_string_free(raw)}
         let n=strnlen(raw,4097)
         guard n>0,n<=4096 else {return nil}
         return try? JSONDecoder().decode(FlightScene.self,from:Data(bytes:raw,count:n))
     }
-    func current(inspect:Bool=false,point:CGPoint?=nil,budget:UInt32=650)async ->FlightScene? {
-        await serial{[self] in read(inspect,point,budget)}
+    func current(budget:UInt32=650)async ->FlightScene? {
+        await serial{[self] in read(budget)}
     }
     func resolve(_ name:String)async->String? {
-        guard FlightPolicy.permittedLabel(name) else {return nil}
+        guard LaunchName.valid(name) else {return nil}
         return await serial{[self] in
             guard !stopped,let device=run.device else {return nil}
             let key=name.lowercased()
@@ -90,7 +84,7 @@ final class FlightDriver:@unchecked Sendable {
                 defer {rr_string_free(p)}
                 found=String(validatingCString:p)
             } else {found=nil}
-            guard let id=found,FlightPolicy.allowed(id),!stopped else {return nil}
+            guard let id=found,!id.isEmpty,!stopped else {return nil}
             cache[key]=id
             return id
         }
@@ -100,9 +94,8 @@ final class FlightDriver:@unchecked Sendable {
     // channel is armed. The caller has just verified sharing and owner focus.
     func issueHomeFromFlight(before:TimeInterval)async->Delivery {
         await serial{[self] in
-            guard !stopped,let d=run.device,let front=read(false,nil,900),front.valid,
+            guard !stopped,let d=run.device,let front=read(900),front.valid,
                   front.pid==ProcessInfo.processInfo.processIdentifier,
-                  front.bundle==Bundle.main.bundleIdentifier,
                   !stopped,ProcessInfo.processInfo.systemUptime<before else {return .changed}
             return TapReceipt.consume(rr_device_button(d,"home")){rr_string_free($0)} == .accepted ? .sent:.uncertain
         }
@@ -111,12 +104,12 @@ final class FlightDriver:@unchecked Sendable {
         guard FlightPolicy.supports(input) else {return .changed}
         return await serial { [self] in
             guard !stopped,let d=run.device,
-                  let front=read(false,nil,520),front.valid,front.pid==expected,!front.blocked,
+                  let front=read(520),front.valid,front.pid==expected,
                   ProcessInfo.processInfo.systemUptime<before,!stopped else {return .changed}
             let p:UnsafeMutablePointer<CChar>?
             switch input {
             case let .open(name):
-                guard let app,cache[name.lowercased()]==app,FlightPolicy.allowed(app) else {return .changed}
+                guard let app,cache[name.lowercased()]==app else {return .changed}
                 p=rr_device_activate(d,app)
             case let .tap(x,y):p=rr_device_tap(d,x,y)
             case let .drag(x,y,a,b,t):p=rr_device_swipe(d,x,y,a,b,UInt32(t*1000))

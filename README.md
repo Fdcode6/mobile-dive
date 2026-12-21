@@ -23,11 +23,11 @@
 
 ## How it works
 
-ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive checks the foreground app and screen state before sending input. There’s no desktop relay or separate automation app.
+ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Build 15 checks that the same app is still foreground before sending input. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
 
 - **Setup** requires Developer Mode. If it’s missing, pairing with Xcode once may be necessary. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
 - **Cellular** may require briefly switching Cellular Data off and back on when prompted. The local VPN can disconnect your usual VPN. Reconnect it afterward.
-- **Controls** work in unlocked portrait mode. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names and protected screens can block actions.
+- **Controls** work in unlocked portrait mode. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names, iOS restrictions and Skydive refusals can prevent individual actions.
 
 [Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Licenses and credits](NOTICE)
 

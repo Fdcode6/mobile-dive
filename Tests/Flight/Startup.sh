@@ -65,7 +65,6 @@ struct Screen {var bounds:CGRect = .zero}
 }
 struct Front {let valid:Bool;let pid:Int32}
 @MainActor class FlightDriver {
-    var size=CGSize.zero
     func installedImageStatus()async->Int32 {scenario == .invisibleImage ? 0 : 1}
     func close()async {trace.append("driver-off")}
     func support()async->FlightSupport {

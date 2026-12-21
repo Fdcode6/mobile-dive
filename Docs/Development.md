@@ -11,13 +11,13 @@ open build/TestFlight/src/MobileDive.xcodeproj
 
 The script checks the WebRTC 159 binary download against SHA-256, stages the vendored Rust sources with the pinned lockfile and generates a physical iPhone project. Later builds use the local crate cache. Edit iOS sources, then rerun preparation. Generated files are disposable. Internal Flight type names and existing storage keys remain for compatibility.
 
-For an independent fork change both identifiers in iOS/project.yml and the matching provider in iOS/App/RecoveryTunnel.swift. Add your own bundle ID to the exclusions in FlightPolicy.swift and iOS/Native/Context.rs. Adjust the archive assertions and tests. Use your own signing team. Do not share signing keys, tokens or pairing material.
+For an independent fork change both identifiers in iOS/project.yml and the matching provider in iOS/App/RecoveryTunnel.swift. Adjust the archive assertions and tests. Use your own signing team. Do not share signing keys, tokens or pairing material.
 
 ## Checks
 
-- `make test` runs isolated policy, control response, route and startup tests on macOS.
+- `make test` runs isolated input format, session continuity, control response, route and startup tests on macOS.
 - `make ui` creates a disposable iOS 27.2 simulator and exports screenshots under build/TestFlight. It uses local service doubles and never signs in.
-- `make extended` after preparation runs the remaining vision, asset, application name and native preparation checks. Offline host tests require a populated Cargo cache.
+- `make extended` after preparation runs the remaining asset, application name and native preparation checks. Offline host tests require a populated Cargo cache.
 - `bash Website/verify.sh` checks the static site. See [hosting](../Website/README.md).
 
 ## Release

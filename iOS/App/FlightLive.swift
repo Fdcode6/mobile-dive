@@ -44,9 +44,7 @@ import AVFAudio
     private var now:TimeInterval {ProcessInfo.processInfo.systemUptime}
     private var app:UIApplication {UIApplication.shared}
     private var knownPhase="idle"
-    private let needsOwner="This screen needs your touch. Sharing has stopped."
     private let unavailable="Couldn’t verify the active screen. Keep the phone unlocked and try again."
-    private let uncertain="Check the last action before trying again."
     init(){signedIn=account.signedIn}
     func foreground(){
         if phase == .live {stop();return}
@@ -111,7 +109,6 @@ import AVFAudio
         if test {readyForLogin=false}
         supportStep = prepare ? .checking : .idle
         path.mark(prepare ? "prepare" : (test ? "check":"start"))
-        control.size=app.connectedScenes.compactMap{$0 as? UIWindowScene}.first(where:{$0.activationState == .foregroundActive})?.screen.bounds.size ?? .zero
         phase = .waking;status="Starting the local connection…";error=nil;lastAnswer=nil
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
         launched=now;started=0;lastContext=0;lastAudit=0;revision=0;pid=0
@@ -279,7 +276,6 @@ import AVFAudio
             try await waitActive(id,limit:6)
             guard path.kind == .wifi else {throw SupportIssue.wifi}
             let next=FlightDriver(), local=RecoveryTunnel()
-            next.size=control.size
             driver=next;tunnel=local
             try await local.start()
             try check(id)
@@ -453,7 +449,7 @@ import AVFAudio
             try await Task.sleep(for:.milliseconds(120))
             try check(id)
             if app.applicationState == .background,now-departed>0.55,
-               let front=await driver.current(),front.valid,!front.blocked,let top=front.pid,
+               let front=await driver.current(),front.valid,let top=front.pid,
                top != ProcessInfo.processInfo.processIdentifier, capture.lastFrameAt>departed,
                capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
                 try check(id)
@@ -491,7 +487,6 @@ import AVFAudio
                 let front=await driver.current()
                 guard self.ticket==id,!self.pending, self.lastContext==previous else {continue}
                 if let front,front.valid {
-                    if front.blocked {self.finish(self.needsOwner,code:"protected");return}
                     self.adopt(front,since:previous)
                 }
             }
@@ -521,59 +516,45 @@ import AVFAudio
         pending=true
         defer {if self.ticket==id {pending=false}}
         let origin=now,top=pid,view=revision
-        do {
-            let at:CGPoint?
-            switch command {case let .tap(x,y):at=CGPoint(x:x,y:y);default:at=nil}
-            let allowed=try await VisualGuard.inspect(frame,for:command)
+        guard ScreenFrame.hasContrast(frame) else {rejected+=1;return false}
+        let requested:String?
+        if case let .open(name)=command {
+            requested=await driver.resolve(name)
             try check(id)
-            guard allowed else {finish(needsOwner,code:"visible-protection");return false}
-            let requested:String?
-            if case let .open(name)=command {
-                requested=await driver.resolve(name)
-                guard requested != nil else {rejected+=1;return false}
-            } else {requested=nil}
-            try check(id)
-            guard let front=await driver.current(inspect:true,point:at,budget:1400),front.valid else {
-                finish(unavailable,code:"no-input-context");return false
+            guard requested != nil else {rejected+=1;return false}
+        } else {requested=nil}
+        try check(id)
+        // issue() verifies the current foreground PID on the serial
+        // driver queue immediately before sending the input.
+        let deadline=origin+(command.navigation ? 4.5:1.55)
+        guard now<deadline,ready(id),revision==view,pid==top,service.alive else {rejected+=1;return false}
+        let sent=await driver.issue(command,app:requested,expected:top,before:deadline)
+        try check(id)
+        switch sent {
+        case .uncertain, .changed:
+            rejected+=1
+            if let actual=await driver.current(),actual.valid {
+                try check(id)
+                adopt(actual,since:origin,force:true)
             }
-            try check(id)
-            guard front.pid==top else {adopt(front,since:origin);rejected+=1;return false}
-            guard front.allowsInput else {finish(needsOwner,code:"protected");return false}
-            lastContext=now
-            if FlightPolicy.needsKeyboard(command),front.keyboard != true,front.editable != true {
-                guard try await VisualGuard.hasVisibleKeyboard(frame) else {rejected+=1;return false}
-            }
-            if let latest=capture.latestFrame,latest !== frame {
-                guard try await VisualGuard.inspect(latest,for:command) else {finish(needsOwner,code:"visible-protection");return false}
-            }
-            try check(id)
-            let deadline=origin+(command.navigation ? 4.5:1.55)
-            guard now<deadline,ready(id),revision==view,pid==top,service.alive else {rejected+=1;return false}
-            let sent=await driver.issue(command,app:requested,expected:top,before:deadline)
-            try check(id)
-            switch sent {
-            case .uncertain:finish(uncertain,code:"uncertain");return false
-            case .changed:service.fence();rejected+=1;return false
-            case .sent:break
-            }
-            events+=1
-            if case .tap=command {taps+=1;latencies.append(Int(1000*(now-origin)))}
-            if command.navigation {
-                switches+=1
-                service.fence()
-                // Let iOS finish app activation before querying the new tree.
-                if case .open = command {try await Task.sleep(for:.milliseconds(900))}
-                else {try await Task.sleep(for:.milliseconds(600))}
-            }
-            let next=await driver.current()
-            try check(id)
-            if let next,next.valid {
-                if next.blocked {finish(needsOwner,code:"protected");return false}
-                adopt(next,since:origin,force:command.navigation)
-            } else {service.fence()}
-            return true
-        } catch is CancellationError {throw CancellationError()}
-          catch {if ticket==id {finish(unavailable,code:"inspection-failed")};return false}
+            return false
+        case .sent:break
+        }
+        events+=1
+        if case .tap=command {taps+=1;latencies.append(Int(1000*(now-origin)))}
+        if command.navigation {
+            switches+=1
+            service.fence()
+            // Let iOS finish app activation before reading the foreground process.
+            if case .open = command {try await Task.sleep(for:.milliseconds(900))}
+            else {try await Task.sleep(for:.milliseconds(600))}
+        }
+        let next=await driver.current()
+        try check(id)
+        if let next,next.valid {
+            adopt(next,since:origin,force:command.navigation)
+        } else {service.fence()}
+        return true
     }
     func stop(){finish(nil,code:"stopped")}
     private func finish(_ reason:String?,code:String){

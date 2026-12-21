@@ -10,7 +10,9 @@ The setup guide checks developer support over an authenticated connection. Only 
 
 The screen and mic are shared after explicit system consent. The app rescales frames, sends them and the mic stream directly to OpenAI, and receives proposed actions and answers. The account integration is unofficial. Service access and sign-in behavior can change.
 
-A session identifier, fresh media and a matching foreground process gate input. The local accessibility check omits values and placeholders. Visual checks add protection for sensitive screens. A changed foreground app invalidates pending input. An uncertain touch must not be repeated automatically. These protections can miss items. They cannot undo an action.
+A session identifier, fresh media and a matching foreground process gate input. From build 15, the local accessibility check asks only for the foreground process ID. It no longer walks the page or classifies labels, apps or screenshots. A blank transition frame is skipped. Anything visible in a shared frame, including sensitive information, can reach OpenAI. Stop sharing before handling private tasks.
+
+A changed foreground process invalidates pending input. If a command fails or needs confirmation, the client reports failure, discards dependent input, and waits for the screen to be presented again. It never grants approval on the user's behalf or replays an uncertain action. A provider refusal leaves the session available for follow-up if the provider keeps it open. System stops, loss of control or media, expiration, explicit hangup and device lock can still end the session.
 
 Ending a session cancels further actions, closes media, releases the driver and stops the local route. Check iPhone VPN settings if teardown reports an error. If a cellular transition is interrupted, restore Cellular Data manually.
 
