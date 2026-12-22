@@ -31,9 +31,10 @@ The decisive test was small. We unplugged the iPhone, turned off Wi-Fi, launched
 11. [Release history and evidence](#release-history-and-evidence)
 12. [Build 18: the moving port](#build-18-the-moving-port)
 13. [Build 19: where the time went](#build-19-where-the-time-went)
-14. [Troubleshooting](#troubleshooting)
-15. [What to test next](#what-to-test-next)
-16. [Source and evidence index](#source-and-evidence-index)
+14. [Build 20: an error isn’t the end](#build-20-an-error-isnt-the-end)
+15. [Troubleshooting](#troubleshooting)
+16. [What to test next](#what-to-test-next)
+17. [Source and evidence index](#source-and-evidence-index)
 
 ## Which product does what
 
@@ -441,6 +442,14 @@ Build 17’s median tap took 426 ms in a live run, and we couldn’t say why. Ti
 Two traps are worth knowing. Text sent right after tapping a web field loses its first letter, so typing waits until 0.2 s after a tap. A switch to a screen that was already still, such as Home on the Home Screen, blocked all input until something moved. That bug existed before and is fixed.
 
 The numbers and their limits are in [Checks](Checks.md).
+
+## Build 20: an error isn’t the end
+
+A build 18 call played a tapping game for 144 seconds, then stopped with “Check your plan and usage.” The plan was fine. The app ended the call on any error from Skydive and showed a guess instead of the error’s name.
+
+[Mobilerun Portal](https://github.com/droidrun/mobilerun-portal/commit/43482c36947cb226ddf73cde093846dfedabcd8b) had met the same thing on Android. Its notes list three errors seen in live sessions: too many commands without results during a long run of taps, result messages sent too close together, and one message with 46 results. Skydive carried on after each. It closes a session itself when it is over.
+
+Build 20 keeps the call open, reports results as a long batch runs and records the error’s short name. Which error ended the original call is unknown, because build 18 didn’t keep it. The rules are in [Architecture](Architecture.md) and the tests in [Checks](Checks.md).
 
 ## Troubleshooting
 
