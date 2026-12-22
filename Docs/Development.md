@@ -23,7 +23,7 @@ Give it a new code in `FlightFault.swift`, a title of at most 38 characters, one
 - `make ui` creates a disposable iOS 27.2 simulator and exports screenshots under build/TestFlight. It uses local service doubles and never signs in.
 - `make extended` after preparation runs the remaining asset, application name, native preparation and native connection checks. Offline host tests require a populated Cargo cache.
 - `bash Tests/Flight/run.sh --preview fault-31 fault-42` captures any failure screen by its code.
-- Debug builds can check a paired iPhone from the command line. `-selfcheck link` measures the port lookup, a silent port, a replaced connection and the full port search. `-selfcheck check` runs Check connection. `-selfcheck tap` runs the one-tap test. Results are numbers in `Documents/selfcheck.json`. Release builds don’t contain this code.
+- Debug builds can check a paired iPhone from the command line. `-selfcheck link` measures the port lookup, a silent port, a replaced connection and the full port search. `-selfcheck check` runs Check connection. `-selfcheck tap` runs the one-tap test. `-selfcheck speed` times taps, scrolls, typing, lookups on a heavy web page, and one trip to the Home Screen and back. Results are numbers in `Documents/selfcheck.json`. Release builds don’t contain this code.
 
   ```sh
   xcrun devicectl device process launch --terminate-existing --device <device> <bundle id> -- -selfcheck link

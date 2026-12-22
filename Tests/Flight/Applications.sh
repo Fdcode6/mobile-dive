@@ -14,7 +14,7 @@ edition = "2021"
 plist = "1"
 TOML
 cp iOS/Vendor/Context/DiveFlight.lock "$work/Cargo.lock"
-sed -n '/^use plist::Value;/,/^\/\/\/ # Safety/{ /^\/\/\/ # Safety/!p; }' iOS/Native/Names.rs >"$work/src/lib.rs"
+sed -n '/^use plist::Value;/,/^\/\/\/ The session/{ /^\/\/\/ The session/!p; }' iOS/Native/Names.rs >"$work/src/lib.rs"
 cat >>"$work/src/lib.rs" <<'RS'
 #[cfg(test)]
 mod tests {
@@ -29,14 +29,14 @@ mod tests {
     #[test] fn exact_name_for_system_and_user(){
         for kind in ["User","System"]{
             let a=record("sample.tides","Tide Guide",kind);
-            assert_eq!(resolve(vec![a.clone()],"  TIDE   guide ").as_deref(),Some("sample.tides"));
-            for query in ["tid","Guide","","sample.tides","Tide Guides"]{ assert_eq!(resolve(vec![a.clone()],query),None); }
+            assert_eq!(resolve(&listed(vec![a.clone()]),"  TIDE   guide ").as_deref(),Some("sample.tides"));
+            for query in ["tid","Guide","","sample.tides","Tide Guides"]{ assert_eq!(resolve(&listed(vec![a.clone()]),query),None); }
         }
     }
     #[test] fn no_guess_for_duplicate_names(){
         let a=record("first.charts","Charts","User");
         let b=record("second.charts","Charts","System");
-        assert_eq!(resolve(vec![a,b],"Charts"),None);
+        assert_eq!(resolve(&listed(vec![a,b]),"Charts"),None);
     }
     #[test] fn skip_hidden_apps_and_app_clips(){
         for (k,v) in [("IsHidden",Value::Boolean(true)),("IsAppClip",Value::Boolean(true)),
@@ -45,12 +45,12 @@ mod tests {
            ("ApplicationType",Value::String("Internal".into()))]{
             let mut a=record("sample.tides","Tide Guide","User");
             a.as_dictionary_mut().unwrap().insert(k.into(),v);
-            assert!(resolve(vec![a],"Tide Guide").is_none());
+            assert!(resolve(&listed(vec![a]),"Tide Guide").is_none());
         }
     }
     #[test] fn missing_and_malformed_rows(){
         let bad=vec![Value::String("not an app".into()),Value::Dictionary(plist::Dictionary::new()),record("","Calendar","System")];
-        assert!(resolve(bad,"Calendar").is_none());
+        assert!(resolve(&listed(bad),"Calendar").is_none());
     }
 }
 RS

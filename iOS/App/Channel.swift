@@ -73,6 +73,9 @@ enum Gesture:Codable, Equatable {
     var navigation:Bool {
         switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
     }
+    var types:Bool {
+        switch self {case .text,.enter,.erase:return true;default:return false}
+    }
     var valid:Bool {
         func good(_ x:Double,_ y:Double)->Bool {x.isFinite && y.isFinite && x>=0 && x<1 && y>=0 && y<1}
         switch self {

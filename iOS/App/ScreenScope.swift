@@ -30,6 +30,12 @@ struct FreshView {
         guard view != 0, revision==view, captured>minCapture, captured<=now else {return}
         if !visibleSince.isFinite {visibleSince=now}
     }
+    /// The model has seen this view.
+    var shown:Bool {visibleSince.isFinite}
+    /// Nothing has moved since the switch, so the frame just sent is this view.
+    mutating func still(now:Double) {
+        if view != 0 && !shown {visibleSince=now}
+    }
     func admits(_ arrival:Double) -> Bool {
         view>0 && arrival.isFinite && visibleSince.isFinite && arrival>=visibleSince
     }

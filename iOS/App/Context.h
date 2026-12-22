@@ -8,11 +8,23 @@ extern "C" {
 typedef struct FlightContext FlightContext;
 typedef struct RRDevice RRDevice;
 // The context belongs to exactly one live, paired RRDevice. Free before
-// closing that device. Calls must be serial. Return buffers use rr_string_free.
+// closing that device. One lookup at a time. Inputs may run on another thread
+// meanwhile. Return buffers use rr_string_free.
 // Only process identity is returned, never screen contents.
 FlightContext *flight_context_new(void);
 void flight_context_free(FlightContext *);
 char *flight_context_read(FlightContext *, RRDevice *, uint32_t timeout_ms);
+
+// Open the touch and key channels before the first action. Sends no input.
+bool flight_warm(RRDevice *);
+
+// App names, read once per session and matched here. Safe beside inputs. Free
+// after the last lookup has returned.
+typedef struct FlightNames FlightNames;
+FlightNames *flight_names_new(void);
+void flight_names_free(FlightNames *);
+bool flight_names_load(FlightNames *, RRDevice *);
+char *flight_resolve_application(FlightNames *, RRDevice *, const char *name);
 #ifdef __cplusplus
 }
 #endif

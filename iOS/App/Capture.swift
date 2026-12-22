@@ -22,6 +22,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var videoAt = 0.0
     private var audioAt = 0.0
     private var peak: Float = 0
+    private var changed: (@Sendable () -> Void)?
 
     // Only accessed on videoQueue. A trailing render preserves the last
     // visual change in a burst even if the display goes completely idle.
@@ -44,10 +45,14 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var live: Bool { lock.withLock { sink != nil } }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
+    /// Called on the capture queue after each new frame.
+    func watch(_ change: @escaping @Sendable () -> Void) { lock.withLock { changed = change } }
+
     @discardableResult func invalidate() -> Bool {
         lock.withLock {
             guard sink != nil else { return false }
             sink = nil
+            changed = nil
             current = nil
             videoAt = 0
             audioAt = 0
@@ -124,7 +129,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         scheduled = false
         guard let (pixels, when) = pending, live else { pending = nil; return }
         pending = nil
-        nextRender = now + 1.0 / 12
+        nextRender = now + 1.0 / 24
         // A software CIContext works after a switch to another app, where the
         // system may revoke GPU access. The stream normally scales at source.
         let image = CIImage(cvPixelBuffer: pixels)
@@ -135,11 +140,13 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             finish("Couldn’t read the screen. Stop sharing and try again.")
             return
         }
-        lock.withLock {
-            guard sink != nil else { return }
+        let change = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard sink != nil else { return nil }
             current = output
             videoAt = when
+            return changed
         }
+        change?()
     }
 }
 
@@ -152,6 +159,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var lastFrameAt: TimeInterval { media?.lastFrameAt ?? 0 }
     var lastAudioAt: TimeInterval { media?.lastAudioAt ?? 0 }
     var level: Float { media?.level ?? 0 }
+    func watch(_ change: @escaping @Sendable () -> Void) { media?.watch(change) }
     var size: CGSize {
         guard let image = latestFrame else { return .zero }
         return CGSize(width: image.width, height: image.height)
@@ -347,6 +355,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     let level: Float = 0
     let size: CGSize = .zero
     init(pcm: @escaping (Data) -> Void) { super.init() }
+    func watch(_ change: @escaping @Sendable () -> Void) {}
     func present() { onEnd?("Use a physical iPhone to share the screen and microphone.") }
     func stop() async { onReady = nil; onEnd = nil }
 }

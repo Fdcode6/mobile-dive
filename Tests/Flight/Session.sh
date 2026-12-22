@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 # stand-ins for WebRTC and the phone. No screen sharing, login or network.
 {
  sed '$d' Tests/Flight/SessionChecks.swift
- sed -n '/^    func fence()/,/^    }$/p; /^    private func handle(/,/^    }$/p' iOS/App/PhoneSession.swift
+ sed -n '/^    func changeView(/,/^    }$/p; /^    func fence()/,/^    }$/p; /^    private func handle(/,/^    }$/p' iOS/App/PhoneSession.swift
  sed -n '/^    private func deliver(/,/^    }$/p' iOS/App/FlightLive.swift | sed 's/private func deliver/func deliver/'
  echo '}'
 } > "$work/Session.swift"
