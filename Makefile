@@ -1,13 +1,12 @@
-.PHONY: test ui extended prepare
+.PHONY: test ui extended prepare $(parts)
 prepare:
 	bash Tools/prepare.sh
+# Each part stands alone, so they run side by side.
+parts := Flight/policy Flight/Session Flight/Screens Flight/receipts Flight/Startup Route/run
 test:
-	bash Tests/Flight/policy.sh
-	bash Tests/Flight/Session.sh
-	bash Tests/Flight/Screens.sh
-	bash Tests/Flight/receipts.sh
-	bash Tests/Route/run.sh
-	bash Tests/Flight/Startup.sh
+	@$(MAKE) --no-print-directory -j6 $(parts)
+$(parts):
+	@bash Tests/$@.sh
 ui:
 	bash Tests/Flight/run.sh
 extended:

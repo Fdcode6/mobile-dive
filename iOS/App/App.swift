@@ -48,7 +48,6 @@ private struct TouchPad: UIViewRepresentable {
 
 struct FlightView: View {
     @ObservedObject var model: FlightModel
-    @State private var confirm = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     private var fault: FlightFault? { model.busy || model.pairing ? nil : model.fault }
@@ -127,7 +126,7 @@ struct FlightView: View {
                                 .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                                 .fixedSize(horizontal: false, vertical: true)
                             }
-                        }.padding(.top, fault == nil ? 16 : 8).padding(.bottom, fault == nil ? 16 : 0)
+                        }.padding(.top, fault == nil ? 16 : 8).padding(.bottom, fault == nil ? 16 : 4)
                             .frame(maxWidth: 370).frame(maxWidth: .infinity)
                     }.scrollBounceBehavior(.basedOnSize)
                         .defaultScrollAnchor(.bottom, for: .alignment)
@@ -141,22 +140,6 @@ struct FlightView: View {
         }
         .multilineTextAlignment(.center).foregroundStyle(FlightPalette.ink)
         .background { FlightSky() }.tint(FlightPalette.action)
-        .toolbar {
-            if model.paired && !model.busy && !model.pairing {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Pair again", action: model.pair)
-                        Button("Remove local setup", role: .destructive) { confirm = true }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .accessibilityLabel("Pairing options")
-                }
-            }
-        }
-        .confirmationDialog("Remove local pairing and VPN?", isPresented: $confirm) {
-            Button("Remove local setup", role: .destructive, action: model.forget)
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             model.leaving()
         }

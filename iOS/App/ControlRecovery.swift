@@ -20,3 +20,19 @@ struct ControlRecovery {
         self = Self()
     }
 }
+
+/// Another app can take the microphone for a moment: a video starting, Siri, an
+/// alarm. Ask for it back before giving up on the call.
+struct MicWatch {
+    enum Step: Equatable { case fine, reclaim, lost }
+    static let limit = 20.0
+    private var next = 0.0
+    mutating func step(at now: Double, lastAudio: Double) -> Step {
+        let quiet = now - lastAudio
+        guard quiet > 1.2 else { next = 0; return .fine }
+        guard quiet < Self.limit else { return .lost }
+        guard now >= next else { return .fine }
+        next = now + 1.5
+        return .reclaim
+    }
+}

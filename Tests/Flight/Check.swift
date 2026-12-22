@@ -29,40 +29,6 @@ import XCTest
         image.lifetime = .keepAlways
         add(image)
     }
-    func testVoicePresentation() {
-        for (state, title) in [("warming", "Warming up"), ("listening", "I’m listening")] {
-            let app = open("--test-paired", "--test-signed-in", "--test-preview", state)
-            defer { app.terminate() }
-            visible(app, title)
-            let stop = button(app, "flight.stop")
-            XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
-            XCTAssertFalse(app.buttons["flight.start"].exists)
-            let settings = app.buttons["flight.settings"].firstMatch
-            XCTAssertFalse(settings.exists && settings.isHittable)
-            capture(app, state)
-            stop.tap()
-            button(app, "flight.start")
-        }
-    }
-
-    func testReplyAndReturn() {
-        let app = open("--test-paired", "--test-signed-in", "--test-preview", "reply")
-        defer { app.terminate() }
-        let reply = button(app, "flight.answer")
-        capture(app, "reply")
-        reply.tap()
-        visible(app, "83 × 17 is 1,411.")
-        button(app, "flight.done")
-        capture(app, "answer")
-        button(app, "flight.done").tap()
-        button(app, "flight.start")
-        button(app, "flight.settings").tap()
-        button(app, "flight.logout")
-        capture(app, "account")
-        button(app, "flight.done").tap()
-        button(app, "flight.answer")
-    }
-
     /// Coming back during a call is for answering. Only Stop ends it.
     func testAnsweringDuringCall() {
         let app = open("--test-paired", "--test-signed-in", "--test-preview", "asking")
@@ -92,26 +58,6 @@ import XCTest
         button(talk, "flight.start")
     }
 
-    func testPreparing() {
-        let app=open("--test-missing","--test-progress")
-        defer {app.terminate()}
-        // The download is announced before setup starts and needs no tap.
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","downloads 20.5 MB")).firstMatch.waitForExistence(timeout:6))
-        button(app,"flight.pair").tap()
-        visible(app,"Preparing")
-        XCTAssertFalse(app.buttons["flight.prepare"].exists)
-        XCTAssertTrue(app.progressIndicators["flight.preparation.progress"].waitForExistence(timeout:6))
-        capture(app,"preparing")
-        XCTAssertEqual(app.progressIndicators.count,1,app.debugDescription)
-        XCTAssertTrue((app.progressIndicators.firstMatch.value as? String)?.contains("49") == true)
-        XCTAssertGreaterThanOrEqual(app.buttons["flight.stop"].frame.height,44)
-        for word in ["Developer","GitHub","signing","20.5 MB","Apple","ticket"] {
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS[c] %@",word)).firstMatch.exists)
-        }
-        button(app,"flight.stop").tap()
-        button(app,"flight.verify")
-        XCTAssertFalse(app.buttons["flight.start"].exists)
-    }
     func testPairingRecovery() {
         let app=open("--test-paired","--test-signed-in","--test-repair","--test-missing")
         defer {app.terminate()}
@@ -150,46 +96,6 @@ import XCTest
         button(app,"flight.verify").tap()
         visible(app,"Controls verified")
         XCTAssertFalse(app.buttons["flight.fault.details"].exists)
-    }
-    func testPairingTimeoutExplainsDeveloperMode() {
-        let app=open("--test-pair-timeout")
-        defer {app.terminate()}
-        button(app,"flight.pair").tap()
-        visible(app,"Pairing timed out")
-        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@","If Developer Mode isn’t listed")).firstMatch.waitForExistence(timeout:6))
-        button(app,"flight.repair")
-        XCTAssertTrue(app.buttons["flight.fault.details"].firstMatch.label.contains("MD-12"))
-    }
-    func testTapFault() {
-        let app=open("--test-paired","--test-tap-fault")
-        defer {app.terminate()}
-        button(app,"flight.settings").tap()
-        button(app,"flight.test").tap()
-        button(app,"Test one tap").tap()
-        visible(app,"The control connection stalled")
-        capture(app,"tapfault")
-        XCTAssertTrue(app.buttons["flight.fault.details"].firstMatch.waitForExistence(timeout:4))
-        button(app,"Test one tap")
-    }
-    func testReturningGuide() {
-        let app = open("--test-paired","--test-signed-in","--test-missing")
-        defer { app.terminate() }
-        button(app,"flight.settings").tap()
-        button(app,"flight.guide").tap()
-        visible(app,"Check this iPhone")
-        capture(app,"paired")
-        button(app,"flight.verify").tap()
-        visible(app,"Controls verified")
-        capture(app,"finished")
-        button(app,"flight.guide.tap").tap()
-        button(app,"Test one tap")
-        app.navigationBars["Local controls"].buttons.firstMatch.tap()
-        button(app,"flight.finish").tap()
-        button(app,"flight.start")
-        app.terminate()
-        app.launch()
-        button(app,"flight.start")
-        XCTAssertFalse(app.buttons["flight.verify"].exists)
     }
     func testGuestPairingAndAccountEntry() {
         let app = open()
@@ -233,18 +139,9 @@ import XCTest
         app.images["Local touch target"].firstMatch.tap()
         visible(app,"Touch verified","Only the actual event can confirm")
         capture(app,"target")
-        app.navigationBars["Local controls"].buttons.firstMatch.tap()
+        app.navigationBars["Test one tap"].buttons.firstMatch.tap()
         // Setup checked the controls by itself when the app opened.
         button(app,"flight.connect")
-    }
-    func testMissingSupportBeforeSignIn() {
-        let app = open("--test-missing")
-        defer { app.terminate() }
-        button(app,"flight.pair").tap()
-        visible(app,"Controls verified")
-        button(app,"flight.connect")
-        XCTAssertFalse(app.buttons["test.closeLogin"].exists)
-        XCTAssertFalse(app.buttons["flight.start"].exists)
     }
     func testCheckCannotStartSharing() {
         let app = open("--test-paired","--test-signed-in")

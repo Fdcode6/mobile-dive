@@ -734,7 +734,7 @@ import AVFAudio
         }
         activeSeconds=Int(now-started)
         if activeSeconds>=600 {finish(nil,code:"time-limit");return}
-        if let capture,now-capture.lastAudioAt>4 {finish(.noMedia,code:"audio-stopped");return}
+        if let capture,now-capture.lastAudioAt>MicWatch.limit+2 {finish(.noMedia,code:"audio-stopped");return}
         if now-lineUp>8 && app.applicationState != .active && (frames==0 || session?.input.deliveredFrames==0) {
             finish(.noMedia,code:"no-media");return
         }

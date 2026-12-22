@@ -165,17 +165,23 @@ extension SessionNotices {
     }
     func asked() { Task { if await !visible() { onUnseen?() } } }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /// iOS ends the app if this is finished anywhere but the main thread. An
+    /// `async` version finishes on a background one, so it has to be this form.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler done: @escaping () -> Void) {
         let action = response.actionIdentifier
         let id = (response.notification.request.content.userInfo["ask"] as? String).flatMap(UUID.init)
         let words = (response as? UNTextInputNotificationResponse)?.userText
-        await MainActor.run {
-            switch action {
-            case "allow": if let id { onChoice?(id, true) }
-            case "deny": if let id { onChoice?(id, false) }
-            case "reply": if let words { onReply?(words) }
-            default: break
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                switch action {
+                case "allow": if let id { self.onChoice?(id, true) }
+                case "deny": if let id { self.onChoice?(id, false) }
+                case "reply": if let words { self.onReply?(words) }
+                default: break
+                }
             }
+            done()
         }
     }
 }

@@ -24,8 +24,7 @@ struct FaultSteps: View {
                 }
             }
             .padding(.horizontal, 18).padding(.vertical, 17)
-            .background(.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(.white, lineWidth: 1))
+            .flightCard()
             .frame(maxWidth: 380)
             .accessibilityIdentifier("flight.fault.steps")
         }
@@ -44,8 +43,8 @@ struct FaultDetailsButton: View {
                 Text(fault.label).font(.footnote.weight(.semibold).monospaced())
                     .foregroundStyle(FlightPalette.detail)
             }
-            .font(.body.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
         }
+        .buttonStyle(FlightTextButton())
         .accessibilityLabel("Details, code \(fault.label)")
         .accessibilityIdentifier("flight.fault.details")
         .sheet(isPresented: $showing) { FaultSheet(fault: fault, report: report) }
@@ -57,81 +56,59 @@ struct FaultSheet: View {
     let report: String
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
-    private var sending: some View {
-        HStack(spacing: 12) {
-            Button {
-                UIPasteboard.general.string = report
-                copied = true
-            } label: {
-                let symbol = copied ? "checkmark" : "doc.on.doc"
-                ViewThatFits(in: .horizontal) {
-                    Label(copied ? "Copied" : "Copy report", systemImage: symbol)
-                    Label(copied ? "Copied" : "Copy", systemImage: symbol)
-                }
-                .lineLimit(1).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 30)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityLabel(copied ? "Copied" : "Copy report")
-            .accessibilityIdentifier("flight.fault.copy")
-            ShareLink(item: report) {
-                Label("Share", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity, minHeight: 30)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("flight.fault.share")
-        }
-        .font(.body.weight(.semibold)).buttonBorderShape(.capsule).controlSize(.large)
-        .padding(.horizontal, 24).padding(.vertical, 12)
-        .background(FlightPalette.sheet.ignoresSafeArea())
-    }
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(fault.title).font(.title2.weight(.bold)).tracking(-0.5)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(fault.message).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
-                    }
-                    Link(destination: fault.link) {
-                        Label("Open the guide for \(fault.label)", systemImage: "book")
-                            .font(.body.weight(.medium)).frame(minHeight: 44)
-                    }
-                    .accessibilityIdentifier("flight.fault.guide")
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Report").font(.headline)
-                        ScrollView(.horizontal) {
-                            Text(verbatim: report).font(.caption.monospaced()).foregroundStyle(FlightPalette.ink)
-                                .lineSpacing(3).textSelection(.enabled).padding(14)
-                                .accessibilityIdentifier("flight.fault.report")
-                        }
-                        .scrollIndicators(.visible)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        Text("Setup steps, simple counts, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.")
-                            .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
+        FlightPage(title: "\(fault.label)", id: "flight.fault.done", close: { dismiss() }) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(fault.title).font(.title2.weight(.bold)).tracking(-0.6).accessibilityAddTraits(.isHeader)
+                Text(fault.message).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
+            }
+            .padding(.horizontal, 6)
+            FlightSection {
+                Link(destination: fault.link) {
+                    FlightRow(title: "How to fix \(fault.label)", note: "Open the troubleshooting guide", icon: "book.fill", hue: .sky) {
+                        RowArrow(leaves: true)
                     }
                 }
-                .padding(24).frame(maxWidth: .infinity, alignment: .leading)
-                .multilineTextAlignment(.leading)
+                .buttonStyle(RowButton()).accessibilityIdentifier("flight.fault.guide")
             }
+            FlightSection(title: "Report",
+                footer: "Setup steps, simple counts, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.") {
+                ScrollView(.horizontal) {
+                    Text(verbatim: report).font(.caption.monospaced()).lineSpacing(3).textSelection(.enabled).padding(16)
+                        .accessibilityIdentifier("flight.fault.report")
+                }
+                .scrollIndicators(.visible)
+            }
+        } bottom: {
             // Always in view, also on a short screen.
-            .safeAreaInset(edge: .bottom) { sending }
-            .foregroundStyle(FlightPalette.ink)
-            .background(FlightPalette.sheet.ignoresSafeArea())
-            .navigationTitle(fault.label).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { dismiss() }
-                        .accessibilityIdentifier("flight.fault.done")
+            HStack(spacing: 12) {
+                Button {
+                    UIPasteboard.general.string = report
+                    copied = true
+                } label: {
+                    let symbol = copied ? "checkmark" : "doc.on.doc"
+                    ViewThatFits(in: .horizontal) {
+                        Label(copied ? "Copied" : "Copy report", systemImage: symbol)
+                        Label(copied ? "Copied" : "Copy", systemImage: symbol)
+                    }
+                    .lineLimit(1)
                 }
+                .buttonStyle(FlightButton())
+                .accessibilityLabel(copied ? "Copied" : "Copy report").accessibilityIdentifier("flight.fault.copy")
+                ShareLink(item: report) { Label("Share", systemImage: "square.and.arrow.up").lineLimit(1) }
+                    .buttonStyle(FlightButton(.quiet)).accessibilityIdentifier("flight.fault.share")
             }
+            .padding(.horizontal, 18).padding(.vertical, 10)
         }
-        .tint(FlightPalette.action)
-        .presentationDetents([.large]).presentationDragIndicator(.visible)
+        .presentationDetents([.large])
     }
 }
 
 @MainActor enum AppSettings {
     static func open() {
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+    static func notifications() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
     }
 }

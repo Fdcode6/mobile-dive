@@ -26,7 +26,7 @@ struct SelfCheckView: View {
     var body: some View {
         if kind == 1 {
             NavigationStack {
-                FlightView(model: model).navigationTitle("Local controls").navigationBarTitleDisplayMode(.inline)
+                FlightView(model: model).navigationTitle("Test one tap").navigationBarTitleDisplayMode(.inline)
             }.task { try? await Task.sleep(for: .milliseconds(500)); model.test() }
         } else {
             Color.white.sheet(isPresented: .constant(true)) { FaultSheet(fault: .notFound, report: FlightPath.sample(.notFound)) }
