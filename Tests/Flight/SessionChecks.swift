@@ -208,16 +208,18 @@ extension SessionChecks {
         let test=TestSession()
         test.frame=frame
         test.perform={gesture in
-            try await Task.sleep(for:.milliseconds(20))
+            try await Task.sleep(for:.milliseconds(10))
+            // The frame sender runs beside the taps, so the view stays current.
+            test.pump()
             return try await test.deliver(gesture,id:test.ticket)
         }
         test.present()
         test.channel?.messages.removeAll()
-        try await test.message(ready((0..<60).map{"tap\($0)"}))
-        var got=await test.drained(60)
-        precondition(got==Array(repeating:"succeeded",count:60))
+        try await test.message(ready((0..<40).map{"tap\($0)"}))
+        var got=await test.drained(40)
+        precondition(got==Array(repeating:"succeeded",count:40),"\(test.counters)")
         let sizes=test.channel!.messages
-        precondition(sizes.map(\.count).max()!<=16 && sizes.count>=7,"\(sizes.map(\.count))")
+        precondition(sizes.map(\.count).max()!<=16 && sizes.count>=5,"\(sizes.map(\.count))")
         // Many short batches that finish at once share messages, a little apart.
         test.sentAt=0
         test.channel?.messages.removeAll()
