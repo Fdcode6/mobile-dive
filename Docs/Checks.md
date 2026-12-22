@@ -146,3 +146,7 @@ On December 22, 2026 the app's own `RouterCall` ran seven requests per round aga
 Terra did these requests on the standard tier, where a step takes about 1.9 s, and ran out of time twice. Tencent Hy4, Hy4 Flash and GPT-6 Sol got five of seven in one round, and Gemini 3.6 Flash as well.
 
 Quick models took more steps, so whole requests took about as long. On an iPhone 18 Pro with iOS 27.3, Sonnet and GPT-6.1 Terra each got four of four new requests right (weather, a calculation, a web search, a timer set and cancelled) in 6 to 22 seconds. Haiku got two of four. Opening a named app while its owner was talking worked every time. The one-tap model test under Advanced ran against the real service: all five models above and Gemini 3.6 Flash hit the target, at three picture sizes and with thinking from minimal to high. Gemini set to pixels was found to count in thousandths. Claude and Gemini can't turn thinking off, and OpenRouter's own message says so. Not checked: signing in with OpenRouter instead of saving a key, headphones, other languages, and calls longer than five minutes.
+
+## 1.0 (27) No fixed length
+
+Calls used to end after ten minutes. Offline, the app's own code now ends a call after 120 quiet seconds, keeps one with a request every 100 seconds open for three simulated hours, and renews the route once a minute. The route extension's code, run on a Mac with a two-second lease, ended after two seconds without its app and stayed up while it was asked. Not checked on a phone: a call longer than ten minutes, and how long Skydive itself allows.

@@ -21,6 +21,15 @@ struct ControlRecovery {
     }
 }
 
+/// A call lasts for as long as its owner has something to ask. Two minutes with
+/// nothing to do end it, so a forgotten one doesn't go on sharing the screen.
+enum QuietLimit {
+    static let seconds = 120.0
+    /// Sound at the microphone may be the next request, so it gets a little
+    /// longer. A television can't hold the call open.
+    static func over(_ quiet: Double, sound: Bool) -> Bool { quiet >= seconds + (sound ? 10 : 0) }
+}
+
 /// Another app can take the microphone for a moment: a video starting, Siri, an
 /// alarm. Ask for it back before giving up on the call.
 struct MicWatch {

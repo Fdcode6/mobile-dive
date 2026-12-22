@@ -72,7 +72,8 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     private var video:RTCVideoTrack?
     private var events:LiveEvents?
     private var cursor=PilotCursor(width:720,height:1280)
-    private var receipts=[String:[String:Any]]()
+    private var receipts=[String:[String:Any]](),filed=[String]()
+    private(set) var busyAt=0.0
     private var scene=FreshView()
     private var fenceAt=0.0
     // Fixed keys only. No remote command strings, contents, IDs or coordinates.
@@ -433,7 +434,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         let entryView=scene.view
         for update in actions {
             try Task.checkCancellation()
-            guard let id=update["command_id"] as? String, !id.isEmpty, id.utf8.count<1024, receipts.count<6000 else {throw GlideError("Please start a new session.")}
+            guard let id=update["command_id"] as? String, !id.isEmpty, id.utf8.count<1024 else {throw GlideError("Please start a new session.")}
             if let earlier=receipts[id] {try report(earlier);continue}
             let body=update["command"] as? [String:Any] ?? [:]
             var ok=false
@@ -455,6 +456,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
                 cause="waiting"
             case "computer.confirm":
                 ok=await consent(body)
+                busyAt=now
                 try Task.checkCancellation()
                 guard active else {return}
                 cause="owner"
@@ -462,6 +464,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             case "computer.ink":
                 if let text=PilotReply.text(body), active {
                     line.said(text,question:PilotReply.kind(body,text:text) == .question)
+                    busyAt=now
                     if text != fragments.last {fragments.append(text)}
                     onAnswer?(String(fragments.joined(separator:"\n").prefix(2048)))
                     ok=true
@@ -497,6 +500,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
                                 if drag {movedAt=now}
                                 if ok {
                                     strikes=0
+                                    busyAt=now
                                     line.moved()
                                     if drag {try await settle()} else {confirm()}
                                     onStep?(.success)
@@ -515,6 +519,9 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             }
             let receipt=PilotReceipt.result(id:id,success:ok,elapsed:now-origin)
             receipts[id]=receipt
+            filed.append(id)
+            // Only a command that was just sent can come again.
+            if filed.count>4000 {filed.prefix(2000).forEach {receipts[$0]=nil};filed.removeFirst(2000)}
             try report(receipt)
         }
         try post()

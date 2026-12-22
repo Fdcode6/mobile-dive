@@ -32,6 +32,8 @@ import NaturalLanguage
         return next
     }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+    /// An answer is being read out. Never longer than any voice needs.
+    var talking: Bool { !voiced.isEmpty }
     private var speaking: Bool { synthesizer.isSpeaking || now < until }
     /// Nothing leaks back into the microphone from these.
     private static var inEar: Bool {

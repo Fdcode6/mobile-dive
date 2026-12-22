@@ -12,11 +12,12 @@ final class Report {
     func fact(_ name:String,_ value:String){facts.append(value)}
     func mark(_ stage:String,note:String?=nil){marks.append(stage)}
 }
-struct Route {var connected=true}
+@MainActor final class Route {var connected=true,renewals=0;func progress()async->Int{renewals+=1;return 0}}
+struct Voice {var talking=false}
 enum PairStore {static func read()throws->Data{Data()}}
 enum FlightPort {static let usual:UInt16=49152;static func remembered()->UInt16? {58104}}
 class Feed {
-    var revisions=0, fences=0
+    var revisions=0, fences=0, busyAt=0.0
     func fence(){fences+=1}
     func changeView(_ n:UInt64,after:Double){revisions+=1}
 }
@@ -41,6 +42,13 @@ class Feed {
     var lastApp:String?,stranger:Int32?,stuck=false,switches=0
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
+    var ask:Int?,voice=Voice(),level:Float=0,askedAt=0.0,renewedAt=0.0
+    /// The clock moves in steps, and says when the call was found forgotten.
+    func quiet(from start:Double,to end:Double,_ each:(Double)->Void={_ in})->Double? {
+        askedAt=start;renewedAt=start
+        for second in stride(from:start,through:end,by:1) {now=second;each(second);if forgotten() {return second-start}}
+        return nil
+    }
     func audit(_ s:String){precondition(s=="recovering")}
     func advance(_ time:Double){now=time;capture?.lastAudioAt=time}
     static func main()async throws {
@@ -105,6 +113,20 @@ class Feed {
         let asked=phone.asked
         for _ in 0..<200 where phone.asked<asked+2 {try await Task.sleep(for:.milliseconds(25))}
         precondition(t.capture?.pose==inner && t.revision==4)
+        // Nothing asked for two minutes ends a call. Work, a question, an answer
+        // being read or the owner's voice keep it, and nothing else limits it.
+        t.monitor?.cancel()
+        precondition(t.quiet(from:0,to:300)==120)
+        precondition(t.quiet(from:0,to:10_800){t.session?.busyAt=($0/100).rounded(.down)*100}==nil)
+        // One renewal in the first two minutes, then one a minute for three hours.
+        for _ in 0..<200 where t.tunnel!.renewals<181 {try await Task.sleep(for:.milliseconds(5))}
+        precondition(t.tunnel!.renewals==181)
+        t.session?.busyAt=0
+        precondition(t.quiet(from:20_000,to:20_400){t.ask=$0<20_080 ? 1:nil}==199)
+        precondition(t.quiet(from:20_000,to:20_400){t.voice.talking=$0<20_080}==199)
+        t.level=0.6
+        precondition(t.quiet(from:20_000,to:20_400)==130)
+        print("Passed the two-minute quiet limit")
         print("Passed 12s of failed lookups with input live, two channel resets, driver replacement, view invalidation, silent recovery, app switches and a fold")
     }
 }

@@ -1,5 +1,14 @@
 import Foundation
 
+/// How long the route stays without its app, so it ends by itself if that stops
+/// or crashes. A call has no other time limit here.
+struct RouteLease {
+    private(set) var end: ContinuousClock.Instant
+    init(from now: ContinuousClock.Instant) { end = now + .seconds(RecoveryRoute.lifetime) }
+    mutating func renew(at now: ContinuousClock.Instant) { if now < end { self = Self(from: now) } }
+    func left(at now: ContinuousClock.Instant) -> Double { max(0, (end - now) / .seconds(1)) }
+}
+
 /// One local developer service, with the follow-up tunnels it opens. This route
 /// never reads application payloads and never opens or forwards to a socket.
 /// Both ends are always this phone.
@@ -8,7 +17,7 @@ struct RecoveryRoute {
     static let destination = "10.7.0.1"
     static let hostMask = "255.255.255.255"
 #if DIVE_FLIGHT
-    static let lifetime = 900 // Ten-minute live session plus startup and teardown.
+    static let lifetime = 900 // Since the app last asked. It asks all through a call.
 #else
     static let lifetime = 150
 #endif

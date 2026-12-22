@@ -18,6 +18,8 @@ extension SoloAudio: VoiceInput {}
     /// Fixed names and counts for the report. Never contents.
     var counters: [String: Int] { get }
     var errors: Int { get }
+    /// When it last worked on something its owner asked for.
+    var busyAt: Double { get }
 
     /// The screen and sound still arrive.
     var valid: (() -> Bool)? { get set }

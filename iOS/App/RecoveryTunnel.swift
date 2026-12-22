@@ -120,6 +120,7 @@ import Foundation
 extension RecoveryTunnel {
     var connected:Bool { shared || session?.status == .connected }
     /// An observation failure must never hold up cancelling or stopping the VPN.
+    /// Every answer also renews the route, which ends by itself without its app.
     func progress() async -> Int {
         guard !shared else { return -4 }
         guard connected else { return -1 }

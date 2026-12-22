@@ -38,6 +38,9 @@ import AVFAudio
     /// A process iOS named as in front while this app was active.
     private var stranger:Int32?
     private var rejoins=0, spoken=0
+    /// When its owner last asked for something or the answer to it ended, and
+    /// when the local route was last told the call goes on.
+    private var askedAt=0.0, renewedAt=0.0
     /// Since when this call has been up. Never, while it is dialled again.
     private var lineUp=0.0
     private var stuck=false
@@ -117,12 +120,14 @@ import AVFAudio
     private func choose(_ id:UUID,_ yes:Bool){
         guard phase == .live,ask?.id==id else {return}
         session?.answer(id,yes)
+        askedAt=now
         voice.stop()
         ask=nil
         desk.withdraw()
     }
     @discardableResult func reply(_ words:String)->Bool {
         guard phase == .live,session?.say(words)==true else {return false}
+        askedAt=now
         voice.stop()
         goBack()
         return true
@@ -611,10 +616,13 @@ import AVFAudio
     /// the same screen and microphone. Nothing that was planned is repeated.
     private func dropped(_ id:UUID,_ service:any PhoneCall,_ reason:FlightFault?,code:String){
         guard ticket==id,session===service else {return}
+        // A long call may drop now and then. Only drops in a row count.
+        if now-lineUp>60 {rejoins=0}
         guard phase == .live,rejoins<3,service.mayRejoin,let capture,capture.latestFrame != nil,now-capture.lastAudioAt<3 else {
             finish(reason,code:code);return
         }
         rejoins+=1
+        askedAt=max(askedAt,service.busyAt)
         lineUp = .infinity
         link?.mark("rejoin",note:code)
         ask=nil;desk.withdraw()
@@ -662,7 +670,7 @@ import AVFAudio
                capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
                 try check(id)
                 recovery.restored();recoveryCount=0
-                pid=top;revision=1;changed=departed;lastContext=now;started=now;lineUp=now
+                pid=top;revision=1;changed=departed;lastContext=now;started=now;lineUp=now;askedAt=now;renewedAt=now
                 phase = .live;status=""
                 session.changeView(revision,after:departed)
                 session.arm()
@@ -765,6 +773,17 @@ import AVFAudio
         await old.close()
         return front
     }
+    /// Nobody has asked for anything lately. Until then the local route, which
+    /// ends without its app, is told once a minute that the call goes on.
+    private func forgotten()->Bool {
+        if ask != nil || voice.talking {askedAt=now}
+        if QuietLimit.over(now-max(askedAt,session?.busyAt ?? 0),sound:level>0.2) {return true}
+        if now-renewedAt>=60 {
+            renewedAt=now
+            Task {_=await tunnel?.progress()}
+        }
+        return false
+    }
     private func tick(_ id:UUID){
         if !app.isProtectedDataAvailable {stop();return}
         if let capture {level=capture.level}
@@ -774,7 +793,7 @@ import AVFAudio
             return
         }
         activeSeconds=Int(now-started)
-        if activeSeconds>=600 {finish(nil,code:"time-limit");return}
+        if forgotten() {finish(nil,code:"quiet");return}
         if let capture,now-capture.lastAudioAt>MicWatch.limit+2 {finish(.noMedia,code:"audio-stopped");return}
         if now-lineUp>8 && app.applicationState != .active && (frames==0 || session?.voice.deliveredFrames==0) {
             finish(.noMedia,code:"no-media");return
@@ -838,7 +857,7 @@ import AVFAudio
     private func finish(_ reason:FlightFault?,code:String){
         guard phase != .idle && phase != .stopping else {return}
         if !checking {
-            let message = code=="time-limit" ? "The ten-minute session ended." : reason?.message
+            let message = code=="quiet" ? "The call ended after 2 minutes without a request." : reason?.message
             notices.finish(message)
         }
         voice.finish()

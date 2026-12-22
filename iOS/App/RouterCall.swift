@@ -55,6 +55,9 @@ import Foundation
     /// Everything said and done, in words. Pictures are never kept.
     private(set) var history = [[String: Any]]()
     private var work: Task<Void, Never>?
+    private var workedAt = 0.0, ignored = false, strikes = 0
+    /// Speech that wasn't meant for it doesn't count.
+    var busyAt: Double { work == nil ? workedAt : now }
     /// A request that started before the owner's pause was long enough to be sure.
     private var early: (words: String, gate: Gate)?
     private(set) var timings = [String]()
@@ -207,8 +210,11 @@ import Foundation
         work = Task { [weak self] in
             await before?.value
             guard !Task.isCancelled else { return }
-            await self?.serve(words, gate: gate)
-            if !Task.isCancelled { self?.work = nil }
+            guard let self else { return }
+            ignored = false
+            await serve(words, gate: gate)
+            if !Task.isCancelled, !ignored { workedAt = now }
+            if !Task.isCancelled { work = nil }
         }
     }
 
@@ -240,7 +246,7 @@ import Foundation
                 history.append(["role": "assistant", "content": "OK."])
                 onStep?(.success)
             } else if !Task.isCancelled { await serve(words, gate: Gate(open: true)) }
-            if !Task.isCancelled { work = nil }
+            if !Task.isCancelled { workedAt = now; work = nil }
         }
         return true
     }
@@ -317,15 +323,17 @@ import Foundation
             } catch {
                 guard active, !Task.isCancelled else { return }
                 errors += 1
+                strikes += 1
                 counters["hands-failed", default: 0] += 1
                 let refusal = error as? Refusal
                 onTrouble?("hands \(refusal?.status ?? (error as NSError).code)")
                 // Worth asking again. A refused key or used-up credit isn't.
-                if let refusal, [401, 402, 403].contains(refusal.status) || errors > 8 { mayRejoin = false; onError?(refusal.fault); return }
+                if let refusal, [401, 402, 403].contains(refusal.status) || strikes > 8 { mayRejoin = false; onError?(refusal.fault); return }
                 try? await Task.sleep(for: .milliseconds(300))
                 if steps.isEmpty { continue }
             }
             restarts = 0
+            strikes = 0
             guard await gate.wait(), active, !Task.isCancelled else { return }
             keep()
             let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -384,7 +392,7 @@ import Foundation
         func outcome(_ ok: Bool, _ note: String = "") -> Outcome { Outcome(step: step, ok: ok, note: note) }
         switch PhoneMove.read(step.name, step.arguments.isEmpty ? "{}" : step.arguments, size: hands.pixels ? shown?.size ?? (1000, 1000) : (1000, 1000)) {
         case .refused(let why): return outcome(false, why)
-        case .ignore: over = true; return outcome(true)
+        case .ignore: over = true; ignored = true; return outcome(true)
         case .reply(let text):
             tell(text)
             over = true
