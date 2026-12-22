@@ -30,7 +30,7 @@
           },
           {
             "key": "Content-Security-Policy",
-            "value": "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'self'; manifest-src 'self'; frame-ancestors 'none'; object-src 'none'"
+            "value": "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self' data:; connect-src 'none'; media-src 'self'; manifest-src 'self'; frame-ancestors 'none'; object-src 'none'"
           },
           {
             "key": "Cache-Control",
