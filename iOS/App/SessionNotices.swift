@@ -93,8 +93,9 @@ extension SessionNotices {
         _ = try? await center.requestAuthorization(options: [.alert])
     }
 
-    static func local(_ desk: NoticeDesk) -> SessionNotices {
+    static func local(_ desk: NoticeDesk, spoken: @escaping (String) -> Void) -> SessionNotices {
         SessionNotices { event in
+            if case .answer(let value) = event { spoken(value) }
             guard UIApplication.shared.applicationState != .active,
                   UIApplication.shared.isProtectedDataAvailable else { return }
             let content = UNMutableNotificationContent()

@@ -72,7 +72,7 @@ struct FaultSheet: View {
                 .buttonStyle(RowButton()).accessibilityIdentifier("flight.fault.guide")
             }
             FlightSection(title: "Report",
-                footer: "Setup steps, simple counts, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.") {
+                footer: "Setup steps, simple counts, sound levels, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.") {
                 ScrollView(.horizontal) {
                     Text(verbatim: report).font(.caption.monospaced()).lineSpacing(3).textSelection(.enabled).padding(16)
                         .accessibilityIdentifier("flight.fault.report")

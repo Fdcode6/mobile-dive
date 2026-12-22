@@ -114,3 +114,15 @@ Build 23 crashed whenever someone touched a Skydive notification, to open the ap
 Settings, How it works, the answer, reports and setup details now share one page, card and row in `Page.swift`. Every page was looked at on iPhone 18 Pro, the closed iPhone Duo and with large text. That found Settings scrolling away past its own end, which is fixed.
 
 `make test` runs its parts side by side and takes about 20 seconds instead of a minute. The interface tests went from fourteen to the seven that guard consent, pairing, sign-in, real touches, failures and starting or cancelling a call.
+
+## 1.0 (25) spoken replies
+
+Skydive's answers can be read out on the phone. The first version was silent in every call: iOS logged “Failed to start audio queue” (`what`), because during screen sharing it refuses sound that starts behind another app. When an audio engine already ran from the moment sharing began, the owner heard the reply.
+
+Out of the speaker the voice came back into the shared microphone at −16 dB, against −36 dB for the room. The microphone stays open anyway by default, so its owner can talk over a reply, and Skydive is told it may hear its own words. A switch in Settings pauses the microphone instead.
+
+The better voice is Paradee-8M, distilled from Kokoro. Kokoro's own Core ML version has crashed on iOS 27 inside Apple's code after up to an hour of speech (FluidAudio issue 889). Paradee runs on the main processor and its models don't use the 16-bit math those reports name. On an iPhone 18 Pro with iOS 27.3 it made 937 replies behind another app, 95 minutes of speech in 100 seconds, with no crash and at most 245 ms for a reply. If the app ever ends while the voice is working, it goes back to the phone's own voice.
+
+Turning on Speak replies fetches it at once and shows “Preparing” with a percentage. Until it’s ready, or if that fails, the phone’s own voice speaks. Its 29 files (28 MB) come from Hugging Face, pinned to one version and checked by hash. It speaks English, French, Spanish and Hindi. Other languages use the phone's own voice. FluidAudio also brings an unused GPL word list, which the build leaves out and the archive check refuses.
+
+In a live call on the same iPhone it had four replies ready in 62 to 135 ms each, with the microphone open. Not checked: headphones, languages other than English in a call, and how often Skydive reacts to its own voice from the speaker.

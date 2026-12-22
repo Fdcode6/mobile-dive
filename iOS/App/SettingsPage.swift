@@ -5,6 +5,14 @@ import UserNotifications
 /// What to do once the page has closed. Setup needs the screen to itself.
 enum SettingsStep { case signIn, pair, test, check, guide, forget }
 
+/// How answers sound. Kept on this phone.
+enum SpeechChoice {
+    static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking"
+    static var aloud: Bool { UserDefaults.standard.bool(forKey: speaks) }
+    /// The microphone stays open while Mobile Dive speaks.
+    static var open: Bool { UserDefaults.standard.object(forKey: listens) as? Bool ?? true }
+}
+
 struct SettingsPage: View {
     let paired: Bool
     let signedIn: Bool
@@ -36,6 +44,7 @@ struct SettingsPage: View {
                     good: alerts == .authorized ? true : unknown ? nil : false, leaves: true, id: "notifications",
                     action: AppSettings.notifications)
             }
+            SettingsVoice()
             if paired {
                 FlightSection(title: "Something not working?",
                     footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
@@ -120,6 +129,45 @@ private struct Status: View {
             Button(action: action) { row }.buttonStyle(RowButton()).accessibilityIdentifier("flight." + id)
         } else {
             row.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct SettingsVoice: View {
+    @AppStorage(SpeechChoice.speaks) private var speaks = false
+    @AppStorage(SpeechChoice.listens) private var listens = true
+    var body: some View {
+        FlightSection(title: "Voice") {
+            SpeakSwitch()
+            if speaks {
+                Switch(title: "Listen while speaking", note: "Talk over Skydive any time", icon: "ear.fill", hue: .rose, on: $listens)
+            }
+        }
+    }
+}
+
+/// Turning it on gets the voice ready. Nobody has to decide about that.
+struct SpeakSwitch: View {
+    @AppStorage(SpeechChoice.speaks) private var speaks = false
+    private let voice = BetterVoice.shared
+    var body: some View {
+        Switch(title: "Speak replies", note: speaks ? LocalizedStringKey(voice.note) : "Hear Skydive’s answers",
+            icon: speaks ? "speaker.wave.2.fill" : "speaker.slash.fill", hue: .mint, on: $speaks)
+            .monospacedDigit()
+            .accessibilityIdentifier("flight.speak")
+            .task(id: speaks) { if speaks { voice.get() } }
+    }
+}
+
+private struct Switch: View {
+    let title: LocalizedStringKey
+    let note: LocalizedStringKey
+    let icon: String
+    let hue: FlightHue
+    @Binding var on: Bool
+    var body: some View {
+        FlightRow(title: title, note: note, icon: icon, hue: hue) {
+            Toggle(title, isOn: $on).labelsHidden().tint(FlightPalette.sea)
         }
     }
 }

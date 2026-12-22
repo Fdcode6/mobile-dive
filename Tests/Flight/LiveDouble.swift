@@ -157,4 +157,5 @@ enum SelfCheck {
     func cancelSignIn() { signingIn = false; account.browserURL = nil }
     func signOut() { signedIn = false }
     func dismissError() { fault = nil }
+    func clear() { lastAnswer = nil; checked = false; dismissError() }
 }

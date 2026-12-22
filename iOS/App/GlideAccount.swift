@@ -163,7 +163,7 @@ struct SessionVault {
         let computer: [String:Any] = ["platform":"macos","reasoning_effort":"low","command_extensions":["hangup"],
             "drawing":["supported":["ink","annotations.clear"]],"previews":["label_text"],
             "timing":["sleep_mode":"relative","client_monotonic":true,"client_action_freshness":true]]
-        let instructions = PilotInstructions(width:width,height:height,folds:folds,earlier:earlier)
+        let instructions = PilotInstructions(width:width,height:height,folds:folds,earlier:earlier,aloud:SpeechChoice.aloud)
         let session: [String:Any] = ["type":"skydive","computer":computer,"context":instructions.text]
         let body: [String:Any] = ["session":session,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
         request.httpBody = try JSONSerialization.data(withJSONObject:body)

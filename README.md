@@ -28,6 +28,8 @@ Every problem shows a code such as **MD-31**, what happened and numbered steps t
 
 ### Answers and connection issues
 
+Turn on **Speak replies** to hear answers. The voice downloads once (28 MB, from Hugging Face) and then runs on your iPhone. The microphone stays open while it talks. If Skydive reacts to its own voice, turn off **Listen while speaking** in Settings or use headphones.
+
 Allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. If control is lost, the app reconnects silently and pauses touch input only while it replaces the connection. Screen and voice sharing continue until you stop them or the session ends.
 
 ## How it works
