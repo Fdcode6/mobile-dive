@@ -25,6 +25,7 @@ enum FlightPort {
 @MainActor final class FlightPath {
     func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){}
     func close(){}
+    func fact(_ name:String,_ value:String){}
     func report(_ fault:FlightFault?)->String {FlightPath.sample(fault)}
     static func sample(_ fault:FlightFault?)->String {
         """
@@ -47,6 +48,7 @@ enum FlightPort {
 @MainActor final class FlightDriver {
     func stop(){}
     func close()async {}
+    func readPose()async->ScreenPose? {nil}
     func support()async->FlightSupport {.ready}
     func tapTarget(_ point:CGPoint)async->TapReceipt {
         // Simulates only a successful transport response. It cannot register a hit.

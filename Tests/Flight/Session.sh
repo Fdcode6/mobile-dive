@@ -20,5 +20,5 @@ swiftc -swift-version 5 -parse-as-library iOS/App/SessionNotices.swift Tests/Fli
  sed -n '/^    private func ready(_ id:UUID)/,/^    private func tick(_ id:UUID)/p' iOS/App/FlightLive.swift | sed '$d'
  echo '}'
 } > "$work/Recovery.swift"
-swiftc -swift-version 5 -parse-as-library iOS/App/{LaunchName,Channel,ControlRecovery,FlightPolicy,FlightOpening,SessionNotices}.swift "$work/Recovery.swift" -o "$work/recovery"
+swiftc -swift-version 5 -parse-as-library iOS/App/{LaunchName,Channel,ControlRecovery,FlightPolicy,FlightOpening,SessionNotices,ScreenPose}.swift "$work/Recovery.swift" -o "$work/recovery"
 "$work/recovery"

@@ -19,9 +19,9 @@ sha2 = "0.10"
 ' Cargo.toml
 sed -i '' '/^idevice = { version/s/features = \[/features = ["cryptexd", "mobile_image_mounter", /' Cargo.toml
 cp "$vendor/Context/DiveFlight.lock" Cargo.lock
-cp "$repo/iOS/Native/Context.rs" "$repo/iOS/Native/Names.rs" src/
+cp "$repo/iOS/Native/Context.rs" "$repo/iOS/Native/Names.rs" "$repo/iOS/Native/Screen.rs" src/
 cp "$repo/iOS/Native/Context.h" "$src/App/"
-printf '\n#[path="Names.rs"] mod flight_names;\n#[path="Context.rs"] mod flight_context;\n' >>src/lib.rs
+printf '\n#[path="Names.rs"] mod flight_names;\n#[path="Context.rs"] mod flight_context;\n#[path="Screen.rs"] mod flight_screen;\n' >>src/lib.rs
 cp "$repo/iOS/Native/Pair.rs" src/Pair.rs
 printf '\n#[path="Pair.rs"] mod flight_pair;\n' >>src/lib.rs
 cp "$repo/iOS/Native/Pair.h" "$src/App/"

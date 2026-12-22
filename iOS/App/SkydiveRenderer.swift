@@ -48,7 +48,15 @@ actor SkydiveRenderer {
                 bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
         context.setBlendMode(.copy)
         context.interpolationQuality = abs(image.width-width)<=1 && abs(image.height-height)<=1 ? .none:.high
-        context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+        let whole = CGRect(x:0,y:0,width:width,height:height)
+        let area = ScreenFit.area(of:CGSize(width:image.width,height:image.height),in:whole.size)
+        if area.width < 1 || area.height < 1 {
+            // The other screen of a phone that was folded since the call began.
+            context.setFillColor(CGColor(red:0,green:0,blue:0,alpha:1))
+            context.fill(whole)
+        }
+        context.draw(image,in:CGRect(x:area.minX*whole.width,y:(1-area.maxY)*whole.height,
+                                     width:area.width*whole.width,height:area.height*whole.height))
         context.flush()
         // Compare two distinct post-action captures. A short minimum gap
         // avoids treating a burst of identical decoder output as settled.

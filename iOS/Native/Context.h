@@ -15,6 +15,10 @@ FlightContext *flight_context_new(void);
 void flight_context_free(FlightContext *);
 char *flight_context_read(FlightContext *, RRDevice *, uint32_t timeout_ms);
 
+// Which of the phone's own screens is lit, its size and how it is turned. Safe
+// beside inputs. Notes a fold, so the next touch goes to the lit screen.
+char *flight_screen_read(RRDevice *, uint32_t timeout_ms);
+
 // Open the touch and key channels before the first action. Sends no input.
 bool flight_warm(RRDevice *);
 

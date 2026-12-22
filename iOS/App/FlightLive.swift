@@ -173,6 +173,10 @@ import AVFAudio
                     // While the owner chooses what to share, so that the first
                     // tap and the first app to open don't wait.
                     let ready=opener.driver
+                    var pose=await ready.readPose()
+                    if pose==nil {pose=await ready.readPose()}
+                    if let pose,pose.folds {path.fact("Screens",pose.note)}
+                    try check(id)
                     Task {await ready.prepare()}
                     path.mark("picker")
                     present(id)
@@ -410,7 +414,7 @@ import AVFAudio
     }
     private func present(_ id:UUID){
         let service=PhoneSession()
-        let screen=PhoneCapture{[weak input=service.input] data in input?.pushPCM(data)}
+        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil}){[weak input=service.input] data in input?.pushPCM(data)}
         session=service;capture=screen;phase = .sharing;status=""
         screen.onEnd={ [weak self] failure in
             guard let self,self.ticket==id else {return}
@@ -426,6 +430,7 @@ import AVFAudio
                     try self.check(id)
                     guard let control=self.driver,let path=self.link,self.tunnel?.connected==true else {throw FlightFault.vpnLost}
                     try await self.verifyFront(id,control:control,path:path)
+                    await self.followFold(id,driver:control)
                     guard self.app.applicationState == .active else {throw CancellationError()}
                     path.mark("pre-service")
                     self.status="Keep Mobile Dive open."
@@ -536,6 +541,8 @@ import AVFAudio
                 case .replaceDriver:front=await self.replaceDriver(id,old:driver)
                 }
                 guard self.ticket==id else {continue}
+                await self.followFold(id,driver:driver)
+                guard self.ticket==id else {continue}
                 if let front,front.valid {
                     let resumed=self.recovery.paused
                     if resumed {
@@ -548,12 +555,28 @@ import AVFAudio
         }
     }
 
+    /// A phone with two screens can be folded, opened or turned at any time.
+    /// Follow the lit screen, and drop what was meant for the other one.
+    private func followFold(_ id:UUID,driver:FlightDriver) async {
+        guard let known=capture?.pose,known.folds,let next=await driver.readPose(),
+              ticket==id,self.driver===driver,next != known else {return}
+        link?.fact("Screens",next.note)
+        link?.mark("fold",note:"using \(next.id) turned \(next.turn)")
+        let since=now
+        capture?.follow(next)
+        guard phase == .live else {return}
+        revision &+= 1;changed=since
+        session?.changeView(revision,after:since)
+    }
+
     /// Reuse only the already approved, still-connected local route. Never
     /// request pairing, start a new VPN or replay an action in the background.
     private func replaceDriver(_ id:UUID,old:FlightDriver) async ->FlightScene? {
         guard tunnel?.connected==true,let data=try? PairStore.read() else {return nil}
         let replacement=FlightDriver(names:old.names)
-        guard await replacement.open(data,port:FlightPort.remembered() ?? FlightPort.usual).opening == .ready,
+        let opened=await replacement.open(data,port:FlightPort.remembered() ?? FlightPort.usual)
+        if opened.opening == .ready,old.pose?.folds == true {await replacement.readPose()}
+        guard opened.opening == .ready,
               ticket==id,!Task.isCancelled,let front=await replacement.current(budget:2000),
               front.valid,ticket==id,phase == .live,driver===old,!Task.isCancelled else {
             await replacement.close()
@@ -644,6 +667,7 @@ import AVFAudio
         if started>0 {
             path?.fact("Call","\(Int(now-started)) s · \(taps) taps · \(switches) app switches · \(session?.errors ?? 0) Skydive errors")
         }
+        if let shared=capture?.note {path?.fact("Shared picture",shared)}
         path?.mark(code)
         let restore=restoreData
         let oldDriver=driver,route=tunnel,screen=capture

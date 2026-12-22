@@ -74,3 +74,19 @@ A call on build 18 ended after 144 seconds of playing a tapping game, with “Sk
 Offline tests run the real message handler. A call survives the three errors seen by that client and an unknown one, and the next tap works each time. Forty taps in one batch report in messages of at most 16, before the batch ends. Fifty batches that finish at once leave at least 25 ms between messages. Putting the old behavior back makes the test fail.
 
 Not verified: a live call that receives such an error.
+
+## 1.0 (21) iPhone Duo and declined accounts
+
+Three testers on iPhone Duo (iOS 27.3 and 27.4) couldn’t start. The app said “Turn your iPhone upright and try again” while the phone was closed and upright. iOS describes the shared content on that phone as wider than tall, and the app refused anything but a tall screen.
+
+Offline tests draw a spot on a panel where a tap would land and check that the upright picture shows it where the tap was aimed. They cover the outer screen and the inner one in all four turns, as the panel’s own frame, a marked frame and a frame with bars. They also check three points measured on a real open phone, taps after a fold, taps on bars, and that a fold during a call drops old steps. Native tests read the eight displays such a phone lists and pick the right one.
+
+An account that OpenAI turns down now shows MD-76, about the ChatGPT plan, instead of advice about VPNs.
+
+Not verified: a real iPhone Duo. No public source says which frames iOS shares on it, so the first call on one is the real test.
+
+## 1.0 (22) iPhone Duo layout
+
+Eight screens of the real interface were checked in an iPhone Duo simulator on iOS 27.2, closed and open, with one also half open. Two were too tight on the closed phone. The report’s Copy button sat below the edge, and after a failed tap test the first two steps were hidden. The report’s buttons and the test button now stay in view, and the steps scroll.
+
+The one-tap test starts on the open phone in the simulator. Before build 21 it refused, because it needed a tall window. The simulator has no screen sharing or developer services, so sharing and real taps on an iPhone Duo are still unverified.
