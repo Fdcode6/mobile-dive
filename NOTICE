@@ -45,3 +45,5 @@ source package and the app. When a missing image is confirmed, setup offers
 an optional download from the community mirror at
 https://github.com/doronz88/DeveloperDiskImage/tree/03e4af735b4aed4139404f1ca3ad708033abca5a
 Apple's software terms apply separately to that download.
+
+Spoken replies use FluidAudio by FluidInference and Paradee-8M by Sahil Mahendrakar, distilled from Kokoro-82M by hexgrad, all under the Apache License 2.0. See iOS/App/DiveVoice-LICENSES.txt.

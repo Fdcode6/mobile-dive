@@ -8,7 +8,9 @@ import AVFAudio
 @MainActor final class FlightLive: ObservableObject {
     let account=GlideAccount()
     private let desk = NoticeDesk()
-    private lazy var notices = SessionNotices.local(desk)
+    private lazy var notices = SessionNotices.local(desk) { [weak self] words in self?.speak(words) }
+    private lazy var voice = SpokenReply(microphone)
+    private func speak(_ words:String){if phase == .live {voice.say(words)}}
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
     @Published private(set) var phase=SoloPhase.idle
@@ -35,7 +37,7 @@ import AVFAudio
     private var tries=0, prepared=false, resume=false
     /// A process iOS named as in front while this app was active.
     private var stranger:Int32?
-    private var rejoins=0
+    private var rejoins=0, spoken=0
     /// Since when this call has been up. Never, while it is dialled again.
     private var lineUp=0.0
     private var stuck=false
@@ -74,6 +76,11 @@ import AVFAudio
         signedIn=account.signedIn
         desk.onChoice={ [weak self] id,yes in self?.choose(id,yes) }
         desk.onReply={ [weak self] words in self?.reply(words) }
+        voice.onSpoken={ [weak self] note in
+            guard let self,self.spoken<12 else {return}
+            self.spoken+=1
+            self.link?.mark("spoke",note:note)
+        }
         desk.onUnseen={ [weak self] in
             guard let self,self.phase == .live else {return}
             Task {await self.comeForward()}
@@ -81,6 +88,7 @@ import AVFAudio
     }
     func foreground(){
         // The owner may be here to answer. The call goes on until they stop it.
+        if phase == .live {voice.prepare()}
         guard phase == .idle,!signingIn else {return}
         account.restoreIfNeeded();signedIn=account.signedIn
         if let fault,fault.awaitsReturn,!(fault == .panelOpen && tries>2) {again(fault)}
@@ -99,11 +107,13 @@ import AVFAudio
     private func choose(_ id:UUID,_ yes:Bool){
         guard phase == .live,ask?.id==id else {return}
         session?.answer(id,yes)
+        voice.stop()
         ask=nil
         desk.withdraw()
     }
     @discardableResult func reply(_ words:String)->Bool {
         guard phase == .live,session?.say(words)==true else {return false}
+        voice.stop()
         goBack()
         return true
     }
@@ -119,6 +129,7 @@ import AVFAudio
         _=await driver.issue(.open("Mobile Dive"),app:own,before:now+3)
     }
     func dismissError(){fault=nil;status="";checked=false}
+    func clear(){guard phase == .idle else {return};dismissError();lastAnswer=nil}
     func pairingChanged(){
         guard phase == .idle else {return}
         needsPairing=false;installedHere=false;checked=false;readyForLogin=false;supportStep = .idle;fault=nil
@@ -196,7 +207,7 @@ import AVFAudio
         phase = .waking;status="Starting the local connection…";fault=nil;lastAnswer=nil
         retiredReads.removeAll();recoveryCount=0
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
-        ask=nil;stranger=nil;stuck=false;rejoins=0;lastApp=nil
+        ask=nil;stranger=nil;stuck=false;spoken=0;rejoins=0;lastApp=nil
         launched=now;started=0;lastContext=0;arriving=0;tapped=0;lastAudit=0;revision=0;pid=0
         audit("opening")
         app.isIdleTimerDisabled=test // Auto-Lock would end a download or check.
@@ -503,6 +514,7 @@ import AVFAudio
         screen.onReady={ [weak self,weak service,weak screen] in
             guard let self,self.ticket==id,let service,let screen else {return}
             self.phase = .connecting;self.status="Tap outside the sharing panel to continue."
+            self.voice.prepare()
             self.audit("sharing")
             self.call=Task{
                 do {
@@ -551,6 +563,7 @@ import AVFAudio
         service.onAsk={ [weak self] request in
             guard let self,self.ticket==id,self.phase == .live else {return false}
             self.ask=request
+            self.speak("Is this OK? "+request.text)
             if self.app.applicationState != .active,await !self.desk.show(request) {await self.comeForward()}
             return self.ticket==id
         }
@@ -797,6 +810,7 @@ import AVFAudio
             let message = code=="time-limit" ? "The ten-minute session ended." : reason?.message
             notices.finish(message)
         }
+        voice.finish()
         ticket=UUID()
         app.isIdleTimerDisabled=false
         phase = .stopping
@@ -877,6 +891,32 @@ extension FlightAssets.Problem {
 final class MicRoute:@unchecked Sendable {
     private let lock=NSLock()
     private weak var input:SoloAudio?
+    private var speaking=false,muted=false
+    /// Mean square levels: the room before the voice, and while it speaks.
+    private var room=0.0,heard=0.0,count=0.0
     func use(_ next:SoloAudio){lock.withLock{input=next}}
-    func push(_ data:Data){lock.withLock{input}?.pushPCM(data)}
+    /// Mobile Dive is about to speak. Muted, the call gets silence, not a gap.
+    func speaking(muted:Bool){lock.withLock{
+        if !speaking {heard=0;count=0}
+        speaking=true;self.muted=muted
+    }}
+    /// It has finished. Says how loud the voice came back.
+    func listening()->String {
+        lock.withLock {
+            speaking=false;muted=false
+            func level(_ power:Double)->Int {Int((10*log10(max(power,1e-9))).rounded())}
+            return "heard \(level(count>0 ? heard/count:0)) dB, room \(level(room)) dB"
+        }
+    }
+    func push(_ data:Data){
+        let power=data.withUnsafeBytes { bytes in
+            let samples=bytes.bindMemory(to:Int16.self)
+            return samples.reduce(0.0){let x=Double($1)/32768;return $0+x*x}/Double(max(1,samples.count))
+        }
+        let (target,silent)=lock.withLock { ()->(SoloAudio?,Bool) in
+            if speaking {heard+=power;count+=1} else {room=room==0 ? power:room*0.98+power*0.02}
+            return (input,muted)
+        }
+        target?.pushPCM(silent ? Data(count:data.count):data)
+    }
 }

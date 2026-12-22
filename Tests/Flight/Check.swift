@@ -17,6 +17,7 @@ import XCTest
     func button(_ app: XCUIApplication, _ name: String) -> XCUIElement {
         let element = app.buttons[name].firstMatch
         XCTAssertTrue(element.waitForExistence(timeout: 6), name)
+        if !element.isHittable { app.swipeUp() }
         XCTAssertTrue(element.isHittable && element.isEnabled, name)
         return element
     }

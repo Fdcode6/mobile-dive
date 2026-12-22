@@ -40,25 +40,24 @@ struct FlightSky: View {
 struct FlightButton: ButtonStyle {
     enum Tone { case primary, quiet }
     let tone: Tone
-    init(_ tone: Tone = .primary) { self.tone = tone }
+    /// For the one button that starts a call.
+    let large: Bool
+    init(_ tone: Tone = .primary, large: Bool = false) {
+        self.tone = tone
+        self.large = large
+    }
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     func makeBody(configuration: Configuration) -> some View {
         let quiet = tone == .quiet
-        let fill = quiet ? Color.white.opacity(0.94) : FlightPalette.ink
         configuration.label
-            .font(.headline).multilineTextAlignment(.center)
+            .font(large ? .title3.weight(.semibold) : .headline).multilineTextAlignment(.center)
             .padding(.horizontal, 20).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 60)
+            .frame(maxWidth: .infinity, minHeight: large ? 64 : 60)
             .foregroundStyle(quiet ? FlightPalette.ink : .white)
-            .background(
-                LinearGradient(
-                    colors: [quiet ? fill : Color(red: 0.15, green: 0.18, blue: 0.38), fill],
-                    startPoint: .topLeading, endPoint: .bottomTrailing), in: Capsule()
-            )
-            .overlay(Capsule().stroke(FlightPalette.ink.opacity(quiet ? 0.12 : 0.04), lineWidth: 1))
-            .shadow(color: FlightPalette.ink.opacity(quiet ? 0.05 : 0.17), radius: 12, y: 7)
+            .background(quiet ? Color.white.opacity(0.94) : FlightPalette.ink, in: Capsule())
+            .overlay(Capsule().stroke(FlightPalette.ink.opacity(quiet ? 0.12 : 0), lineWidth: 1))
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed && !reduced ? 0.975 : 1)
             .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.82 : 1)
@@ -123,6 +122,21 @@ private struct CloudShape: Shape {
         }
         p.closeSubpath()
         return p
+    }
+}
+
+/// A slow, slight float for a cloud at rest. It moves the finished drawing, so the glass isn't redrawn.
+struct FlightBob: ViewModifier {
+    let on: Bool
+    @State private var driver = VoiceLight()
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func body(content: Content) -> some View {
+        let still = reduced || !on
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { clock in
+            let sample = driver.sample(
+                time: clock.date.timeIntervalSinceReferenceDate, level: 0, live: false, paused: still, reduced: reduced)
+            content.offset(y: reduced ? 0 : 2 * sin(sample.elapsed * 2.25))
+        }
     }
 }
 

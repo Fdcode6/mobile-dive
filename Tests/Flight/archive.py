@@ -7,6 +7,7 @@ assert len(apps)==1 and apps[0].name=='MobileDive.app'
 root=apps[0]
 assert not list(root.rglob('*.xctest')) and not list(root.rglob('*.dmg'))
 assert not list(root.rglob('*.app')) and not list(root.rglob('*.mobiledevicepairing'))
+assert not [p for p in root.rglob('*') if 'luxtts' in p.name.lower()], 'GPL word list'
 ext=list(root.rglob('*.appex'))
 assert len(ext)==1 and ext[0].name=='MobileDiveRoute.appex'
 def verify(b,identifier):
