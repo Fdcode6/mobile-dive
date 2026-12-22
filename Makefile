@@ -13,3 +13,4 @@ extended:
 	bash Tests/Flight/Assets.sh
 	bash Tests/Flight/Applications.sh
 	bash Tests/Flight/NativeImage.sh
+	bash Tests/Flight/NativeReach.sh

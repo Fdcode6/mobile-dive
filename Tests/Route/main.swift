@@ -65,7 +65,7 @@ for text in [nil, "", "start", "x" + UUID().uuidString, String(repeating: "x", c
     verify(!RecoveryRoute.acceptsStart(text), "invalid launch")
 }
 #if DIVE_FLIGHT
-verify(RecoveryRoute.lifetime == 720, "Flight time limit")
+verify(RecoveryRoute.lifetime == 900, "Flight time limit")
 #else
 verify(RecoveryRoute.lifetime == 150, "Solo time limit")
 #endif
@@ -103,8 +103,49 @@ shouldReflect(packet(next,followup,0x18,payload:[UInt8](repeating:0x4c,count:143
 shouldReflect(packet(followup,next,0x11), on: &path)
 shouldReflect(packet(next,followup,0x10), on: &path)
 shouldReflect(packet(next-1,followup), on: &path)
-verify(path.reflect(packet(client,followup+1)) == nil, "unrelated high port")
+verify(path.reflect(packet(client,followup+1,0x18,payload:[1])) == nil, "a second tunnel must open with SYN")
 verify(path.reflect(packet(client,22)) == nil, "no other services")
+verify(path.reflect(packet(client,62078)) == nil, "never lockdown")
+
+// A replacement connection gets a new port from the service. It must open on
+// the same route while the first tunnel is still in use.
+shouldReflect(packet(client-1,service), on: &path)
+shouldReflect(packet(service,client-1,0x18,payload:[9]), on: &path)
+shouldReflect(packet(next-2,followup+1), on: &path)
+shouldReflect(packet(followup+1,next-2,0x12), on: &path)
+shouldReflect(packet(next,followup,0x18,payload:[1]), on: &path)
+verify(path.reflect(packet(next-3,followup+1,0x18,payload:[1])) == nil, "each client still opens its own stream")
+for extra in UInt16(2)...4 { shouldReflect(packet(next-10-extra,followup+extra), on: &path) }
+verify(path.reflect(packet(next,followup,0x18,payload:[1])) == nil, "only the latest four tunnels stay open")
+shouldReflect(packet(next-2,followup+1,0x18,payload:[1]), on: &path)
+
+// The pairing service is not always on the first port.
+let moved: UInt16 = 58104
+var elsewhere = RecoveryRoute(service: moved)
+verify(elsewhere.service == moved, "starts at the advertised port")
+verify(elsewhere.reflect(packet(client,service)) == nil, "the usual port is not special")
+shouldReflect(packet(client,moved), on: &elsewhere)
+verify(elsewhere.reflect(packet(next,followup)) == nil, "no tunnel before an answer")
+shouldReflect(packet(moved,client,0x18,payload:[1]), on: &elsewhere)
+shouldReflect(packet(next,followup), on: &elsewhere)
+verify(elsewhere.use(moved), "same port keeps the route")
+shouldReflect(packet(next,followup,0x18,payload:[1]), on: &elsewhere)
+verify(elsewhere.use(service), "follow the service")
+verify(elsewhere.reflect(packet(next,followup,0x18,payload:[1])) == nil, "moving closes earlier tunnels")
+verify(elsewhere.reflect(packet(client,moved)) == nil, "moving closes the earlier port")
+shouldReflect(packet(client,service), on: &elsewhere)
+for bad in [UInt16(0), 443, 49151, 62078] {
+    verify(!RecoveryRoute.acceptsService(bad) && !elsewhere.use(bad) && elsewhere.service == service, "refused port")
+}
+
+// Greeting other ports is possible only during an explicit search.
+elsewhere.search(true)
+shouldReflect(packet(client,50001), on: &elsewhere)
+shouldReflect(packet(50001,client,0x14), on: &elsewhere)
+verify(elsewhere.reflect(packet(client,62078)) == nil, "a search never reaches lockdown")
+verify(elsewhere.reflect(packet(client,443)) == nil, "a search stays on high ports")
+verify(elsewhere.use(50001) && !elsewhere.searching, "finding the port ends the search")
+verify(elsewhere.reflect(packet(client,50002)) == nil, "closed again after the search")
 var restarted=RecoveryRoute()
 verify(restarted.reflect(packet(next,followup)) == nil, "reset on next attempt")
 
@@ -131,7 +172,7 @@ shouldReflect(packet(next, followup), on: &stats)
 expect(stats, 0x37, "follow-up open")
 shouldReflect(packet(followup, next, 0x12), on: &stats)
 expect(stats, 0x77, "follow-up reply")
-verify(stats.reflect(packet(client, followup + 1)) == nil, "still reject another destination")
+verify(stats.reflect(packet(client, followup + 1, 0x10)) == nil, "still reject an unopened destination")
 expect(stats, 0xf7, "rejection is sticky")
 verify(stats.statusReply(to: query, active: false) == nil, "inactive route reveals nothing")
 stats = RecoveryRoute()
@@ -150,5 +191,16 @@ expect(stats, 0x81, "unrelated traffic only records receipt and rejection")
 stats = RecoveryRoute()
 stats.recordRejection()
 expect(stats, 0x81, "unsupported family")
+
+var remote = RecoveryRoute()
+verify(remote.command(Data([0x44, 2, 0xE2, 0xF8]), active: true) == Data([1, 2]) && remote.service == 58104, "app names the port")
+for wrong in [Data([0x44, 2, 0, 80]), Data([0x44, 2, 0xF2, 0x7E]), Data([0x44, 2, 0xE2]), Data([0x44, 3]), Data([0x44, 3, 2]),
+              Data([0x44, 4, 1]), Data([0x43, 3, 1]), Data([0x44, 3, 1, 0]), Data()] {
+    verify(remote.command(wrong, active: true) == nil && remote.service == 58104 && !remote.searching, "invalid command")
+}
+verify(remote.command(Data([0x44, 3, 1]), active: false) == nil && !remote.searching, "inactive route takes no command")
+verify(remote.command(Data([0x44, 3, 1]), active: true) == Data([1, 3]) && remote.searching, "search opens")
+verify(remote.command(Data([0x44, 3, 0]), active: true) == Data([1, 3]) && !remote.searching, "search closes")
+verify(RecoveryRoute.searchLimit < 60, "search is brief")
 #endif
 print("Passed \(tests) recovery route checks.")

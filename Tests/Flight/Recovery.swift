@@ -5,6 +5,7 @@ struct FakeApp {var applicationState=State.background;var isProtectedDataAvailab
 struct Capture {var latestFrame:Int?=1;var lastAudioAt=0.0}
 struct Route {var connected=true}
 enum PairStore {static func read()throws->Data{Data()}}
+enum FlightPort {static let usual:UInt16=49152;static func remembered()->UInt16? {58104}}
 class Feed {
     var revisions=0, fences=0
     func fence(){fences+=1}
@@ -15,7 +16,7 @@ class Feed {
     var closed=false,failed=false,resets=0
     func current(budget:Int=650)async->FlightScene?{failed ? nil:FlightScene(ok:true,pid:42)}
     func reopenContext()async->FlightScene? {resets+=1;return nil}
-    func open(_ data:Data)async->State {.ready}
+    func open(_ data:Data,port:UInt16)async->FlightAttempt {.at(.done,.none,port:port)}
     func close()async{closed=true}
 }
 @main @MainActor final class Trial {

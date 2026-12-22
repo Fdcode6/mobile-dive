@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 typedef struct RRDevice RRDevice;
+#include "Reach.h"
 #include "Image.h"
-RRDevice *rr_device_open(const char *, uint16_t, const uint8_t *, size_t, char **);
 void rr_device_close(RRDevice *);
 void rr_device_bare_inputs(RRDevice *,bool);
 void rr_device_stop_at(RRDevice *, const uint8_t *);

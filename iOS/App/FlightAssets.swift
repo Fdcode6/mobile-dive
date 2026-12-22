@@ -5,21 +5,8 @@ import Network
 /// The signed app contains only the expected names, lengths and digests.
 /// No pairing material or device information goes to the community mirror.
 enum FlightAssets {
-    enum Problem: LocalizedError, Equatable {
+    enum Problem: Error, Equatable {
         case wifi, storage, mirror, integrity, request, apple, denied, malformed, oversized
-        var errorDescription: String? {
-            switch self {
-            case .wifi: return "Join a trusted Wi-Fi network and try again."
-            case .storage: return "Couldn’t save temporary developer files. Check available space."
-            case .mirror: return "Couldn’t download developer files from GitHub. Check Wi-Fi and try again."
-            case .integrity: return "The developer files didn’t match this build. Nothing was installed."
-            case .request: return "Couldn’t prepare a request for Apple. Restart setup with the phone unlocked."
-            case .apple: return "Couldn’t reach Apple securely. Check Wi-Fi and try again."
-            case .denied: return "Apple didn’t authorize this developer image. A newer build may be needed."
-            case .malformed: return "Apple’s response couldn’t be verified. Try again later."
-            case .oversized: return "The download exceeded its expected size. Setup stopped."
-            }
-        }
     }
 
     struct Asset: Sendable {
@@ -43,71 +30,137 @@ enum FlightAssets {
         Asset(key: "Cryptex1,GenericDmg", name: "Image.dmg", size: 19_717_632,
               sha256: "e4b0de4bdf85edaacd01da60813e19aace08c727acb4ceb0e5309c7a3d2d8cea")
     ]
-    static let mirror = URL(string: "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!
+    // The same commit from GitHub and from jsDelivr's public copy of it. Some
+    // networks block one. A source is never trusted: every file has to match
+    // the size and digest above, whoever sent it.
+    static let sources = [
+        URL(string: "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!,
+        URL(string: "https://cdn.jsdelivr.net/gh/doronz88/DeveloperDiskImage@03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!,
+        URL(string: "https://fastly.jsdelivr.net/gh/doronz88/DeveloperDiskImage@03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!
+    ]
+    static let folder = "support-27C47"
     static let controller = URL(string: "https://gs.apple.com/TSS/controller?action=2")!
     static let ticketLimit = 512 * 1024
 
+    /// Which source sent the last file, for the report.
+    private final class Note: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = "saved copy"
+        var text: String { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
+    }
+    private static let note = Note()
+    static var source: String { note.text }
+
+    private static var store: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+    /// Once iOS has the image these files have no further use.
+    static func discard() {
+        try? FileManager.default.removeItem(at: store.appendingPathComponent(folder, isDirectory: true))
+    }
+
     static func prepare(progress: @escaping @Sendable (Int) -> Void) async throws -> URL {
-        try await requireWiFi()
-        return try await stage(in: FileManager.default.temporaryDirectory, progress: progress) { file, onBytes in
-            let request = assetRequest(file)
-            return try await Transfer(limit: file.size, failure: .mirror, onBytes: onBytes)
-                .fetch(request, using: configuration())
+        note.text = "saved copy"
+        return try await stage(in: store, progress: progress) { file, saved, onBytes in
+            try await requireWiFi()
+            return try await collect(file, saved: saved, onBytes: onBytes) { request, resume, onBytes in
+                let transfer = Transfer(limit: file.size, failure: .mirror, resume: resume, onBytes: onBytes)
+                do { return (try await transfer.fetch(request, using: configuration()), nil) }
+                catch let problem as Problem { return (transfer.received, problem) }
+            }
         }
     }
 
-    typealias Download = @Sendable (Asset, @escaping @Sendable (Int) -> Void) async throws -> Data
+    /// Bytes so far, and the problem if they aren't complete.
+    typealias Fetch = @Sendable (URLRequest, Data, @escaping @Sendable (Int) -> Void) async throws -> (Data, Problem?)
 
-    /// The caller owns the returned directory on success. Every partial
-    /// download is local to one attempt and removed on error or cancellation.
+    /// Go around the sources, continuing where the last one stopped. Two full
+    /// rounds without a complete file means this network can't provide it.
+    static func collect(_ file: Asset, saved: Data, onBytes: @escaping @Sendable (Int) -> Void,
+                        pause: Duration = .milliseconds(400), fetch: Fetch) async throws -> Data {
+        var body = saved.count < file.size ? saved : Data()
+        for turn in 0..<(sources.count * 2) {
+            try Task.checkCancellation()
+            let source = sources[turn % sources.count]
+            note.text = source.host() ?? "unknown"
+            let (bytes, problem) = try await fetch(assetRequest(file, from: source, after: body.count), body, onBytes)
+            if problem == nil {
+                if matches(bytes, file) { return bytes }
+                body = Data()  // Someone replaced the file. Start over elsewhere.
+            } else if problem == .oversized {
+                body = Data()
+            } else {
+                body = bytes.count < file.size ? bytes : Data()
+            }
+            try await Task.sleep(for: pause)
+        }
+        throw Partial(body: body)
+    }
+    struct Partial: Error { let body: Data }
+
+    private static func matches(_ body: Data, _ file: Asset) -> Bool {
+        body.count == file.size && SHA256.hash(data: body).map({ String(format: "%02x", $0) }).joined() == file.sha256
+    }
+
+    typealias Download = @Sendable (Asset, Data, @escaping @Sendable (Int) -> Void) async throws -> Data
+
+    /// Finished files stay for the next attempt and are checked again before
+    /// use. An unfinished one is kept apart so it can never be mistaken for one.
     static func stage(in parent: URL, progress: @escaping @Sendable (Int) -> Void,
                       download: Download) async throws -> URL {
         try Task.checkCancellation()
         let files = [manifest] + payloads
         let total = files.reduce(0) { $0 + $1.size }
-        let directory = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = parent.appendingPathComponent(folder, isDirectory: true)
+        let part = parent.appendingPathComponent(folder + ".part")
         let fm = FileManager.default
         do {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
         } catch { throw Problem.storage }
-        var success = false
-        defer { if !success { try? fm.removeItem(at: directory) } }
         var digests = [String:Data]()
         var downloaded = 0
         progress(0)
         for file in files {
             try Task.checkCancellation()
             let offset = downloaded
-            let body = try await download(file) { bytes in
-                progress(min(99, (offset + bytes) * 100 / total))
+            // Only compiled-in names can reach the file system.
+            let target = directory.appendingPathComponent(file.name)
+            var body = (try? Data(contentsOf: target)) ?? Data()
+            let kept = matches(body, file)
+            if !kept {
+                try? fm.removeItem(at: target)
+                let saved = file.name == "Image.dmg" ? ((try? Data(contentsOf: part)) ?? Data()) : Data()
+                do {
+                    body = try await download(file, saved) { bytes in
+                        progress(min(99, (offset + bytes) * 100 / total))
+                    }
+                } catch let partial as Partial {
+                    if file.name == "Image.dmg", !partial.body.isEmpty { try? write(partial.body, to: part) }
+                    throw Problem.mirror
+                }
+                try Task.checkCancellation()
             }
-            try Task.checkCancellation()
-            guard body.count == file.size,
-                  SHA256.hash(data: body).map({ String(format: "%02x", $0) }).joined() == file.sha256 else {
-                throw Problem.integrity
-            }
+            guard matches(body, file) else { throw Problem.integrity }
             if file.key.isEmpty {
                 digests = try manifestDigests(body)
             } else {
                 guard Data(SHA384.hash(data: body)) == digests[file.key] else { throw Problem.integrity }
             }
-            // Only compiled-in names can reach the file system.
-            let target = directory.appendingPathComponent(file.name)
-            do {
-                #if os(iOS)
-                try body.write(to: target, options: [.withoutOverwriting, .completeFileProtection])
-                #else
-                try body.write(to: target, options: [.withoutOverwriting])
-                #endif
-            } catch { throw Problem.storage }
+            if !kept { do { try write(body, to: target) } catch { throw Problem.storage } }
             downloaded += body.count
         }
+        try? fm.removeItem(at: part)
         try Task.checkCancellation()
         progress(100)
-        try Task.checkCancellation()
-        success = true
         return directory
+    }
+    private static func write(_ body: Data, to target: URL) throws {
+        #if os(iOS)
+        try body.write(to: target, options: [.atomic, .completeFileProtection])
+        #else
+        try body.write(to: target, options: [.atomic])
+        #endif
     }
 
     static func manifestDigests(_ body: Data) throws -> [String: Data] {
@@ -139,8 +192,9 @@ enum FlightAssets {
         return try parseTicket(result)
     }
 
-    static func assetRequest(_ file: Asset) -> URLRequest {
-        var request = URLRequest(url: mirror.appendingPathComponent(file.name))
+    static func assetRequest(_ file: Asset, from source: URL = sources[0], after count: Int = 0) -> URLRequest {
+        var request = URLRequest(url: source.appendingPathComponent(file.name))
+        if count > 0 { request.setValue("bytes=\(count)-", forHTTPHeaderField: "Range") }
         request.setValue("MobileDive/1", forHTTPHeaderField: "User-Agent")
         request.allowsCellularAccess = false
         return request
@@ -186,11 +240,12 @@ enum FlightAssets {
 
     private static func requireWiFi() async throws {
         try Task.checkCancellation()
-        let monitor = NWPathMonitor()
+        // A VPN hides Wi-Fi from the default path, so ask about Wi-Fi itself.
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
         defer { monitor.cancel() }
         let status = AsyncStream<Bool> { continuation in
             monitor.pathUpdateHandler = { path in
-                continuation.yield(path.status == .satisfied && path.usesInterfaceType(.wifi))
+                continuation.yield(path.status == .satisfied)
                 continuation.finish()
             }
             monitor.start(queue: DispatchQueue.global(qos: .utility))
@@ -213,7 +268,7 @@ enum FlightAssets {
         c.allowsCellularAccess = false
         c.waitsForConnectivity = false
         c.timeoutIntervalForRequest = 20
-        c.timeoutIntervalForResource = 90
+        c.timeoutIntervalForResource = 600
         return c
     }
 
@@ -223,7 +278,8 @@ enum FlightAssets {
         private let limit: Int
         private let failure: Problem
         private let onBytes: @Sendable (Int) -> Void
-        private var body = Data()
+        private var body: Data
+        private let resumed: Int
         private var fault: Problem?
         private var accepted = false
         private var reply: CheckedContinuation<Data, Error>?
@@ -232,8 +288,13 @@ enum FlightAssets {
         private var active: URLSessionDataTask?
         private var cancelled = false
 
-        init(limit: Int, failure: Problem, onBytes: @escaping @Sendable (Int) -> Void = { _ in }) {
+        /// What arrived before a failure. Read it only after fetch has thrown.
+        var received: Data { body }
+
+        init(limit: Int, failure: Problem, resume: Data = Data(), onBytes: @escaping @Sendable (Int) -> Void = { _ in }) {
             self.limit = limit
+            body = resume
+            resumed = resume.count
             self.failure = failure
             self.onBytes = onBytes
         }
@@ -275,13 +336,22 @@ enum FlightAssets {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                         didReceive response: URLResponse,
                         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+            guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode),
                   http.url == dataTask.originalRequest?.url, http.url?.scheme == "https" else {
                 fault = failure
                 completionHandler(.cancel)
                 return
             }
-            guard http.expectedContentLength <= Int64(limit) else {
+            if http.statusCode == 206 {
+                guard resumed > 0, http.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(resumed)-") == true else {
+                    fault = failure
+                    completionHandler(.cancel)
+                    return
+                }
+            } else {
+                body.removeAll()  // The whole file again, from the beginning.
+            }
+            guard http.expectedContentLength <= Int64(limit - body.count) else {
                 fault = .oversized
                 completionHandler(.cancel)
                 return

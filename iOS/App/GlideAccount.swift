@@ -5,7 +5,14 @@ import Observation
 
 struct GlideError: LocalizedError {
     let message: String
+    /// The owner's sign-in needs attention, as opposed to the connection.
+    var account = false
     init(_ message: String) { self.message = message }
+    static func account(_ message: String) -> Self {
+        var error = Self(message)
+        error.account = true
+        return error
+    }
     var errorDescription: String? { message }
 }
 
@@ -36,12 +43,12 @@ struct SessionVault {
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(attributes){ _,v in v } as CFDictionary,nil)
         }
-        guard status == errSecSuccess else { throw GlideError("Unlock your phone to save your sign-in.") }
+        guard status == errSecSuccess else { throw GlideError.account("Unlock your phone to save your sign-in.") }
     }
     func clear() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw GlideError("Couldn’t remove the saved sign-in. Unlock your iPhone and try again.")
+            throw GlideError.account("Couldn’t remove the saved sign-in. Unlock your iPhone and try again.")
         }
     }
 }
@@ -77,10 +84,10 @@ struct SessionVault {
         if path.hasSuffix("deviceauth/token"), [403,404].contains(status) { return nil }
         if values["grant_type"] == "refresh_token", [400,401].contains(status) {
             try logout()
-            throw GlideError("Your sign-in expired. Connect ChatGPT again.")
+            throw GlideError.account("Your sign-in expired. Connect ChatGPT again.")
         }
         guard status == 200, let json = try JSONSerialization.jsonObject(with:data) as? [String:Any] else {
-            throw GlideError("Sign-in failed (HTTP \(status)). Try signing in again.")
+            throw GlideError.account("Sign-in failed (HTTP \(status)). Try signing in again.")
         }
         return json
     }
@@ -103,7 +110,7 @@ struct SessionVault {
         guard let result = try await post("/oauth/token", ["grant_type":"authorization_code","code":auth,
                     "redirect_uri":redirect,"client_id":client,"code_verifier":verifier],form:true),
                   let access = result["access_token"] as? String, !access.isEmpty else {
-                throw GlideError("OpenAI did not complete sign-in.")
+                throw GlideError.account("OpenAI did not complete sign-in.")
             }
             var accountID: String?
             if let token = result["id_token"] as? String {
@@ -133,18 +140,18 @@ struct SessionVault {
     private func renew(_ old: GlideSession) async throws {
         guard let refresh = old.refresh, !refresh.isEmpty else {
             try logout()
-            throw GlideError("Your sign-in expired. Connect ChatGPT again.")
+            throw GlideError.account("Your sign-in expired. Connect ChatGPT again.")
         }
         guard let result = try await post("/oauth/token",["grant_type":"refresh_token","client_id":client,"refresh_token":refresh]),
               let access = result["access_token"] as? String, !access.isEmpty,
-              self.session?.access == old.access else { throw GlideError("Couldn’t renew your sign-in. Try again.") }
+              self.session?.access == old.access else { throw GlideError.account("Couldn’t renew your sign-in. Try again.") }
         try save(result,access:access,accountID:old.accountID,previous:old)
     }
     func answer(_ sdp: String, width: Int, height: Int) async throws -> String {
         if let current = session, let expiry = current.expires, expiry.timeIntervalSinceNow < 90 {
             try await renew(current)
         }
-        guard let current = session else { throw GlideError("Sign in first.") }
+        guard let current = session else { throw GlideError.account("Sign in first.") }
         var request = URLRequest(url:URL(string:"https://chatgpt.com/realtime/sd")!, timeoutInterval:24)
         request.httpMethod = "POST"
         request.setValue("Bearer " + current.access, forHTTPHeaderField:"Authorization")
@@ -165,7 +172,7 @@ struct SessionVault {
         try Task.checkCancellation()
         if (response as? HTTPURLResponse)?.statusCode == 401 {
             try await renew(current)
-            guard let renewed = self.session else { throw GlideError("Sign in again.") }
+            guard let renewed = self.session else { throw GlideError.account("Sign in again.") }
             request.setValue("Bearer " + renewed.access,forHTTPHeaderField:"Authorization")
             (data,response) = try await http.data(for:request)
             try Task.checkCancellation()

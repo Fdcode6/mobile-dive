@@ -18,13 +18,36 @@ struct LoginSheet: View {
 @MainActor @Observable final class OfflineAccount {
     var browserURL: URL?
 }
+// The device self-check is not part of this target.
+struct SelfCheckView: View {
+    let kind: Int
+    let model: FlightModel
+    let live: FlightLive
+    var body: some View {
+        if kind == 1 {
+            NavigationStack {
+                FlightView(model: model).navigationTitle("Local controls").navigationBarTitleDisplayMode(.inline)
+            }.task { try? await Task.sleep(for: .milliseconds(500)); model.test() }
+        } else {
+            Color.white.sheet(isPresented: .constant(true)) { FaultSheet(fault: .notFound, report: FlightPath.sample(.notFound)) }
+        }
+    }
+}
+/// Stills of screens that otherwise need taps to reach.
+enum SelfCheck {
+    static var requested: Int? {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--test-open-tap") ? 1 : args.contains("--test-open-report") ? 2 : nil
+    }
+}
+
 @MainActor final class FlightLive: ObservableObject {
     let account = OfflineAccount()
     @Published var phase: SoloPhase = .idle
     @Published var signedIn = ProcessInfo.processInfo.arguments.contains("--test-signed-in")
     @Published var signingIn = false
-    @Published var error: String? = ProcessInfo.processInfo.arguments.contains("--test-error")
-        ? "The local connection ended. Try again on trusted Wi-Fi." : nil
+    @Published var fault: FlightFault? = ProcessInfo.processInfo.arguments.contains("--test-error") ? .vpnLost : nil
+    var report: String { FlightPath.sample(fault) }
     var status = ""
     var level: Float = 0
     var events = 0
@@ -32,6 +55,7 @@ struct LoginSheet: View {
     var lastAnswer: String?
     @Published var needsPairing=false
     private var didRepair=false
+    private var didFail=false
     @Published var installedHere=false
     @Published var checked=false
     var checking=false
@@ -44,6 +68,14 @@ struct LoginSheet: View {
         guard let idx = args.firstIndex(of: "--test-preview"), args.indices.contains(idx + 1) else { return }
         let state = args[idx + 1]
         let completed = ["ready", "warming", "sharing", "listening", "reply", "interrupted"].contains(state)
+        // Any entry of the catalogue, such as fault-31.
+        if state.hasPrefix("fault-") {
+            UserDefaults.standard.set(false, forKey:"flight.completedSetup")
+            fault = FlightFault.all.first { state == "fault-\($0.code)" }
+            precondition(fault != nil, "Unknown fault")
+            if fault?.fix == .prepare { supportStep = .offer }
+            return
+        }
         UserDefaults.standard.set(completed, forKey:"flight.completedSetup")
         switch state {
         case "guest", "paired", "ready": break
@@ -60,10 +92,10 @@ struct LoginSheet: View {
             lastAnswer = "83 × 17 is 1,411."
         case "interrupted":
             activeSeconds = 24
-            error = "The local connection ended. Try again on trusted Wi-Fi."
+            fault = .vpnLost
         case "reconnect":
             needsPairing = true
-            error = "Saved pairing was declined"
+            fault = .pairingRejected
         case "prepare": supportStep = .offer
         case "preparing", "signing", "installing", "verifying":
             phase = .waking
@@ -82,10 +114,13 @@ struct LoginSheet: View {
         }
     }
 
-    func pairingChanged(){if needsPairing {didRepair=true}; error=nil; needsPairing=false;readyForLogin=false;checked=false;supportStep = .idle}
+    func pairingChanged(){if needsPairing {didRepair=true}; fault=nil; needsPairing=false;readyForLogin=false;checked=false;supportStep = .idle}
     func checkConnection(){
+        fault=nil
         if !didRepair && ProcessInfo.processInfo.arguments.contains("--test-repair") {
-            needsPairing=true;error="Saved pairing was declined"
+            needsPairing=true;fault = .pairingRejected
+        } else if !didFail && ProcessInfo.processInfo.arguments.contains("--test-not-found") {
+            didFail=true;fault = .notFound
         } else if ProcessInfo.processInfo.arguments.contains("--test-missing"){
             supportStep = .offer
         }else{
@@ -98,7 +133,7 @@ struct LoginSheet: View {
             phase = .waking;checking=true;supportStep = .downloading(65)
             return
         }
-        installedHere=true; supportStep = .idle;checked=true;readyForLogin=true
+        fault=nil;installedHere=true; supportStep = .idle;checked=true;readyForLogin=true
     }
     func foreground() {}
     func start() {
@@ -113,5 +148,5 @@ struct LoginSheet: View {
     }
     func cancelSignIn() { signingIn = false; account.browserURL = nil }
     func signOut() { signedIn = false }
-    func dismissError() { error = nil }
+    func dismissError() { fault = nil }
 }

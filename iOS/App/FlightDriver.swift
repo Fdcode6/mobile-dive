@@ -14,14 +14,32 @@ final class FlightDriver:@unchecked Sendable {
     private func serial<T:Sendable>(_ fn:@escaping @Sendable () -> T)async ->T {
         await withCheckedContinuation { c in work.async{ c.resume(returning:fn()) } }
     }
-    func open(_ pairing:Data)async->FlightOpening {
+    func open(_ pairing:Data,port:UInt16)async->FlightAttempt {
         await serial { [self] in
-            guard !stopped else {return .local}
-            guard run.connect(pairing) else {return run.opening}
-            guard !stopped else {return .local}
+            guard !stopped else {return .at(.dial,.cancelled,port:port)}
+            let attempt=run.connect(pairing,port:port)
+            guard attempt.opening == .ready else {return attempt}
+            guard !stopped else {return .at(.done,.cancelled,port:port)}
             context=flight_context_new()
-            return context != nil ? .ready : .context
+            return context != nil ? attempt : .at(.done,.internalError,port:port)
         }
+    }
+    struct Sweep:Sendable {
+        var port:UInt16?=nil
+        var tried=0, milliseconds=0
+        var answeredForAll=false
+    }
+    func sweep(skipping ports:[UInt16])async->Sweep {
+        await serial { [self] in
+            guard !stopped else {return Sweep()}
+            var stats=FlightSweep()
+            let port=ports.withUnsafeBufferPointer {flight_reach_sweep($0.baseAddress,$0.count,32000,run.stop,&stats)}
+            return Sweep(port:port==0 ? nil:port,tried:Int(stats.tried),milliseconds:Int(stats.total_ms),answeredForAll:stats.silent>48)
+        }
+    }
+    /// The setup test's single tap, limited to the middle of our own screen.
+    func tapTarget(_ point:CGPoint)async->TapReceipt {
+        await serial { [self] in stopped ? .failed : run.send(point) }
     }
     func support() async -> FlightSupport {
         await serial { [self] in

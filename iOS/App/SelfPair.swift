@@ -1,5 +1,7 @@
 import Foundation
+@preconcurrency import BackgroundTasks
 import Darwin
+import Network
 import UIKit
 
 /// One user-initiated enrollment, authorized by the owner in iOS Settings.
@@ -15,37 +17,65 @@ import UIKit
     private var service: NetService?
     private var listener: DispatchSourceRead?
     private var connection: PairConnection?
+    private let hold = PairingHold()
 
     func start(completion: @escaping (Result<Data, Error>) -> Void) {
-        guard token == nil else { completion(.failure(PairIssue.busy)); return }
+        guard token == nil else { completion(.failure(FlightFault.pairSetup)); return }
         let app = UIApplication.shared
         guard app.applicationState == .active, app.isProtectedDataAvailable else {
-            completion(.failure(PairIssue.locked)); return
+            completion(.failure(FlightFault.pairLocked)); return
         }
         let id = UUID()
         token = id
-        deadline = .now + .seconds(75)
+        // iOS gives an app about half a minute in the background. Opening
+        // Settings and finding Developer Mode often takes longer, so ask for a
+        // visible continued task. It shows progress and the owner can stop it.
+        let extended = hold.begin { [weak self] in self?.finish(id, .failure(FlightFault.pairTimeout)) }
+        deadline = .now + .seconds(PairingHold.limit)
         self.completion = completion
         NotificationCenter.default.addObserver(self, selector: #selector(locked),
             name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         background = app.beginBackgroundTask(withName: "Pair this iPhone") { [weak self] in
-            Task { @MainActor in self?.finish(id, .failure(PairIssue.timeout)) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Once iOS runs the continued task it keeps the app awake.
+                if self.hold.running { self.release() }
+                else { self.finish(id, .failure(FlightFault.pairTimeout)) }
+            }
         }
-        guard background != .invalid else { finish(id, .failure(PairIssue.timeout)); return }
+        guard background != .invalid || extended else { finish(id, .failure(FlightFault.pairTimeout)); return }
         // Keep the attempt alive until a result or the deadline. iOS may end
         // background execution sooner while Settings is in front.
         timer = Task { [self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            finish(id, .failure(PairIssue.timeout))
+            // Nobody could have seen the invitation without Local Network.
+            let denied = await FlightPort.look(timeout: 1).denied
+            finish(id, .failure(denied ? FlightFault.localNetwork : FlightFault.pairTimeout))
         }
-        runPairWorker { [weak self] in
-            let prepared = Result { try PairHost() }
-            Task { @MainActor [weak self] in
-                guard let self, self.token == id else { return }
-                do { try self.advertise(prepared.get(), id: id) }
-                catch { self.finish(id, .failure(error)) }
+        Task { [weak self] in
+            guard await Self.onWiFi() else { self?.finish(id, .failure(FlightFault.pairWiFi)); return }
+            guard self?.token == id else { return }
+            runPairWorker { [weak self] in
+                let prepared = Result { try PairHost() }
+                Task { @MainActor [weak self] in
+                    guard let self, self.token == id else { return }
+                    do { try self.advertise(prepared.get(), id: id) }
+                    catch { self.finish(id, .failure(error)) }
+                }
             }
         }
+    }
+
+    /// Settings only finds a pairing host over Wi-Fi. Say so before waiting.
+    private static func onWiFi() async -> Bool {
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        defer { monitor.cancel() }
+        let first = AsyncStream<Bool> { stream in
+            monitor.pathUpdateHandler = { stream.yield($0.status == .satisfied); stream.finish() }
+            monitor.start(queue: .global(qos: .userInitiated))
+        }
+        for await joined in first { return joined }
+        return true
     }
 
     func cancel() {
@@ -53,11 +83,11 @@ import UIKit
     }
 
     @objc private func locked() {
-        if let id = token { finish(id, .failure(PairIssue.locked)) }
+        if let id = token { finish(id, .failure(FlightFault.pairLocked)) }
     }
 
     private func advertise(_ host: PairHost, id: UUID) throws {
-        guard ContinuousClock.now < deadline else { throw PairIssue.timeout }
+        guard ContinuousClock.now < deadline else { throw FlightFault.pairTimeout }
         let (fd, port) = try Self.listen()
         let incoming = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         listener = incoming
@@ -65,13 +95,13 @@ import UIKit
         incoming.setEventHandler { [weak self] in
             guard let self, self.token == id, self.listener != nil, self.connection == nil else { return }
             guard ContinuousClock.now < self.deadline else {
-                self.finish(id, .failure(PairIssue.timeout))
+                self.finish(id, .failure(FlightFault.pairTimeout))
                 return
             }
             let client = Darwin.accept(fd, nil, nil)
             guard client >= 0 else {
                 if errno != EAGAIN && errno != EINTR && errno != ECONNABORTED {
-                    self.finish(id, .failure(PairIssue.network))
+                    self.finish(id, .failure(FlightFault.pairSetup))
                 }
                 return
             }
@@ -97,7 +127,7 @@ import UIKit
         service = publication
         publication.delegate = self
         publication.includesPeerToPeer = false
-        guard publication.setTXTRecord(host.txt) else { throw PairIssue.advertising }
+        guard publication.setTXTRecord(host.txt) else { throw FlightFault.localNetwork }
         publication.publish(options: .noAutoRename)
     }
 
@@ -106,7 +136,7 @@ import UIKit
     }
 
     func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
-        if sender === service, let id = token { finish(id, .failure(PairIssue.advertising)) }
+        if sender === service, let id = token { finish(id, .failure(FlightFault.localNetwork)) }
     }
 
     private func stopAdvertising() {
@@ -128,18 +158,24 @@ import UIKit
         stopAdvertising()
         connection?.interrupt()
         connection = nil
-        let task = background
-        background = .invalid
         // Save synchronously before releasing the limited background time.
-        if !UIApplication.shared.isProtectedDataAvailable { callback?(.failure(PairIssue.locked)) }
-        else if ContinuousClock.now >= deadline { callback?(.failure(PairIssue.timeout)) }
-        else { callback?(result) }
-        if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        var outcome = result
+        if !UIApplication.shared.isProtectedDataAvailable { outcome = .failure(FlightFault.pairLocked) }
+        else if ContinuousClock.now >= deadline { outcome = .failure(FlightFault.pairTimeout) }
+        callback?(outcome)
+        if case .success = outcome { hold.end(paired: true) } else { hold.end(paired: false) }
+        release()
+    }
+
+    private func release() {
+        guard background != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
     }
 
     private static func listen() throws -> (Int32, UInt16) {
         let fd = Darwin.socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
-        guard fd >= 0 else { throw PairIssue.network }
+        guard fd >= 0 else { throw FlightFault.pairSetup }
         var keep = false
         defer { if !keep { Darwin.close(fd) } }
         var dual: Int32 = 0
@@ -154,24 +190,84 @@ import UIKit
                   p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                       Darwin.bind(fd, $0, size) == 0 && Darwin.getsockname(fd, $0, &size) == 0
                   }
-              }), address.sin6_port != 0, Darwin.listen(fd, 4) == 0 else { throw PairIssue.network }
+              }), address.sin6_port != 0, Darwin.listen(fd, 4) == 0 else { throw FlightFault.pairSetup }
         keep = true
         return (fd, UInt16(bigEndian: address.sin6_port))
     }
 }
 
-private enum PairIssue: LocalizedError {
-    case busy, locked, timeout, network, advertising, setup, declined
-    var errorDescription: String? {
-        switch self {
-        case .busy: return "Pairing is already in progress."
-        case .locked: return "Unlock this iPhone and try pairing again."
-        case .timeout: return "Pairing timed out. Start again and choose Mobile Dive in Developer Mode."
-        case .network: return "Join Wi-Fi and try again."
-        case .advertising: return "Allow Local Network for Mobile Dive in Settings and check that Wi-Fi is on."
-        case .setup: return "Couldn’t prepare pairing. Try again."
-        case .declined: return "Pairing didn’t finish. Choose Mobile Dive in Developer Mode and confirm on this iPhone."
+/// Keeps pairing alive while the owner is in Settings, using the public task
+/// for work a person started. iOS shows it with progress and a Stop button.
+@MainActor private final class PairingHold {
+    static let limit = 240
+    private static let identifier = (Bundle.main.bundleIdentifier ?? "") + ".pairing.session"
+    // iOS ends the app if one identifier is registered twice, so ask only once.
+    private static var registered: Bool?
+    private static weak var current: PairingHold?
+    private var task: BGContinuedProcessingTask?
+    private var expired: (() -> Void)?
+    private var ticking: Task<Void, Never>?
+    private var waiting = false
+    var running: Bool { task != nil }
+
+    func begin(expired: @escaping () -> Void) -> Bool {
+        if Self.registered == nil {
+            Self.registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: .main) { task in
+                MainActor.assumeIsolated {
+                    guard let task = task as? BGContinuedProcessingTask, let hold = Self.current, hold.waiting else {
+                        task.setTaskCompleted(success: false)
+                        return
+                    }
+                    hold.attach(task)
+                }
+            }
         }
+        guard Self.registered == true else { return false }
+        self.expired = expired
+        Self.current = self
+        waiting = true
+        let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier, title: "Pair with Mobile Dive",
+            subtitle: "Settings › Privacy & Security › Developer Mode")
+        request.strategy = .fail
+        // If iOS declines, the short background allowance still applies and its
+        // own expiration ends the attempt.
+        DispatchQueue.global(qos: .userInitiated).async {
+            BGTaskScheduler.shared.submitTaskRequest(request) { _ in }
+        }
+        return true
+    }
+    private func attach(_ next: BGContinuedProcessingTask) {
+        task = next
+        next.progress.totalUnitCount = Int64(Self.limit)
+        next.expirationHandler = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.waiting else { return }
+                self.expired?()
+            }
+        }
+        // The bar shows how much of the waiting time has passed.
+        ticking = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let task = self?.task, task.progress.completedUnitCount < Int64(Self.limit - 1) else { return }
+                task.progress.completedUnitCount += 1
+            }
+        }
+    }
+    func end(paired: Bool) {
+        guard waiting else { return }
+        waiting = false
+        expired = nil
+        ticking?.cancel()
+        ticking = nil
+        guard let task else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.identifier)
+            return
+        }
+        if paired { task.updateTitle("Paired", subtitle: "Return to Mobile Dive") }
+        task.progress.completedUnitCount = task.progress.totalUnitCount
+        task.setTaskCompleted(success: paired)
+        self.task = nil
     }
 }
 
@@ -213,12 +309,12 @@ private final class PairHost: @unchecked Sendable {
         // device mode. Do not request a PIN or a re-advertising identity.
         if let e = pairable_host_prepare("Mobile Dive", nil, true, &host, &service, &bytes, &count, nil) {
             idevice_error_free(e)
-            throw PairIssue.setup
+            throw FlightFault.pairSetup
         }
         guard let identity = host, let service, let bytes, count > 0, count <= 16_384,
-              let instance = String(validatingCString: service), !instance.isEmpty else { throw PairIssue.setup }
+              let instance = String(validatingCString: service), !instance.isEmpty else { throw FlightFault.pairSetup }
         let dict = try? PropertyListSerialization.propertyList(from: Data(bytes: bytes, count: Int(count)), format: nil)
-        guard let fields = dict as? [String: String], !fields.isEmpty else { throw PairIssue.setup }
+        guard let fields = dict as? [String: String], !fields.isEmpty else { throw FlightFault.pairSetup }
         txt = NetService.data(fromTXTRecord: fields.mapValues { Data($0.utf8) })
         name = instance
         handle = identity
@@ -236,14 +332,14 @@ private final class PairHost: @unchecked Sendable {
         }
         if let e = pairable_host_accept_fd(handle, peer.fd, nil, nil, nil, &result) {
             idevice_error_free(e)
-            throw PairIssue.declined
+            throw FlightFault.pairDeclined
         }
-        guard let result else { throw PairIssue.declined }
+        guard let result else { throw FlightFault.pairDeclined }
         if let e = rp_pairing_file_to_bytes(result, &bytes, &count) {
             idevice_error_free(e)
-            throw PairIssue.declined
+            throw FlightFault.pairDeclined
         }
-        guard let record = bytes, count > 0, count < 65_536 else { throw PairIssue.declined }
+        guard let record = bytes, count > 0, count < 65_536 else { throw FlightFault.pairDeclined }
         // Transfer ownership of the serialized record instead of creating a
         // second heap copy. Also wipe failed, late or cancelled results.
         bytes = nil

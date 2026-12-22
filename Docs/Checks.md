@@ -22,3 +22,25 @@ The owner confirmed live Apple product browsing, scroll stopping and notificatio
 A 74-second live session on build 16 recovered three times. The session stayed active until the owner ended sharing. The original counters do not identify the cause. A separate WebKit test on the same phone passed 168 foreground lookups, with a maximum measured latency of 245 ms. It used a local page without a live call.
 
 Build 17 records only fixed failure categories for the lookup. It retries a failed read before dispatch if the original command deadline allows it. It never retries a delivered gesture. The automated test simulates a 12-second outage, two channel resets and a replacement driver without a notification. Notification tests also cover a persistent issue and suppression of repeat alerts.
+
+## 1.0 (18) finding controls and explaining failures
+
+A tester on an iPhone 17 Pro with iOS 27.2.1 paired on Wi-Fi, then saw “Couldn’t open iPhone controls” from both Check controls and Test one tap. In build 17 that text covered only failures the app couldn’t name, chiefly its 20-second limit for the whole connection. Other on-device projects document the pattern that fits: the pairing service had moved from port 49152, and another listener accepted the connection there without answering. The tester’s phone wasn’t available, so this cause is inferred, not confirmed.
+
+Measured on an iPhone 18 Pro with iOS 27.3, with a development build:
+
+| Check | Result |
+|---|---|
+| Port named by Bonjour on the loopback interface | 27 ms |
+| Usual connection, after the local VPN is up | 172–185 ms |
+| A silent listener tried first | Passed over, connected in 4.2 s |
+| A second connection on the same route | 145–147 ms. Build 17 allowed one follow-up port per route, so replacing a stalled driver couldn’t work |
+| Every other high port, 16,382 in all | 4.1–5.1 s |
+| Cancel during a silent wait | 0.33 s |
+| Check connection from start to finish | 1.3 s |
+| Test one tap | The target received the tap |
+| Pairing left waiting with Settings in front | Still advertised after 72 s |
+
+Offline tests cover 24 native outcomes, 49 startup scenarios, a refused and a moved port, stalled tunnels, cellular alone, a port search that finds nothing, blocked GitHub, resumed downloads and replaced files. A test checks that every code has a section in the guide.
+
+Not verified: the tester’s phone, a phone that has never used Xcode, an owner’s VPN sharing its route, and a live voice session on this build.

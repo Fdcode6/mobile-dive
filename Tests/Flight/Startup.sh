@@ -9,18 +9,15 @@ swiftfile="$work/Start.swift"
 cat >"$swiftfile" <<'SWIFT'
 import Foundation
 import CoreGraphics
-enum Scenario:CaseIterable { case signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage }
+enum Scenario:CaseIterable { case signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled }
 @MainActor var scenario=Scenario.good
 @MainActor var trace:[String]=[]
 enum State { case active, inactive, foregroundActive, idle, waking, denied, ok }
-struct RecoveryError:Error { var localizedDescription:String
-    static let vpnStop=RecoveryError(localizedDescription:"vpn stop")
-    static let vpn=RecoveryError(localizedDescription:"vpn down")
-}
-struct GlideError:Error { var message:String; init(_ s:String){message=s} }
+struct GlideError:Error { var message:String;var account=false; init(_ s:String){message=s} }
 struct UIWindowScene {var activationState:State = .foregroundActive; var screen=Screen()}
 struct Screen {var bounds:CGRect = .zero}
 @MainActor struct MockApp {
+    var isIdleTimerDisabled=false
     var applicationState:State {scenario == .departed && trace.contains("open") ? .inactive : .active }
     var isProtectedDataAvailable:Bool {scenario != .locked}
     var connectedScenes:[Any]=[UIWindowScene()]
@@ -33,22 +30,36 @@ struct Screen {var bounds:CGRect = .zero}
     static var present:Bool {scenario != .unpaired}
     static func read()throws->Data {trace.append("pairing");return Data()}
 }
+enum DeveloperMode {@MainActor static func enabled()->Bool? {scenario == .developerOff ? false : nil}}
+enum FlightPort {
+    struct Advert {let port:UInt16;let local:Bool}
+    struct Hints {var adverts=[Advert]();var denied=false}
+    static let usual:UInt16=49152
+    static func look() async->Hints {await MainActor.run{scenario == .silentPort ? Hints(adverts:[.init(port:58104,local:true)]) : Hints()}}
+    static func order(_ hints:Hints,remembered:UInt16?)->[UInt16] {[usual]+hints.adverts.map(\.port)}
+    static func remembered()->UInt16? {nil}
+    static func remember(_ port:UInt16){}
+}
 @MainActor class FlightPath {
-    enum Kind {case wifi,cellular,offline,unknown}
-    var kind:Kind = [.changing,.stillBlocked,.lostAfterRestore,.wifiRequired].contains(scenario) ? .cellular : .wifi
+    enum Kind {case wifi,cellular,offline,other,unknown}
+    var kind:Kind = [.changing,.stillBlocked,.lostAfterRestore,.cellularCheck].contains(scenario) ? .cellular : .wifi
     var stages:[String]=[]
-    func mark(_ stage:String,_ mask:Int = -3){
+    func fact(_ name:String,_ value:String){}
+    func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){
         stages.append(stage)
         if stage=="waiting-off" { kind = .offline }
         if stage=="waiting-on" { kind = .cellular }
     }
 }
 @MainActor enum FlightAssets {
-    static var downloaded:URL?
+    enum Problem:Error {case wifi,mirror,denied; var fault:FlightFault {self == .wifi ? .supportWiFi : self == .mirror ? .download : .denied}}
+    static var downloaded:URL?, source="test"
+    static func discard(){trace.append("discard");if let downloaded {try? FileManager.default.removeItem(at:downloaded)}}
     static func prepare(progress:@escaping @Sendable (Int)->Void) async throws -> URL {
         trace.append("download")
         if scenario == .cancelledDownload {throw CancellationError()}
-        if scenario == .assetsFailed {throw SupportIssue.service}
+        if scenario == .assetsFailed {throw Problem.mirror}
+        if scenario == .wifiRequired {throw Problem.wifi}
         progress(35)
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
@@ -58,13 +69,13 @@ struct Screen {var bounds:CGRect = .zero}
     static func ticket(for request:Data) async throws -> Data {
         precondition(request == Data([42]))
         trace.append("ticket")
-        if scenario == .ticketDenied {throw SupportIssue.authorization}
+        if scenario == .ticketDenied {throw Problem.denied}
         if scenario == .cancelAfterTicket {withUnsafeCurrentTask{$0?.cancel()}}
         return Data([43])
     }
 }
 enum SessionNotices {static func requestIfNeeded()async{}}
-struct Front {let valid:Bool;let pid:Int32}
+struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
 @MainActor class FlightDriver {
     func installedImageStatus()async->Int32 {scenario == .invisibleImage ? 0 : 1}
     func close()async {trace.append("driver-off")}
@@ -74,7 +85,7 @@ struct Front {let valid:Bool;let pid:Int32}
         case .devOff: return .developerDisabled
         case .lateService:
             if !trace.contains("install"){return .missing}
-            return trace.filter{$0=="route"}.count==2 ? .alreadyInstalled:.ready
+            return trace.filter{$0=="route"}.count==2 ? .alreadyInstalled:.ready // Registers late.
         case .invisibleImage:return trace.contains("install") ? .ready:.missing
         case .refusedWrite:return .missing
         case .otherInstall,.lostReply: return trace.contains("install") ? .ready:.missing
@@ -98,36 +109,57 @@ struct Front {let valid:Bool;let pid:Int32}
         if scenario == .refusedWrite {return -6}
         return scenario == .installFailure ? -1 : (scenario == .otherInstall ? 2 : 1)
     }
-    var attempt=0
-    func open(_ data:Data)async->FlightOpening {
-        trace.append("open"); attempt+=1
-        switch scenario {
-        case .changing,.lostAfterRestore:return attempt<=2 ? .refused:.ready
-        case .stillBlocked,.refused,.cancelBeforeRetry:return .refused
-        case .delayed:return attempt==1 ? .timeout:.ready
-        case .rejectedPair:return .pairing
-        case .failureAfterVerify:return .transport
-        case .stale:return .identity
-        default:return .ready
-        }
+    struct Sweep {var port:UInt16?=nil;var tried=0,milliseconds=0;var answeredForAll=false}
+    func stop(){}
+    func sweep(skipping ports:[UInt16])async->Sweep {
+        trace.append("search")
+        return scenario == .movedPort ? Sweep(port:55021,tried:5870) : Sweep()
     }
-    func current(budget:Int)async->Front? {
-        trace.append("context");if scenario == .unknownContext || (scenario == .lostAfterRestore && trace.filter{$0=="context"}.count>1) {return nil}
-        return Front(valid:true,pid:[.wrongApp,.wrongAppAfter].contains(scenario) ? -1:ProcessInfo.processInfo.processIdentifier)
+    static var attempt=0
+    func open(_ data:Data,port:UInt16)async->FlightAttempt {
+        trace.append("open"); Self.attempt+=1
+        let attempt=Self.attempt
+        func result()->(FlightStage,FlightCause) {
+            switch scenario {
+            case .changing,.lostAfterRestore:return attempt<=2 ? (.dial,.refused):(.done,.none)
+            case .stillBlocked,.refused,.cancelBeforeRetry,.cellularCheck:return (.dial,.refused)
+            case .delayed:return attempt==1 ? (.dial,.timeout):(.done,.none)
+            case .rejectedPair:return (.verify,.rejected)
+            case .failureAfterVerify:return (.tunnel,.timeout)
+            case .stalledOnce:return attempt==1 ? (.tunnel,.timeout):(.done,.none)
+            case .stale:return (.verify,.identity)
+            case .silentPort,.movedPort:return port==FlightPort.usual ? (.greeting,.timeout):(.done,.none)
+            default:return (.done,.none)
+            }
+        }
+        let r=result()
+        return .at(r.0,r.1,port:port,ms:3)
+    }
+    func current(budget:Int)async->FlightScene? {
+        trace.append("context")
+        if [.unknownContext,.readerStalled].contains(scenario) || (scenario == .lostAfterRestore && trace.filter{$0=="context"}.count>1) {return nil}
+        return front()
+    }
+    func reopenContext()async->FlightScene? {trace.append("reopen");return scenario == .readerStalled ? front():nil}
+    private func front()->FlightScene {
+        FlightScene(valid:true,pid:[.wrongApp,.wrongAppAfter].contains(scenario) ? -1:ProcessInfo.processInfo.processIdentifier)
     }
 }
 @MainActor class RecoveryTunnel {
     func close()async->Bool {trace.append("route-off");return true}
     var connected:Bool {scenario != .routeLost}
+    let shared=false,displaced=false
     func progress()async->Int {0}
-    func start()async throws {
+    func follow(_ port:UInt16)async {}
+    func search(_ on:Bool)async {}
+    func start(service:UInt16)async throws {
         trace.append("route")
-        if scenario == .routeFails {throw RecoveryError(localizedDescription:"vpn unavailable")}
+        if scenario == .routeFails {throw FlightFault.vpnStart}
     }
 }
 @MainActor final class Startup {
     var app=MockApp(), phase:State = .idle, signedIn = scenario != .signedOut, signingIn=false, pending=false
-    var checking=false,checked=false,restoreData=false,link:FlightPath?
+    var checking=false,checked=false,restoreData=false,link:FlightPath?,connector:FlightConnector?
     var needsPairing=false, installedHere=false,preparing=false,readyForLogin=false,supportStep:SupportStep = .idle
     var retiredReads=[String:Int](),recoveryCount=0
     var ticket=UUID(), tunnel:RecoveryTunnel?, driver:FlightDriver?
@@ -135,12 +167,13 @@ struct Front {let valid:Bool;let pid:Int32}
     var launched=0.0, started=0.0, lastContext=0.0, lastAudit=0.0, revision=0, pid=0
     var watchdog:Task<Void,Never>?, call:Task<Void,Never>?
     var now:Double {ProcessInfo.processInfo.systemUptime}
-    var unavailable="unknown", status="", error:String?,lastAnswer:String?, knownPhase="idle"
+    var status="",fault:FlightFault?,lastAnswer:String?, knownPhase="idle"
+    func explain(_ problem:FlightFault?){fault=problem}
     func tick(_ id:UUID){ticks+=1}
     func audit(_ s:String){knownPhase=s;trace.append(s)}
     func present(_ id:UUID){trace.append("present");watchdog?.cancel()}
-    func finish(_ msg:String?,code:String){error=msg;audit(code);watchdog?.cancel()}
-    func stop(){finish("cancelled",code:"stop")}
+    func finish(_ problem:FlightFault?,code:String){fault=problem;audit(code);watchdog?.cancel()}
+    func stop(){finish(nil,code:"stop")}
 SWIFT
 sed -n '/^    func start(){/,/^    private func present(_ id:UUID){/p' iOS/App/FlightLive.swift | sed '$d' >> "$swiftfile"
 echo '}' >> "$swiftfile"
@@ -150,13 +183,17 @@ cat >> "$swiftfile" <<'SWIFT'
 @main struct Run {
     @MainActor static func main() async {
         let preparation: [SupportStep] = [.checking,.downloading(-1),.downloading(1),.downloading(50),
-            .downloading(99),.downloading(100),.downloading(101),.signing,.installing,.verifying]
+            .downloading(99),.downloading(100),.downloading(101),.connecting,.signing,.installing,.verifying]
         let values=preparation.compactMap(\.progress)
         precondition(SupportStep.idle.progress == nil && SupportStep.offer.progress == nil)
         precondition(preparation.allSatisfy { $0.busy && $0.title == "Preparing" })
         precondition(values.count==preparation.count && values==values.sorted())
         precondition(values.allSatisfy { $0>0 && $0<1 })
-        for s in Scenario.allCases {
+        // One process per group, because the stand-ins share one scenario.
+        let wanted=CommandLine.arguments.dropFirst()
+        if wanted.first=="--list" {print(Scenario.allCases.map{"\($0)"}.joined(separator:"\n"));return}
+        for s in Scenario.allCases where wanted.contains("\(s)") {
+            FlightDriver.attempt=0
             trace=[];scenario=s
             let c=Startup()
             let setup:[Scenario]=[.lateService,.invisibleImage,.lostReply,.refusedWrite,.otherInstall,.approved,.unknownAfter,.preinstalled,.ticketDenied,.cancelledDownload,.authMissing,.installFailure,.noSecondWrite,.wrongAppAfter,.wifiRequired,.assetsFailed,.cancelAfterTicket]
@@ -177,13 +214,20 @@ cat >> "$swiftfile" <<'SWIFT'
             }
             await c.call?.value
             precondition(c.needsPairing == (s == .rejectedPair))
-            if let url=FlightAssets.downloaded {precondition(!FileManager.default.fileExists(atPath:url.path))}
+            if let url=FlightAssets.downloaded {
+                // Kept for another try, and removed once iOS has the image.
+                precondition(FileManager.default.fileExists(atPath:url.path) != c.checked)
+                precondition(c.checked == trace.contains("discard"))
+                try? FileManager.default.removeItem(at:url)
+            }
             if setup.contains(s) {
                 precondition(!trace.contains("present"))
                 precondition(trace.filter{$0=="install"}.count<=1)
+                // The download never waits behind our own VPN.
+                if let route=trace.firstIndex(of:"route") {precondition(trace.firstIndex(of:"download")!<route)}
                 switch s {
                 case .lateService:precondition(c.checked && trace.filter{$0=="route"}.count==3)
-                case .invisibleImage:precondition(!c.checked && trace.filter{$0=="route"}.count==3)
+                case .invisibleImage:precondition(!c.checked && trace.filter{$0=="route"}.count==4 && c.fault==FlightFault.settling)
                 case .lostReply:
                     precondition(!c.installedHere && c.checked && trace.contains("driver-off") && c.link?.stages.contains("verified-after-refresh")==true)
                 case .refusedWrite:
@@ -191,11 +235,13 @@ cat >> "$swiftfile" <<'SWIFT'
                 case .otherInstall:precondition(c.checked && !c.installedHere && c.link?.stages.contains("image-arrived-elsewhere")==true)
                 case .approved:
                     precondition(c.installedHere && c.checked && c.readyForLogin)
-                    precondition(trace == ["opening","pairing","route","open","connected","download","request","ticket","install","driver-off","route-off","route","open","connected","context","check-passed"])
-                case .preinstalled:precondition(!trace.contains("download") && c.checked)
-                case .wifiRequired:precondition(!trace.contains("download") && !c.checked)
+                    precondition(trace == ["opening","pairing","download","route","open","connected","request","ticket","install","driver-off","route-off","route","open","connected","context","discard","check-passed"])
+                case .preinstalled:precondition(!trace.contains("request") && c.checked)
+                case .wifiRequired:precondition(!trace.contains("route") && !c.checked && c.fault==FlightFault.supportWiFi)
                 case .wrongAppAfter,.unknownAfter,.noSecondWrite:precondition(trace.contains("install") && !c.checked)
-                case .cancelledDownload,.authMissing,.assetsFailed:precondition(!trace.contains("ticket") && !c.checked)
+                case .cancelledDownload:precondition(!trace.contains("route") && !c.checked && c.fault==nil)
+                case .assetsFailed:precondition(!trace.contains("route") && !c.checked && c.fault==FlightFault.download && c.fault?.trace != nil)
+                case .authMissing:precondition(!trace.contains("ticket") && !c.checked && c.fault==FlightFault.request)
                 case .ticketDenied,.cancelAfterTicket:precondition(!trace.contains("install") && !c.checked)
                 case .installFailure:precondition(!trace.contains("driver-off") && trace.contains("install") && !c.checked)
                 default:fatalError()
@@ -205,6 +251,15 @@ cat >> "$swiftfile" <<'SWIFT'
                 precondition(c.link?.stages.contains("restored")==true && !c.restoreData)
             } else if s == .delayed {
                 precondition(trace == ["opening","pairing","route","open","open","connected","context","present"])
+            } else if s == .silentPort {
+                // The usual port accepts and stays silent. Bonjour names another.
+                precondition(trace == ["opening","pairing","route","open","open","connected","context","present"])
+            } else if s == .movedPort {
+                precondition(trace == ["opening","pairing","route","open","search","open","connected","context","present"])
+            } else if s == .stalledOnce {
+                precondition(trace == ["opening","pairing","route","open","driver-off","route-off","route","open","connected","context","present"])
+            } else if s == .readerStalled {
+                precondition(trace == ["opening","pairing","route","open","connected","context","reopen","present"])
             } else if s == .good {
                 precondition(trace == ["opening","pairing","route","open","connected","context","present"])
             } else {
@@ -214,16 +269,21 @@ cat >> "$swiftfile" <<'SWIFT'
                 case .devOff,.inventoryFail,.ambiguousImage,.staleImage:precondition(c.supportStep == .idle && !trace.contains("download") && trace.last=="setup-stopped")
                 case .locked,.signedOut,.unpaired,.micDenied: precondition(trace.isEmpty)
                 case .refused:
-                    precondition(trace == ["opening","pairing","route","open","open","connection-failed"])
-                    precondition(c.error == FlightOpening.refused.message)
-                case .stillBlocked:precondition(c.restoreData && trace.filter{$0=="open"}.count==4)
-                case .rejectedPair,.failureAfterVerify,.stale:precondition(trace.filter{$0=="open"}.count==1)
+                    precondition(trace == ["opening","pairing","route","open","open","search","connection-failed"])
+                    precondition(c.fault==FlightFault.notFound && c.fault?.trace?.contains("refused")==true)
+                case .stillBlocked:precondition(c.restoreData && trace.filter{$0=="open"}.count==3 && c.fault==FlightFault.notFound)
+                case .cellularCheck:precondition(c.restoreData && c.link?.stages.contains("waiting-off")==true)
+                case .rejectedPair:precondition(trace.filter{$0=="open"}.count==1 && c.fault==FlightFault.pairingRejected)
+                case .stale:precondition(trace.filter{$0=="open"}.count==1 && c.fault==FlightFault.identity)
+                case .failureAfterVerify:precondition(trace.filter{$0=="open"}.count==3 && trace.filter{$0=="route"}.count==3 && c.fault==FlightFault.tunnel)
+                case .developerOff:precondition(!trace.contains("open") && c.fault==FlightFault.developerMode)
                 case .cancelBeforeRetry:precondition(trace.last=="stop" && trace.filter{$0=="open"}.count==1)
-                case .routeLost:precondition(trace.last=="connection-failed" && !trace.contains("open"))
-                case .lostAfterRestore:precondition(trace.last=="context-unavailable" && trace.filter{$0=="context"}.count==2)
+                case .routeLost:precondition(trace.last=="connection-failed" && !trace.contains("open") && c.fault==FlightFault.vpnLost)
+                case .lostAfterRestore:precondition(trace.last=="context-unavailable" && trace.filter{$0=="context"}.count==2 && trace.contains("reopen"))
                 case .goodCheck:precondition(trace.last=="check-passed" && c.checked)
-                case .routeFails: precondition(trace.last=="connection-failed" && c.error=="vpn unavailable" && !trace.contains("open"))
-                case .wrongApp,.unknownContext: precondition(trace.last=="context-unavailable")
+                case .routeFails: precondition(trace.last=="connection-failed" && c.fault==FlightFault.vpnStart && !trace.contains("open"))
+                case .wrongApp: precondition(trace.last=="context-unavailable" && c.fault==FlightFault.panelOpen)
+                case .unknownContext: precondition(trace.last=="context-unavailable" && c.fault==FlightFault.foreground)
                 case .departed: precondition(trace.last=="stop")
                 default: fatalError()
                 }
@@ -233,5 +293,9 @@ cat >> "$swiftfile" <<'SWIFT'
     }
 }
 SWIFT
-swiftc -swift-version 5 -parse-as-library iOS/App/FlightOpening.swift iOS/App/FlightSupport.swift "$swiftfile" -o "$work/start-check"
-"$work/start-check"
+swiftc -swift-version 5 -parse-as-library iOS/App/{FlightOpening,FlightFault,FlightSupport,FlightConnector}.swift "$swiftfile" -o "$work/start-check"
+# Most of the time is spent in real waits, so run the scenarios side by side.
+"$work/start-check" --list > "$work/list"
+xargs -P 12 -I{} sh -c '"$1" "$2" 2>&1 || echo "FAIL $2"' _ "$work/start-check" {} < "$work/list" > "$work/results"
+sort "$work/results"
+[[ "$(grep -c '^PASS' "$work/results")" == "$(wc -l < "$work/list" | tr -d ' ')" ]]

@@ -40,7 +40,7 @@ struct LiveView: View {
         return !completedSetup || !setup.paired || !model.signedIn || model.needsPairing || setup.repairSuggested
     }
     private var live: Bool { model.phase == .live }
-    private var interrupted: Bool { idle && model.error != nil }
+    private var interrupted: Bool { idle && model.fault != nil }
     private var level: Double {
         model.level.isFinite ? max(0, min(1, Double(model.level))) : 0
     }
@@ -232,7 +232,7 @@ struct LiveView: View {
         if model.signingIn { return "Finish signing in" }
         switch model.phase {
         case .idle:
-            if interrupted { return model.activeSeconds > 0 ? "Session interrupted" : "Couldn’t start" }
+            if interrupted, let fault = model.fault { return fault.title }
             if !setup.paired { return setup.title.isEmpty ? "Your iPhone, by voice" : setup.title }
             if model.checked { return "Controls verified" }
             if shouldCheck { return "Check iPhone controls" }
@@ -249,7 +249,7 @@ struct LiveView: View {
     private var detail: String {
         if setup.pairing || setup.busy { return setup.info }
         if model.signingIn { return "Return here after approving in Safari." }
-        if interrupted { return model.error ?? "" }
+        if interrupted { return model.fault?.message ?? "" }
         if !model.status.isEmpty && model.phase != .idle { return model.status }
         switch model.phase {
         case .idle:
@@ -290,9 +290,13 @@ struct LiveView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text(detail).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                     .frame(maxWidth: 324).fixedSize(horizontal: false, vertical: true)
-                if interrupted {
-                    Button("Dismiss", action: model.dismissError)
-                        .frame(minHeight: 44).accessibilityIdentifier("flight.dismiss")
+                if interrupted, let fault = model.fault {
+                    FaultSteps(fault: fault).padding(.top, 10)
+                    HStack(spacing: 28) {
+                        FaultDetailsButton(fault: fault, report: model.report)
+                        Button("Dismiss", action: model.dismissError)
+                            .frame(minHeight: 44).accessibilityIdentifier("flight.dismiss")
+                    }
                 } else if live {
                     HStack(spacing: 7) {
                         Circle().fill(FlightPalette.sea).frame(width: 7, height: 7)
@@ -317,6 +321,10 @@ struct LiveView: View {
                     model.stop()
                 }
             }.disabled(model.phase == .stopping || model.supportStep == .installing)
+        } else if interrupted, let fault = model.fault, fault.fix == .appSettings {
+            primary("Open Settings", icon: "gearshape", id: "settings.open", perform: AppSettings.open)
+        } else if interrupted, let fault = model.fault, fault.fix == .pair {
+            primary("Pair again", icon: "link", id: "repair", perform: setup.pair)
         } else if !setup.paired {
             primary("Pair this iPhone", icon: "iphone", id: "pair", perform: setup.pair)
         } else if shouldCheck {
@@ -324,11 +332,10 @@ struct LiveView: View {
         } else if !model.signedIn {
             primary("Connect ChatGPT", icon: "arrow.up.right", id: "connect", perform: model.signIn)
         } else if micDenied {
-            primary("Open Settings", icon: "gearshape", id: "microphone") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-            }
+            primary("Open Settings", icon: "gearshape", id: "microphone", perform: AppSettings.open)
         } else {
-            primary("Start Skydive", icon: "mic.fill", id: "start", perform: model.start)
+            primary(interrupted ? "Try again" : "Start Skydive", icon: interrupted ? "arrow.clockwise" : "mic.fill",
+                id: "start", perform: model.start)
         }
     }
     private func primary(
@@ -437,9 +444,7 @@ struct LiveView: View {
                 statusRow("This iPhone", icon: "iphone", ready: setup.paired, yes: "Paired", no: "Not paired")
                 setting("Setup guide", icon: "book", id: "guide", next: .guide)
                 if setup.paired {
-                    if model.needsPairing || setup.repairSuggested {
-                        setting("Pair again", icon: "link", id: "settings.repair", next: .pair)
-                    }
+                    setting("Pair again", icon: "link", id: "settings.repair", next: .pair)
                     setting(
                         "Check connection", icon: "antenna.radiowaves.left.and.right", id: "check", next: .check)
                     setting("Test one tap", icon: "hand.tap", id: "test", next: .test)
@@ -449,7 +454,7 @@ struct LiveView: View {
             } footer: {
                 if setup.paired {
                     Text(
-                        "Checks use a local VPN that may disconnect another VPN. No screen sharing or call. Manage pairing in Test one tap."
+                        "Checks use a local VPN that may disconnect another VPN. No screen sharing or call."
                     )
                 } else {
                     Text("Start pairing on trusted Wi-Fi, then open Developer Mode in Settings.")
@@ -495,7 +500,7 @@ struct LiveView: View {
             Section("Get started") {
                 tip(
                     "Pair your iPhone", "link",
-                    "On trusted Wi-Fi, tap Pair this iPhone and allow Local Network. In Settings → Privacy & Security → Developer Mode, select Mobile Dive. If you need to turn on Developer Mode, restart, confirm after unlocking and pair again."
+                    "On trusted Wi-Fi, tap Pair this iPhone and allow Local Network. In Settings → Privacy & Security → Developer Mode, select Mobile Dive. If Developer Mode isn’t listed, wait 10 seconds while Mobile Dive is pairing and reopen Settings. If you need to turn it on, restart, confirm after unlocking and pair again."
                 )
                 tip(
                     "Prepare controls", "iphone",
@@ -511,8 +516,19 @@ struct LiveView: View {
                 )
                 tip(
                     "Use cellular data", "cellularbars",
-                    "Leave cellular data on until prompted. Follow the prompts to turn it off briefly, then turn it back on."
+                    "iOS opens controls on Wi-Fi or in Airplane Mode, not on cellular alone. When asked, turn on Airplane Mode for a moment, then turn it off again. The session keeps working on cellular."
                 )
+                tip(
+                    "Keep your own VPN", "lock.shield",
+                    "iOS runs one VPN at a time, so Mobile Dive Local replaces yours during a call. If your VPN app can return 10.7.0.1 to this iPhone, Mobile Dive uses it instead and leaves it connected. Clash, sing-box and Surge support this. See Fix a problem for the setting."
+                )
+            }
+            Section("Fix a problem") {
+                Link(destination: FlightFault.guide) {
+                    Label("Troubleshooting guide", systemImage: "wrench.and.screwdriver").font(.body.weight(.medium))
+                }
+                Text("Every problem shows a code such as MD-31. Tap Details for steps and a report you can share.")
+                    .font(.callout).foregroundStyle(FlightPalette.detail)
             }
             Section("Stay in control") {
                 Text(

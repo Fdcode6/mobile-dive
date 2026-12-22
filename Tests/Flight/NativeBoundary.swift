@@ -5,10 +5,14 @@
 #endif
 import Foundation
 private var nextReply:String?
-private var failureText:String?
-private var sends=0, frees=0
-func rr_device_open(_ host:String,_ port:Int,_ bytes:UnsafePointer<UInt8>?,_ count:Int,_ failure:inout UnsafeMutablePointer<CChar>?)->OpaquePointer? {
-    if let failureText {failure=strdup(failureText);return nil}
+private var failure:(Int32,Int32)?
+private var sends=0, frees=0, opens=[UInt16]()
+struct FlightReach {var stage:Int32=0,cause:Int32=0,stage_ms:UInt32=0,total_ms:UInt32=0}
+func flight_reach_open(_ port:UInt16,_ bytes:UnsafePointer<UInt8>?,_ count:Int,_ stop:UnsafePointer<UInt8>?,_ out:inout FlightReach)->OpaquePointer? {
+    precondition(bytes != nil && count==1 && stop?.pointee==0)
+    opens.append(port)
+    if let failure {out=FlightReach(stage:failure.0,cause:failure.1,stage_ms:3,total_ms:4003);return nil}
+    out=FlightReach(total_ms:151)
     return OpaquePointer(bitPattern:1)
 }
 func rr_flag_raise(_ flag:UnsafeMutablePointer<UInt8>){flag.pointee=1}
@@ -22,38 +26,33 @@ func rr_device_tap(_ device:OpaquePointer,_ x:Double,_ y:Double)->UnsafeMutableP
 }
 @main struct BoundaryChecks {
     static func main() {
-        let samples:[(String,FlightOpening,Bool)]=[
-            ("RemotePairing port: Connection refused (os error 61)",.refused,true),
-            ("RemotePairing port: Network is unreachable",.unreachable,true),
-            ("RemotePairing address didn't respond",.timeout,true),
-            ("handshake: Early EOF",.closed,true),
-            ("this pairing doesn't hold the device's key",.pairing,false),
-            ("the device doesn't accept this pairing: it proved itself and refused it",.pairing,false),
-            ("not the device this pairing was made with",.identity,false),
-            ("the pairing couldn't be verified: server closed",.verification,false),
-            ("tunnel listener: error",.listener,false),
-            ("tunnel port 99999: connection refused",.transport,false),
-            ("tunnel: failed",.transport,false),
-            ("RSD handshake: unknown",.discovery,false),
-            ("timed out",.unknown,false),
-            ("no runtime",.local,false)
+        // stage, cause, meaning, try another port, reopen the route
+        let samples:[(Int32,Int32,FlightOpening,Bool,Bool)]=[
+            (2,1,.refused,true,false),(2,2,.timeout,true,false),(2,3,.unreachable,true,false),(2,10,.unreachable,true,false),
+            (2,13,.local,false,false),(3,2,.silent,true,false),(3,4,.silent,true,false),(3,7,.silent,true,false),
+            (1,5,.pairing,false,false),(4,5,.pairing,false,false),(4,6,.identity,false,false),
+            (4,2,.verification,false,true),(4,4,.verification,false,true),(5,2,.listener,false,true),
+            (6,1,.transport,false,true),(7,2,.transport,false,true),(8,2,.discovery,false,true),
+            (4,11,.locked,false,false),(5,12,.developerMode,false,false),(3,8,.stopped,false,false),
+            (0,9,.local,false,false),(0,0,.local,false,false),(99,2,.local,false,false),(3,99,.silent,true,false)
         ]
-        for (error,expected,retry) in samples {
+        for (stage,cause,expected,door,again) in samples {
             let mock=TestRun()
-            failureText=error+" secret-canary"
-            if error=="timed out" {failureText=error}
-            precondition(!mock.connect(Data([1])))
-            precondition(mock.opening == expected && mock.opening.canRetry == retry)
-            precondition(!mock.opening.message.contains("secret-canary"))
+            failure=(stage,cause)
+            let attempt=mock.connect(Data([1]),port:58104)
+            precondition(attempt.opening==expected,"\(stage) \(cause) \(attempt.opening)")
+            precondition(expected.wrongDoor==door && expected.stalled==again && attempt.port==58104)
+            precondition(mock.send(CGPoint(x:0.5,y:0.5)) == .failed)
             mock.close()
         }
-        precondition(frees==samples.count && sends==0)
-        print("Passed \(frees) startup classifications including release of every error buffer.")
-        failureText=nil;frees=0
+        precondition(opens==Array(repeating:58104,count:samples.count) && sends==0)
+        print("Passed \(samples.count) native outcomes, including a listener that never answers.")
+        failure=nil;frees=0
         let run=TestRun()
         let point=CGPoint(x:0.5,y:0.5)
         precondition(run.send(point) == .failed)
-        precondition(run.connect(Data([1])))
+        precondition(run.connect(Data([1]),port:49152).opening == .ready)
+        precondition(run.connect(Data([1]),port:49152).opening == .local) // Never replace a live link.
         precondition(run.send(CGPoint(x:0,y:0)) == .failed && sends==0)
         nextReply = #"{"ok":true,"ms":53,"reconnected":false}"#
         precondition(run.send(point) == .accepted)

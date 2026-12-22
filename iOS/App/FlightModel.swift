@@ -3,41 +3,27 @@ import SwiftUI
 import Security
 import UIKit
 
-enum RecoveryError:LocalizedError {
-    case busy, vpnStop, approval, vpn, pairing, cancelled
-    var errorDescription:String? {
-        switch self {
-        case .busy:return "Wait for the last test to finish."
-        case .vpnStop:return "Check that Mobile Dive Local is off in VPN settings."
-        case .approval:return "Approve Mobile Dive Local in iPhone Settings to continue."
-        case .vpn:return "The local route could not start. Check Wi-Fi and other VPNs."
-        case .pairing:return "Couldn’t load this phone’s pairing. Try pairing again."
-        case .cancelled:return "Test stopped. Keep Mobile Dive open and unlocked."
-        }
-    }
-}
-
 enum PairStore {
     static let query:[String:Any]=[kSecClass as String:kSecClassGenericPassword,
         kSecAttrService as String:"local.divelab.diveflight.pairing",
         kSecAttrAccount as String:"local",kSecAttrSynchronizable as String:false]
     static var present:Bool { SecItemCopyMatching(query as CFDictionary,nil)==errSecSuccess }
     static func save(_ bytes:Data)throws {
-        guard !bytes.isEmpty, bytes.count<65536 else {throw RecoveryError.pairing}
+        guard !bytes.isEmpty, bytes.count<65536 else {throw FlightFault.pairSaved}
         let data:[String:Any]=[kSecValueData as String:bytes,kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         var code=SecItemUpdate(query as CFDictionary,data as CFDictionary)
         if code==errSecItemNotFound {code=SecItemAdd(query.merging(data){_,n in n} as CFDictionary,nil)}
-        guard code==errSecSuccess else {throw RecoveryError.pairing}
+        guard code==errSecSuccess else {throw FlightFault.pairSaved}
     }
     static func read()throws->Data {
         var q=query; q[kSecReturnData as String]=true
         var obj:CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary,&obj)==errSecSuccess,let bytes=obj as? Data,!bytes.isEmpty else {throw RecoveryError.pairing}
+        guard SecItemCopyMatching(q as CFDictionary,&obj)==errSecSuccess,let bytes=obj as? Data,!bytes.isEmpty else {throw FlightFault.pairSaved}
         return bytes
     }
     static func clear()throws {
         let code=SecItemDelete(query as CFDictionary)
-        guard code==errSecSuccess || code==errSecItemNotFound else {throw RecoveryError.pairing}
+        guard code==errSecSuccess || code==errSecItemNotFound else {throw FlightFault.pairSaved}
     }
 }
 
@@ -49,21 +35,19 @@ final class TestRun:@unchecked Sendable {
     init(){stop.initialize(to:0)}
     deinit {stop.deinitialize(count:1);stop.deallocate()}
     func cancel(){rr_flag_raise(stop)}
-    private(set) var opening = FlightOpening.unknown
-    func connect(_ data:Data)->Bool {
-        var error:UnsafeMutablePointer<CChar>?
-        defer {if let error {rr_string_free(error)}}
+    func connect(_ data:Data,port:UInt16)->FlightAttempt {
+        guard device == nil else {return .at(.done,.internalError,port:port)}
+        var result=FlightReach()
         device=data.withUnsafeBytes { raw in
-            rr_device_open("10.7.0.1",49152,raw.bindMemory(to:UInt8.self).baseAddress,raw.count,&error)
+            flight_reach_open(port,raw.bindMemory(to:UInt8.self).baseAddress,raw.count,stop,&result)
         }
-        guard let device else {
-            opening = error.map { FlightOpening.classify(String(cString:$0)) } ?? .unknown
-            return false
-        }
-        opening = .ready
+        // An unknown number means the library is newer than this file.
+        let attempt=FlightAttempt.at(FlightStage(rawValue:result.stage) ?? .done,FlightCause(rawValue:result.cause) ?? .internalError,
+                                     port:port,ms:Int(result.total_ms))
+        guard let device else {return attempt.opening == .ready ? .at(.done,.internalError,port:port) : attempt}
         rr_device_stop_at(device,stop)
         rr_device_bare_inputs(device,true)
-        return true
+        return .at(.done,.none,port:port,ms:attempt.milliseconds)
     }
     func send(_ point:CGPoint)->TapReceipt {
         guard let device,(0.35...0.65).contains(point.x),(0.3...0.7).contains(point.y) else {return .failed}
@@ -71,13 +55,6 @@ final class TestRun:@unchecked Sendable {
     }
     func close() {
         if let device {rr_device_close(device);self.device=nil}
-    }
-    func offMain<T:Sendable>(_ work:@escaping @Sendable ()->T)async->T{
-        await withCheckedContinuation { callback in
-            let t=Thread {callback.resume(returning:work())}
-            t.stackSize=8*1024*1024
-            t.name="Mobile Dive local check";t.start()
-        }
     }
 }
 
@@ -91,9 +68,12 @@ final class TestRun:@unchecked Sendable {
     @Published var info=""
     @Published var hit=false
     @Published var armed=false
+    /// The last failure, with its steps. The report has the same facts as text.
+    @Published private(set) var fault:FlightFault?
+    private(set) var report=""
     private var pending:SelfPair?
-    private let tunnel=RecoveryTunnel()
-    private var run:TestRun?
+    private var tunnel=RecoveryTunnel()
+    private var run:FlightDriver?
     private var task:Task<Void,Never>?
     private var events=[String]()
     weak var target:FlightTarget?
@@ -109,13 +89,13 @@ final class TestRun:@unchecked Sendable {
     }
     func pair(){
         guard !busy, !pairing else {return}
-        hit=false;pairing=true;title="Preparing";info="Allow Local Network if asked."
+        hit=false;fault=nil;pairing=true;title="Preparing";info="Allow Local Network if asked."
         let request=SelfPair()
         pending=request
         events=[];mark("pair-started")
         request.onPublished={ [weak self] in
             self?.title="Choose Mobile Dive"
-            self?.info="Open Settings → Privacy & Security → Developer Mode. Choose Mobile Dive, approve the pairing and come back."
+            self?.info="Open Settings → Privacy & Security → Developer Mode. Choose Mobile Dive, approve the pairing and come back. If Developer Mode isn’t there yet, wait 10 seconds and reopen Settings."
             self?.mark("advertised")
         }
         request.start { [weak self] result in
@@ -125,27 +105,39 @@ final class TestRun:@unchecked Sendable {
                 try PairStore.save(result.get())
                 self.paired=true;self.repairSuggested=false;self.pairingRevision &+= 1; self.title="Paired";self.info=""
                 self.mark("paired")
+            } catch is CancellationError {
+                self.title="";self.info=""
+                self.mark("pair-cancelled")
             } catch {
-                self.title="Pairing stopped";self.info=error.localizedDescription
+                self.fail((error as? FlightFault) ?? .pairSetup)
                 self.mark("pair-failed")
             }
         }
     }
+    private func fail(_ problem:FlightFault,path:FlightPath?=nil) {
+        fault=problem;title=problem.title;info=problem.message
+        report=(path ?? FlightPath()).report(problem)
+        if problem == .pairingRejected {repairSuggested=true}
+    }
+    func dismissFault() {
+        guard !busy,!pairing else {return}
+        fault=nil;title="";info=""
+    }
     func forget() {
         guard !busy,!pairing else {return}
-        busy=true
+        busy=true;fault=nil
         Task {
             defer {busy=false}
             do {
                 try await tunnel.remove();try PairStore.clear()
                 paired=false;repairSuggested=false;hit=false;title="Pairing removed";info="Remove Mobile Dive in Developer Mode to revoke the iOS pairing too."
                 mark("removed")
-            } catch {title="Couldn’t remove pairing";info=error.localizedDescription}
+            } catch {fail((error as? FlightFault) ?? .vpnStop)}
         }
     }
     func stop() {
         pending?.cancel()
-        run?.cancel()
+        run?.stop()
         armed=false;expected=nil
         task?.cancel()
         // The worker releases a contact on cancellation. Leave the route up
@@ -181,49 +173,51 @@ final class TestRun:@unchecked Sendable {
             if !busy && !pairing {title="Hold upright";info="Leave the target visible and try again."}
             return
         }
-        busy=true;hit=false;touched=false;armed=false;title="Preparing";info="Stay in Mobile Dive."
+        busy=true;hit=false;touched=false;armed=false;fault=nil;title="Preparing";info="Stay in Mobile Dive."
         events=[]
         mark("test-requested")
         task=Task { [self] in
-            let connection=TestRun()
-            var result="Test stopped",detail="Try again on trusted Wi-Fi."
-            var routeStarted=false,routeUnknown=false
+            let path=FlightPath()
+            path.mark("tap-test")
+            tunnel=RecoveryTunnel()
+            let connector=FlightConnector(route:tunnel,driver:FlightDriver(),path:path,host:.init(
+                check:{try Task.checkCancellation()},
+                waitActive:{try await self.waitActive($0)},
+                say:{self.info=$0},
+                renewed:{self.tunnel=$0;self.run=$1}))
+            var result="Test stopped",detail="Keep Mobile Dive visible and try again."
+            var routeStarted=false,problem:FlightFault?
             do {
                 let pairing=try PairStore.read()
-                try await tunnel.start()
+                try await tunnel.start(service:FlightPort.remembered() ?? FlightPort.usual)
                 routeStarted=true
                 mark("route-active")
-                for _ in 0..<35 where UIApplication.shared.applicationState != .active {try await Task.sleep(for:.milliseconds(80))}
-                try Task.checkCancellation()
-                guard center() != nil else {throw RecoveryError.cancelled}
-                run=connection; title="Connecting";info="Keep the phone upright."
-                let ok=await connection.offMain { connection.connect(pairing) }
-                try Task.checkCancellation()
-                guard ok else {
-                    if connection.opening == .pairing {repairSuggested=true}
-                    mark("open-" + connection.opening.rawValue)
-                    throw NSError(domain:"Flight",code:1,userInfo:[NSLocalizedDescriptionKey:connection.opening.message])
-                }
+                try await waitActive(4)
+                guard center() != nil else {throw FlightFault.panelOpen}
+                run=connector.driver;title="Connecting";info="Keep the phone upright."
+                try await connector.open(pairing)
+                let connection=connector.driver
                 repairSuggested=false
                 mark("paired-service-ready")
                 title="Testing";info="Don’t touch the target."
                 try await Task.sleep(for:.milliseconds(450))
-                guard let point=center() else {throw RecoveryError.cancelled}
+                guard let point=center() else {throw FlightFault.panelOpen}
                 expected=point;issued=now;armed=true
                 mark("sent-once")
                 let watchdog=Task { [weak self] in
                     do {try await Task.sleep(for:.seconds(6))} catch {return}
-                    if self?.run===connection {connection.cancel();self?.armed=false}
+                    if self?.run===connection {connection.stop();self?.armed=false}
                 }
-                let receipt=await connection.offMain {connection.send(point)}
+                let receipt=await connection.tapTarget(point)
                 watchdog.cancel()
                 try Task.checkCancellation()
                 mark(receipt.event)
+                path.mark(receipt.event)
                 // UIKit may dispatch touchUp after the background call returns.
                 let deadline=min(issued+6,now+0.65)
                 while !touched && now<deadline {try await Task.sleep(for:.milliseconds(20))}
                 try Task.checkCancellation()
-                guard center()==point else {throw RecoveryError.cancelled}
+                guard center()==point else {throw FlightFault.panelOpen}
                 if receipt.verified(touched:touched,elapsed:now-issued) {
                     hit=true
                     result="Touch verified";detail="One tap landed on the target."
@@ -231,23 +225,41 @@ final class TestRun:@unchecked Sendable {
                 } else {
                     result=touched ? "Touch detected":"No verified tap"
                     if touched {detail="The button responded without a timely confirmation. No retry."}
-                    else if receipt == .accepted {detail="The request succeeded, but the button didn’t receive a tap."}
-                    else {detail="The connection didn’t confirm a tap. No retry."}
+                    else if receipt == .accepted {detail="iOS accepted the tap, but the button didn’t receive it. Close anything covering the target and test again."}
+                    else {
+                        // The link works, so an unsent tap points at missing
+                        // or half-started developer support.
+                        let support=await connection.support()
+                        path.mark("support-\(support)")
+                        if support == .developerDisabled {problem = .developerMode}
+                        detail="Controls connected, but iOS didn’t confirm a tap. Go back and choose Check connection to finish setup."
+                    }
                     mark("no-confirmation")
                 }
-            } catch is CancellationError {mark("cancelled");detail="Keep Mobile Dive visible and try again."}
-              catch RecoveryError.vpnStop {mark("setup-stopped");routeUnknown=true}
-              catch {mark("setup-stopped");detail=error.localizedDescription}
-            armed=false;expected=nil;connection.cancel()
-            await connection.offMain {connection.close()}
+            } catch is CancellationError {mark("cancelled")}
+              catch {mark("setup-stopped");problem=(error as? FlightFault) ?? .internalProblem}
+            armed=false;expected=nil;connector.driver.stop()
+            await connector.driver.close()
             run=nil
-            let closed=await Task { @MainActor in await tunnel.close() }.value
-            let off=closed && !routeUnknown
+            let off=await Task { @MainActor in await connector.route.close() }.value
             mark(off ? (routeStarted ? "route-off":"route-not-started"):"check-vpn")
-            title=off ? result:"Check VPN"
-            info=off ? detail+(routeStarted ? " Local VPN off.":""):RecoveryError.vpnStop.localizedDescription
+            path.mark(off ? "closed":"vpn-check")
+            if !off {problem = .vpnStop}
+            if let problem {fail(problem,path:path)}
+            else {title=result;info=detail+(routeStarted && !connector.route.shared ? " Local VPN off.":"")}
+            path.close()
             busy=false;task=nil
         }
+    }
+    private func waitActive(_ limit:Double) async throws {
+        var gate=StartGate()
+        let end=now+limit
+        while now<end {
+            try Task.checkCancellation()
+            if gate.sample(active:UIApplication.shared.applicationState == .active,at:now) {return}
+            try await Task.sleep(for:.milliseconds(60))
+        }
+        throw FlightFault.panelOpen
     }
 }
 
