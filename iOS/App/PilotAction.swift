@@ -5,7 +5,7 @@ import Foundation
 import CoreFoundation
 import CoreGraphics
 
-/// Coordinates are fractions of the full portrait screen.
+/// Coordinates are fractions of the full upright screen.
 enum PilotAction: Equatable {
     case home, spotlight, switcher, open(String)
     case tap(CGPoint)
@@ -42,12 +42,15 @@ enum PilotCommand: Equatable {
 struct PilotCursor {
     let width: Int
     let height: Int
+    /// Where the screen is in the picture. After a fold it has bars around it.
+    let area: CGRect
     private(set) var point: CGPoint?
     private var contact: (start: CGPoint, began: TimeInterval)?
 
-    init(width: Int, height: Int) {
+    init(width: Int, height: Int, area: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) {
         self.width = width
         self.height = height
+        self.area = area
     }
 
     enum Invalid: Error { case bounds, unsupported, order }
@@ -58,8 +61,12 @@ struct PilotCursor {
         return value.doubleValue
     }
 
-    private func axis(_ value: Any?, last: CGFloat?, limit: Int) throws -> CGFloat {
-        let size = Double(limit)
+    /// The same picture with nothing under way.
+    var idle: Self { Self(width: width, height: height, area: area) }
+    func showing(_ area: CGRect) -> Self { Self(width: width, height: height, area: area) }
+
+    private func axis(_ value: Any?, last: CGFloat?, limit: Int, from start: CGFloat, across length: CGFloat) throws -> CGFloat {
+        let size = Double(limit) * length, origin = Double(limit) * start
         guard let value else {
             guard let last else { throw Invalid.order }
             return last
@@ -69,16 +76,16 @@ struct PilotCursor {
             pixel = n
         } else if let axis = value as? [String:Any], axis.count == 1 {
             if let n = number(axis["absolute"]) { pixel = n }
-            else if let n = number(axis["relative"]), let last { pixel = last * size + n }
+            else if let n = number(axis["relative"]), let last { pixel = origin + last * size + n }
             else { throw Invalid.bounds }
         } else { throw Invalid.bounds }
-        guard pixel >= 0, pixel < size else { throw Invalid.bounds }
-        return pixel / size
+        guard pixel >= origin, pixel < origin + size else { throw Invalid.bounds }
+        return (pixel - origin) / size
     }
 
     private func position(_ body: [String:Any], relativeTo prior: CGPoint?) throws -> CGPoint {
-        try CGPoint(x: axis(body["x"], last: prior?.x, limit: width),
-                    y: axis(body["y"], last: prior?.y, limit: height))
+        try CGPoint(x: axis(body["x"], last: prior?.x, limit: width, from: area.minX, across: area.width),
+                    y: axis(body["y"], last: prior?.y, limit: height, from: area.minY, across: area.height))
     }
 
     mutating func decode(_ body: [String:Any], now: TimeInterval) throws -> PilotCommand {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// App names for one session, read once. Shared when a driver is replaced.
@@ -65,7 +66,26 @@ final class FlightDriver:@unchecked Sendable {
     }
     /// The setup test's single tap, limited to the middle of our own screen.
     func tapTarget(_ point:CGPoint)async->TapReceipt {
-        await serial { [self] in stopped ? .failed : link.send(point) }
+        await serial { [self] in stopped ? .failed : link.send(spot(point)) }
+    }
+    private let poseLock=NSLock()
+    private var shown:ScreenPose?
+    /// The screen in use, as last read.
+    var pose:ScreenPose? {poseLock.withLock{shown}}
+    /// Asks which screen is lit, beside the inputs. Touches follow the answer.
+    @discardableResult func readPose(budget:UInt32=1500)async->ScreenPose? {
+        await run(on:looks) { [self] in
+            guard !stopped,let device=link.device,let raw=flight_screen_read(device,budget) else {return nil}
+            defer {rr_string_free(raw)}
+            let n=strnlen(raw,4097)
+            guard n>0,n<=4096,let next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return nil}
+            poseLock.withLock{shown=next}
+            return next
+        }
+    }
+    private func spot(_ point:CGPoint)->CGPoint {
+        guard let pose,pose.folds else {return point}
+        return pose.touch(point)
     }
     func support() async -> FlightSupport {
         await serial { [self] in
@@ -178,8 +198,12 @@ final class FlightDriver:@unchecked Sendable {
             case .open:
                 guard let app else {return .changed}
                 p=rr_device_activate(d,app)
-            case let .tap(x,y):p=rr_device_tap(d,x,y)
-            case let .drag(x,y,a,b,t):p=rr_device_swipe(d,x,y,a,b,UInt32(t*1000))
+            case let .tap(x,y):
+                let at=spot(CGPoint(x:x,y:y))
+                p=rr_device_tap(d,at.x,at.y)
+            case let .drag(x,y,a,b,t):
+                let from=spot(CGPoint(x:x,y:y)),to=spot(CGPoint(x:a,y:b))
+                p=rr_device_swipe(d,from.x,from.y,to.x,to.y,UInt32(t*1000))
             case let .text(text):p=rr_device_type(d,text)
             case .enter:p=rr_device_type(d,"\n")
             case .erase:p=rr_device_type(d,"\u{8}")

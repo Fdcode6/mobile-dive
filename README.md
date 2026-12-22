@@ -36,7 +36,7 @@ ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to
 - **Setup** requires Developer Mode. If it’s missing, waiting to pair in Mobile Dive may make it appear, and pairing with Xcode once is the known way. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
 - **Cellular** needs Airplane Mode for a moment when a session starts, because iOS opens controls only on Wi-Fi or offline. The session keeps working after cellular returns.
 - **VPNs** run one at a time on iOS. Mobile Dive uses yours if it can return `10.7.0.1` to this iPhone. Otherwise the local VPN replaces it until the session ends.
-- **Controls** work in unlocked portrait mode. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names, iOS restrictions and Skydive refusals can prevent individual actions.
+- **Controls** work in unlocked portrait mode. On iPhone Duo they’re meant to follow whichever screen is lit, open or closed. That is new and not yet confirmed on a real Duo. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names, iOS restrictions and Skydive refusals can prevent individual actions.
 
 [Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Licenses and credits](NOTICE)
 

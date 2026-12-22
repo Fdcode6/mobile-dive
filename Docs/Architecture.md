@@ -40,6 +40,16 @@ App names are read once from the phone when a session starts, matched on the pho
 
 A change on screen is sent at once and repeated three times within about half a second, because the encoder may drop or blur a new screen. A still screen is then sent about once a second. The model gets the settled view before it hears that a scroll finished. Taps in the same message as a scroll are refused, since the page has moved.
 
+### Two screens
+
+An iPhone Duo has an outer and an inner screen, each with its own touch panel. Only one is lit. The panel keeps its own frame when the picture turns, so an open phone held sideways has a picture a quarter turn from its panel.
+
+`Screen.rs` asks the phone which of its own screens is lit, its size and its turn. On a phone with two, the session asks again after each foreground check. When the answer changes, touches go to the lit panel, steps meant for the other screen are dropped, and nothing is tapped until the model has the new picture.
+
+`ScreenPose.swift` finds the lit screen in a shared frame by comparing shapes only: a plain frame, one iOS already turned, a part iOS points to, or one with black bars. iOS doesn’t document which it sends on this phone. A call keeps the picture size it began with, so the other screen gets bars around it, and taps on the bars are refused. Phones with one screen use none of this and still need to be upright.
+
+The touch rules were measured on real phones by [pinky](https://github.com/DIYgod/pinky/pull/147) and [pymobiledevice3](https://github.com/doronz88/pymobiledevice3/pull/2188).
+
 Ending a session cancels further actions, closes media, releases the driver and stops the local route. Check iPhone VPN settings if teardown reports an error. If a cellular transition is interrupted, restore Cellular Data manually.
 
 ## Evidence and open questions

@@ -153,7 +153,6 @@ final class TestRun:@unchecked Sendable {
         guard UIApplication.shared.applicationState == .active,
               UIApplication.shared.isProtectedDataAvailable,let v=target,
               let w=v.window, w.isKeyWindow, w.windowScene?.activationState == .foregroundActive,
-              w.windowScene?.effectiveGeometry.interfaceOrientation == .portrait,w.bounds.height>w.bounds.width,
               w.rootViewController?.presentedViewController==nil,!v.isHidden,v.alpha>0.95,
               v.isUserInteractionEnabled,v.bounds.width>80,v.bounds.height>80 else {return nil}
         let p=v.convert(CGPoint(x:v.bounds.midX,y:v.bounds.midY),to:w)
@@ -170,7 +169,7 @@ final class TestRun:@unchecked Sendable {
     }
     func test(){
         guard !busy,!pairing,paired,center() != nil else {
-            if !busy && !pairing {title="Hold upright";info="Leave the target visible and try again."}
+            if !busy && !pairing {title="Show the target";info="Leave the blue target visible and try again."}
             return
         }
         busy=true;hit=false;touched=false;armed=false;fault=nil;title="Preparing";info="Stay in Mobile Dive."
@@ -197,6 +196,8 @@ final class TestRun:@unchecked Sendable {
                 run=connector.driver;title="Connecting";info="Keep the phone upright."
                 try await connector.open(pairing)
                 let connection=connector.driver
+                if let pose=await connection.readPose(),pose.folds {path.fact("Screens",pose.note)}
+                try Task.checkCancellation()
                 repairSuggested=false
                 mark("paired-service-ready")
                 title="Testing";info="Don’t touch the target."

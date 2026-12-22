@@ -4,7 +4,7 @@ import Foundation
 /// Ignore blank transition frames. Never read labels or infer intent from pixels.
 enum ScreenFrame {
     static func hasContrast(_ image: CGImage) -> Bool {
-        guard image.height > image.width, image.width >= 200 else { return false }
+        guard min(image.width, image.height) >= 200 else { return false }
         var values = [UInt8](repeating: 0, count: 40 * 80)
         return values.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: 40, height: 80,

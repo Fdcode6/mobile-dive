@@ -2,7 +2,16 @@
 import Foundation
 enum State { case live, background, ready }
 struct FakeApp {var applicationState=State.background;var isProtectedDataAvailable=true}
-struct Capture {var latestFrame:Int?=1;var lastAudioAt=0.0}
+struct Capture {
+    var latestFrame:Int?=1;var lastAudioAt=0.0
+    var pose:ScreenPose?
+    mutating func follow(_ next:ScreenPose){pose=next}
+}
+final class Report {
+    var facts=[String](),marks=[String]()
+    func fact(_ name:String,_ value:String){facts.append(value)}
+    func mark(_ stage:String,note:String?=nil){marks.append(stage)}
+}
 struct Route {var connected=true}
 enum PairStore {static func read()throws->Data{Data()}}
 enum FlightPort {static let usual:UInt16=49152;static func remembered()->UInt16? {58104}}
@@ -13,7 +22,9 @@ class Feed {
 }
 @MainActor final class FlightDriver {
     var readFailures=[String:Int]()
-    var closed=false,failed=false,resets=0,prepared=0
+    var closed=false,failed=false,resets=0,prepared=0,asked=0
+    var pose:ScreenPose?
+    @discardableResult func readPose()async->ScreenPose? {asked+=1;return pose}
     let names:Int
     init(names:Int=7){self.names=names}
     func prepare()async{prepared+=1}
@@ -26,7 +37,7 @@ class Feed {
     let ticket=UUID(),app=FakeApp()
     var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
-    var retiredReads=[String:Int]()
+    var retiredReads=[String:Int](),link:Report?=Report()
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     func audit(_ s:String){precondition(s=="recovering")}
@@ -57,6 +68,24 @@ class Feed {
         precondition(t.pid==51 && t.revision==3 && t.session?.revisions==2)
         t.adopt(FlightScene(ok:true,pid:51),since:12)
         precondition(t.revision==3)
-        print("Passed 12s of failed lookups with input live, two channel resets, driver replacement, view invalidation, silent recovery and app switches")
+        // Other phones are never asked which screen is lit during a call.
+        let phone=t.driver!
+        let revisions=t.session!.revisions
+        precondition(phone.asked==0 && t.link?.marks.isEmpty==true)
+        // Opening an iPhone Duo follows the other screen and drops old steps.
+        let outer=ScreenPose(id:1,width:1398,height:2034,turn:0,screens:2),inner=ScreenPose(id:2,width:1878,height:2670,turn:1,screens:2)
+        t.capture?.pose=outer;phone.pose=outer
+        for _ in 0..<200 where phone.asked<2 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.revision==3 && t.link?.marks.isEmpty==true)
+        phone.pose=inner
+        for _ in 0..<200 where t.capture?.pose != inner {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.revision==4 && t.session?.revisions==revisions+1 && t.link?.marks==["fold"])
+        precondition(t.link?.facts==["2 · using 2 · 1878x2670 turned 1"])
+        // No answer keeps the screen known before.
+        phone.pose=nil
+        let asked=phone.asked
+        for _ in 0..<200 where phone.asked<asked+2 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.capture?.pose==inner && t.revision==4)
+        print("Passed 12s of failed lookups with input live, two channel resets, driver replacement, view invalidation, silent recovery, app switches and a fold")
     }
 }

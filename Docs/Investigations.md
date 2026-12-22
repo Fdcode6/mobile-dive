@@ -32,9 +32,10 @@ The decisive test was small. We unplugged the iPhone, turned off Wi-Fi, launched
 12. [Build 18: the moving port](#build-18-the-moving-port)
 13. [Build 19: where the time went](#build-19-where-the-time-went)
 14. [Build 20: an error isn’t the end](#build-20-an-error-isnt-the-end)
-15. [Troubleshooting](#troubleshooting)
-16. [What to test next](#what-to-test-next)
-17. [Source and evidence index](#source-and-evidence-index)
+15. [Build 21: two screens](#build-21-two-screens)
+16. [Troubleshooting](#troubleshooting)
+17. [What to test next](#what-to-test-next)
+18. [Source and evidence index](#source-and-evidence-index)
 
 ## Which product does what
 
@@ -450,6 +451,14 @@ A build 18 call played a tapping game for 144 seconds, then stopped with “Chec
 [Mobilerun Portal](https://github.com/droidrun/mobilerun-portal/commit/43482c36947cb226ddf73cde093846dfedabcd8b) had met the same thing on Android. Its notes list three errors seen in live sessions: too many commands without results during a long run of taps, result messages sent too close together, and one message with 46 results. Skydive carried on after each. It closes a session itself when it is over.
 
 Build 20 keeps the call open, reports results as a long batch runs and records the error’s short name. Which error ended the original call is unknown, because build 18 didn’t keep it. The rules are in [Architecture](Architecture.md) and the tests in [Checks](Checks.md).
+
+## Build 21: two screens
+
+Three testers on iPhone Duo couldn’t start a call. The app told them to turn the phone upright while it was closed and upright. It accepted only a tall screen, and iOS describes the shared content on that phone as wider than tall.
+
+Removing the check would not have been enough. The phone has a touch panel per screen, and a panel keeps its own frame when the picture turns. [pinky](https://github.com/DIYgod/pinky/pull/147) and [pymobiledevice3](https://github.com/doronz88/pymobiledevice3/pull/2188) had measured both on real phones, so build 21 follows their rules and tests against their points.
+
+We found no public account of the frames ScreenCaptureKit delivers on this phone, had none to test on, and Apple’s simulator can’t share its screen. The app therefore compares shapes to find the lit screen, and the report includes the sizes iOS gave. The first tester report will confirm this or show what to change.
 
 ## Troubleshooting
 

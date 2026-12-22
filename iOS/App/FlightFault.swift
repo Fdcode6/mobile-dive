@@ -220,9 +220,11 @@ extension FlightFault {
             message = "Your account has reached its Skydive limit."
             steps = ["Check your Skydive usage in ChatGPT.", "Start again after it resets."]
         case .access:
-            message = "This ChatGPT account doesn’t seem to include Skydive."
-            steps = ["Check that Skydive works in ChatGPT with this account.",
-                     "To use another account, sign out in Mobile Dive and connect ChatGPT again."]
+            return Self(code: 76, title: "This account can’t use Skydive",
+                message: "OpenAI turned down this ChatGPT account. Mobile Dive is free and has no plan of its own.",
+                steps: ["Check your ChatGPT plan. Pro and Business Premium include Skydive. Plus only has a limited trial.",
+                        "In the EEA, the UK and Switzerland, only Business Premium includes it.",
+                        "To use another account, sign out in Mobile Dive and connect ChatGPT again."]).traced(trouble.note)
         case .setup:
             message = "Skydive didn’t accept how Mobile Dive started the call."
             steps = ["Update Mobile Dive in TestFlight, then try again.",
@@ -237,6 +239,16 @@ extension FlightFault {
         return Self(code: 75, title: "Skydive stopped the call", message: message, steps: steps).traced(trouble.note)
     }
 
+    /// OpenAI answered the request to start a call with something else.
+    static func declined(_ status: Int, _ reply: Data) -> Self {
+        let event = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] ?? [:]
+        guard !(500...599).contains(status) else {
+            return Self.service("Skydive isn’t available right now. OpenAI had a problem starting the call.").traced("HTTP \(status)")
+        }
+        let trouble = ServiceTrouble(event, status: status)
+        return Self.refused(trouble).traced("HTTP \(status) \(trouble.note)")
+    }
+
     static let guide = URL(string: "https://github.com/PallavAg/mobile-dive/blob/main/Docs/Troubleshooting.md")!
     var link: URL { URL(string: Self.guide.absoluteString + "#" + label.lowercased()) ?? Self.guide }
 
@@ -247,7 +259,7 @@ extension FlightFault {
         .developerMode, .supportWiFi, .download, .storage, .integrity, .request, .apple, .denied, .install, .settling, .existing, .inventory, .paused,
         .foreground, .panelOpen, .networkChange, .home, .setupTimeout, .restoreCellular,
         .session("Ended."), .microphone, .noMedia, .service("Unavailable."), .account("Expired."),
-        .refused(ServiceTrouble([:]))]
+        .refused(ServiceTrouble([:])), .refused(ServiceTrouble([:], status: 403))]
 }
 
 /// An error from Skydive, reduced to fixed words. Its own text can quote what
@@ -260,7 +272,8 @@ struct ServiceTrouble: Equatable, Sendable {
     /// Skydive's short name for the error, only if it looks like a name.
     let code: String
 
-    init(_ event: [String: Any]) {
+    /// `status` is the answer to starting a call. It says more than the text.
+    init(_ event: [String: Any], status: Int? = nil) {
         let body = event["error"] as? [String: Any]
         func field(_ name: String) -> String { body?[name] as? String ?? event[name] as? String ?? "" }
         let named = [field("code"), body?["type"] as? String ?? ""].first { !$0.isEmpty } ?? ""
@@ -269,6 +282,10 @@ struct ServiceTrouble: Equatable, Sendable {
         code = plain ? named : "unnamed"
         let text = (event["error"] as? String ?? field("message")).lowercased()
         func says(_ words: String...) -> Bool { words.contains { text.contains($0) } }
+        if let status {
+            kind = [401, 403].contains(status) ? .access : status == 429 ? .usage : .setup
+            return
+        }
         switch code {
         case "usage_limit_reached", "insufficient_quota": kind = .usage
         case "session_expired": kind = .expired

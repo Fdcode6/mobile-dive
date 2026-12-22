@@ -80,6 +80,7 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     func installedImageStatus()async->Int32 {scenario == .invisibleImage ? 0 : 1}
     func close()async {trace.append("driver-off")}
     func prepare()async {}
+    func readPose()async->ScreenPose? {nil}
     func support()async->FlightSupport {
         switch scenario {
         case .inventoryFail: return .legacyInventory
@@ -294,7 +295,7 @@ cat >> "$swiftfile" <<'SWIFT'
     }
 }
 SWIFT
-swiftc -swift-version 5 -parse-as-library iOS/App/{FlightOpening,FlightFault,FlightSupport,FlightConnector}.swift "$swiftfile" -o "$work/start-check"
+swiftc -swift-version 5 -parse-as-library iOS/App/{FlightOpening,FlightFault,FlightSupport,FlightConnector,ScreenPose}.swift "$swiftfile" -o "$work/start-check"
 # Most of the time is spent in real waits, so run the scenarios side by side.
 "$work/start-check" --list > "$work/list"
 xargs -P 12 -I{} sh -c '"$1" "$2" 2>&1 || echo "FAIL $2"' _ "$work/start-check" {} < "$work/list" > "$work/results"

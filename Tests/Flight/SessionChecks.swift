@@ -154,6 +154,11 @@ extension SessionChecks {
         let refused=TestSession()
         var fault=await failure{try await refused.message(said("invalid_session","Unsupported field in session.computer."))}
         precondition(fault?.code==75 && fault?.trace=="invalid_session setup")
+        // A declined call names the account, the limit or the app.
+        let forbidden=Data(#"{"error":{"message":"Forbidden","type":"invalid_request_error","code":"forbidden"}}"#.utf8)
+        precondition(FlightFault.declined(403,forbidden).code==76 && FlightFault.declined(403,forbidden).trace=="HTTP 403 forbidden access")
+        precondition(FlightFault.declined(429,Data()).trace=="HTTP 429 unnamed usage" && FlightFault.declined(400,Data()).trace=="HTTP 400 unnamed setup")
+        precondition(FlightFault.declined(503,Data("busy".utf8)).code==73)
         // After that it turns down one message. The call goes on.
         let test=TestSession()
         test.frame=sample([("apple.com",0.08)],light:true)

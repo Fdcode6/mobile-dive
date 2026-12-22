@@ -4,6 +4,7 @@ prepare:
 test:
 	bash Tests/Flight/policy.sh
 	bash Tests/Flight/Session.sh
+	bash Tests/Flight/Screens.sh
 	bash Tests/Flight/receipts.sh
 	bash Tests/Route/run.sh
 	bash Tests/Flight/Startup.sh

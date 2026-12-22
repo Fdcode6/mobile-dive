@@ -147,7 +147,7 @@ struct SessionVault {
               self.session?.access == old.access else { throw GlideError.account("Couldn’t renew your sign-in. Try again.") }
         try save(result,access:access,accountID:old.accountID,previous:old)
     }
-    func answer(_ sdp: String, width: Int, height: Int) async throws -> String {
+    func answer(_ sdp: String, width: Int, height: Int, folds: Bool = false) async throws -> String {
         if let current = session, let expiry = current.expires, expiry.timeIntervalSinceNow < 90 {
             try await renew(current)
         }
@@ -163,7 +163,7 @@ struct SessionVault {
         let computer: [String:Any] = ["platform":"macos","reasoning_effort":"low","command_extensions":["hangup"],
             "drawing":["supported":["ink","annotations.clear"]],"previews":["label_text"],
             "timing":["sleep_mode":"relative","client_monotonic":true,"client_action_freshness":true]]
-        let instructions = PilotInstructions(width:width,height:height)
+        let instructions = PilotInstructions(width:width,height:height,folds:folds)
         let session: [String:Any] = ["type":"skydive","computer":computer,"context":instructions.text]
         let body: [String:Any] = ["session":session,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
@@ -179,9 +179,9 @@ struct SessionVault {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 || status == 201,
-              let json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let json = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let transport = json["transport"] as? [String:Any], let answer = transport["sdp"] as? String, !answer.isEmpty else {
-            throw GlideError("Skydive declined the session (HTTP \(status)). Check access and usage limits. The unofficial protocol may have changed.")
+            throw FlightFault.declined(status,data)
         }
         return answer
     }
