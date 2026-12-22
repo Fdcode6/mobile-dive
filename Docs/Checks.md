@@ -90,3 +90,11 @@ Not verified: a real iPhone Duo. No public source says which frames iOS shares o
 Eight screens of the real interface were checked in an iPhone Duo simulator on iOS 27.2, closed and open, with one also half open. Two were too tight on the closed phone. The report’s Copy button sat below the edge, and after a failed tap test the first two steps were hidden. The report’s buttons and the test button now stay in view, and the steps scroll.
 
 The one-tap test starts on the open phone in the simulator. Before build 21 it refused, because it needed a tall window. The simulator has no screen sharing or developer services, so sharing and real taps on an iPhone Duo are still unverified.
+
+## 1.0 (23) answering, staying on the call and hands-off setup
+
+A tester on iPhone Duo couldn’t answer Skydive, and calls ended by themselves. Two causes were in the app. Opening Mobile Dive ended the call, and tapping Skydive’s notification opens Mobile Dive. Every request for permission was also answered no. Another tester couldn’t finish setup until he locked and unlocked his phone, because iOS kept naming another process as the app in front.
+
+Offline tests run the real message handler. Allow gives a yes and nothing runs while a question waits. Don’t Allow, silence, a question taken back, a wrong question’s button and nowhere to ask all give a no. A hangup right after a question is refused, and a written reply goes out unchanged. Fifty setup scenarios cover the stale answer, one that never clears, the download that starts by itself, which failures are tried again and which never are. Fourteen interface tests cover the Allow and reply screens and setup without the download button.
+
+Not verified on a phone: notification buttons, dialling again after a dropped call, and how often Skydive still asks. These need a live call.

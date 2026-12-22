@@ -22,7 +22,7 @@ import SwiftUI
                         for: UIApplication.protectedDataWillBecomeUnavailableNotification)
                 ) { _ in
                     check.stop()
-                    live.stop()
+                    live.locked()
                 }
         }
     }

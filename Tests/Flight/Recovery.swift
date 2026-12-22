@@ -38,6 +38,7 @@ class Feed {
     var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
     var retiredReads=[String:Int](),link:Report?=Report()
+    var lastApp:String?,stranger:Int32?,stuck=false,switches=0
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     func audit(_ s:String){precondition(s=="recovering")}
@@ -68,6 +69,24 @@ class Feed {
         precondition(t.pid==51 && t.revision==3 && t.session?.revisions==2)
         t.adopt(FlightScene(ok:true,pid:51),since:12)
         precondition(t.revision==3)
+        // The app Skydive opened is forgotten once the owner opens another.
+        // Coming to Mobile Dive to answer isn't that.
+        let own=ProcessInfo.processInfo.processIdentifier
+        t.arriving=0
+        t.lastApp="a.b"
+        t.adopt(FlightScene(ok:true,pid:own),since:12)
+        t.adopt(FlightScene(ok:true,pid:51),since:12)
+        precondition(t.lastApp=="a.b")
+        t.adopt(FlightScene(ok:true,pid:52),since:12)
+        precondition(t.lastApp==nil)
+        // A stale answer that stays after an app was opened is reported once.
+        t.stranger=52;t.switches=1
+        t.adopt(FlightScene(ok:true,pid:52),since:12)
+        t.adopt(FlightScene(ok:true,pid:52),since:12)
+        precondition(t.link?.marks==["front-stuck"])
+        t.link?.marks=[];t.stranger=nil
+        t.driver?.asked=0
+        t.pid=42;t.revision=3
         // Other phones are never asked which screen is lit during a call.
         let phone=t.driver!
         let revisions=t.session!.revisions

@@ -93,7 +93,7 @@ extension SessionNotices {
         _ = try? await center.requestAuthorization(options: [.alert])
     }
 
-    static func local() -> SessionNotices {
+    static func local(_ desk: NoticeDesk) -> SessionNotices {
         SessionNotices { event in
             guard UIApplication.shared.applicationState != .active,
                   UIApplication.shared.isProtectedDataAvailable else { return }
@@ -102,8 +102,11 @@ extension SessionNotices {
             switch event {
             case .answer(let value):
                 key = "answer"
-                content.title = "Skydive"
+                let question = value.hasSuffix("?") || value.hasSuffix("？")
+                content.title = question ? "Skydive asks" : "Skydive"
                 content.body = value
+                content.categoryIdentifier = NoticeDesk.reply
+                if question { desk.asked() }
             case .issue(let message):
                 key = "issue"
                 content.title = "Mobile Dive"
@@ -112,6 +115,67 @@ extension SessionNotices {
             content.threadIdentifier = "mobile-dive-live"
             let request = UNNotificationRequest(identifier: "mobile-dive-" + key, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request) { _ in }
+        }
+    }
+}
+
+/// Lets the owner answer Skydive from any app. Only a tap on one of these
+/// buttons counts, and only for the question that is open now. Skydive can't
+/// act on the phone while its question waits, so it can't press them itself.
+@MainActor final class NoticeDesk: NSObject, UNUserNotificationCenterDelegate {
+    static let reply = "mobile-dive-reply"
+    private static let consent = "mobile-dive-consent", asking = "mobile-dive-ask"
+    var onChoice: ((UUID, Bool) -> Void)?
+    var onReply: ((String) -> Void)?
+    /// A question went out, and no notification can show it.
+    var onUnseen: (() -> Void)?
+    private let center = UNUserNotificationCenter.current()
+
+    override init() {
+        super.init()
+        center.delegate = self
+        let answer = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [.authenticationRequired],
+            textInputButtonTitle: "Send", textInputPlaceholder: "Answer Skydive")
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.reply, actions: [answer], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.consent, actions: [
+                UNNotificationAction(identifier: "allow", title: "Allow", options: [.authenticationRequired]),
+                UNNotificationAction(identifier: "deny", title: "Don’t Allow", options: [.destructive]),
+            ], intentIdentifiers: []),
+        ])
+    }
+    private func visible() async -> Bool {
+        let settings = await center.notificationSettings()
+        return settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+    }
+    /// True when the question is on screen as a notification.
+    func show(_ ask: OwnerAsk) async -> Bool {
+        guard await visible() else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = "Allow this step?"
+        content.body = ask.text
+        content.categoryIdentifier = Self.consent
+        content.threadIdentifier = "mobile-dive-live"
+        content.userInfo = ["ask": ask.id.uuidString]
+        return (try? await center.add(UNNotificationRequest(identifier: Self.asking, content: content, trigger: nil))) != nil
+    }
+    func withdraw() {
+        center.removeDeliveredNotifications(withIdentifiers: [Self.asking])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.asking])
+    }
+    func asked() { Task { if await !visible() { onUnseen?() } } }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let action = response.actionIdentifier
+        let id = (response.notification.request.content.userInfo["ask"] as? String).flatMap(UUID.init)
+        let words = (response as? UNTextInputNotificationResponse)?.userText
+        await MainActor.run {
+            switch action {
+            case "allow": if let id { onChoice?(id, true) }
+            case "deny": if let id { onChoice?(id, false) }
+            case "reply": if let words { onReply?(words) }
+            default: break
+            }
         }
     }
 }

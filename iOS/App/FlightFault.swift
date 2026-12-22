@@ -15,6 +15,11 @@ struct FlightFault: Error, Equatable, Sendable {
     var trace: String? = nil
 
     var label: String { "MD-\(code)" }
+    /// Often gone a moment later, so setup tries again by itself first. Nothing
+    /// here needs the owner, repeats an input or writes to iOS without a check.
+    var passes: Bool { [21, 22, 31, 35, 36, 37, 39, 42, 44, 45, 46, 49, 51, 60, 61, 64].contains(code) }
+    /// Waits for something the owner does elsewhere. Coming back is the retry.
+    var awaitsReturn: Bool { [38, 40, 41, 52, 61].contains(code) }
     func traced(_ text: String) -> Self {
         var copy = self
         copy.trace = text

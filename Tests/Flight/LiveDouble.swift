@@ -53,6 +53,9 @@ enum SelfCheck {
     var events = 0
     var activeSeconds = 0
     var lastAnswer: String?
+    @Published var ask: OwnerAsk?
+    func allow(_ yes: Bool) { ask = nil; lastAnswer = yes ? "You said yes." : "You said no." }
+    func reply(_ words: String) -> Bool { lastAnswer = "You wrote: " + words; objectWillChange.send(); return true }
     @Published var needsPairing=false
     private var didRepair=false
     private var didFail=false
@@ -67,7 +70,7 @@ enum SelfCheck {
         let args = ProcessInfo.processInfo.arguments
         guard let idx = args.firstIndex(of: "--test-preview"), args.indices.contains(idx + 1) else { return }
         let state = args[idx + 1]
-        let completed = ["ready", "warming", "sharing", "listening", "reply", "interrupted"].contains(state)
+        let completed = ["ready", "warming", "sharing", "listening", "question", "asking", "reply", "interrupted"].contains(state)
         // Any entry of the catalogue, such as fault-31.
         if state.hasPrefix("fault-") {
             UserDefaults.standard.set(false, forKey:"flight.completedSetup")
@@ -83,7 +86,9 @@ enum SelfCheck {
             phase = .waking
             status = "Starting the local connection…"
         case "sharing": phase = .sharing
-        case "listening":
+        case "listening", "question", "asking":
+            if state == "question" { lastAnswer = "The 7:30 and 8:15 tables are both free. Which one should I book?" }
+            if state == "asking" { ask = OwnerAsk(["title": "Send “Running ten minutes late” to Sam in Messages"]) }
             phase = .live
             activeSeconds = 24
             level = 0.58
@@ -122,7 +127,9 @@ enum SelfCheck {
         } else if !didFail && ProcessInfo.processInfo.arguments.contains("--test-not-found") {
             didFail=true;fault = .notFound
         } else if ProcessInfo.processInfo.arguments.contains("--test-missing"){
+            // The real app carries on into the download by itself.
             supportStep = .offer
+            prepareControls()
         }else{
             checked=true; readyForLogin=true
         }
@@ -136,6 +143,7 @@ enum SelfCheck {
         fault=nil;installedHere=true; supportStep = .idle;checked=true;readyForLogin=true
     }
     func foreground() {}
+    func locked() { stop() }
     func start() {
         precondition(signedIn && !signingIn && phase == .idle)
         phase = .sharing
