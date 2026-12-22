@@ -58,6 +58,8 @@ extension FlightPage where Bottom == EmptyView {
 struct FlightSection<Content: View>: View {
     var title: LocalizedStringKey?
     var footer: LocalizedStringKey?
+    /// Where the lines between rows begin: past the icon, or at the text.
+    var inset: CGFloat = 64
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -70,7 +72,7 @@ struct FlightSection<Content: View>: View {
                 Group(subviews: content) { rows in
                     ForEach(rows) { row in
                         if row.id != rows.first?.id {
-                            Rectangle().fill(FlightPalette.ink.opacity(0.07)).frame(height: 1).padding(.leading, 64)
+                            Rectangle().fill(FlightPalette.ink.opacity(0.07)).frame(height: 1).padding(.leading, inset)
                         }
                         row
                     }

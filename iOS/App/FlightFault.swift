@@ -210,13 +210,13 @@ extension FlightFault {
         message: "The screen or microphone stopped reaching OpenAI.",
         steps: ["Start again, turn on Microphone and choose Share Entire Screen.",
                 "Check your internet connection. If you normally use a VPN, open the guide from Details to keep it connected."])
-    static func service(_ message: String) -> Self {
-        Self(code: 73, title: "Couldn’t reach Skydive", message: message,
+    static func service(_ message: String, by name: String = "Skydive") -> Self {
+        Self(code: 73, title: "Couldn’t reach \(name)", message: message,
              steps: ["Check your internet connection and try again.",
                      "If you normally use a VPN, Mobile Dive Local replaced it for this call. Open the guide from Details to share one VPN instead."])
     }
-    static func account(_ message: String) -> Self {
-        Self(code: 74, title: "ChatGPT needs attention", message: message, fix: .signIn)
+    static func account(_ message: String, at name: String = "ChatGPT") -> Self {
+        Self(code: 74, title: "\(name) needs attention", message: message, fix: .signIn)
     }
     static func refused(_ trouble: ServiceTrouble) -> Self {
         let message: String, steps: [String]

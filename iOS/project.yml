@@ -14,7 +14,7 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
     SUPPORTS_MACCATALYST: NO
     MARKETING_VERSION: '1.0'
-    CURRENT_PROJECT_VERSION: 25
+    CURRENT_PROJECT_VERSION: 26
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
 targets:
@@ -37,7 +37,9 @@ targets:
     postBuildScripts:
       - name: Leave out an unused GPL word list from FluidAudio
         basedOnDependencyAnalysis: false
-        script: rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FluidAudio_LuxTtsG2pResources.bundle"
+        # Named as an input so that it runs after the copy, also when rebuilding.
+        inputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FluidAudio_LuxTtsG2pResources.bundle]
+        script: rm -rf "$SCRIPT_INPUT_FILE_0"
     info:
       path: Info.plist
       properties:

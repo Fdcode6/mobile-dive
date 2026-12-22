@@ -7,6 +7,13 @@ import CryptoKit
 // Only accept the response to this request. Never log URLs or request bytes.
 @MainActor final class BrowserLogin {
     static let redirect = "http://127.0.0.1:1455/auth/callback"
+    /// OpenRouter returns no state of its own, so its address carries it.
+    enum Place { case chatGPT, openRouter }
+    private let place: Place
+    private var port: NWEndpoint.Port { place == .openRouter ? 1456 : 1455 }
+    private var host: String { place == .openRouter ? "localhost:1456" : "127.0.0.1:1455" }
+    private var path: String { place == .openRouter ? "/callback/" + state : "/auth/callback" }
+    var callback: String { "http://" + host + path }
     private let state = UUID().uuidString
     let verifier = UUID().uuidString + UUID().uuidString
     private let listener: NWListener
@@ -14,9 +21,10 @@ import CryptoKit
     private let events = AsyncThrowingStream<String, Error>.makeStream()
     private var finished = false
 
-    init() throws {
+    init(_ place: Place = .chatGPT) throws {
+        self.place = place
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:1455)
+        params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:place == .openRouter ? 1456 : 1455)
         listener = try NWListener(using:params)
     }
 
@@ -82,9 +90,10 @@ import CryptoKit
                 let lines = String(decoding:data[..<end.lowerBound],as:UTF8.self).components(separatedBy:"\r\n")
                 let parts = lines[0].split(separator:" ")
                 guard parts.count == 3, parts[0] == "GET",
-                      lines.contains(where:{ $0.lowercased() == "host: 127.0.0.1:1455" }),
-                      let url = URLComponents(string:String(parts[1])), url.path == "/auth/callback",
-                      let fields = url.queryItems, fields.filter({ $0.name == "state" }).map(\.value) == [self.state] else {
+                      lines.contains(where:{ $0.lowercased() == "host: " + self.host }),
+                      let url = URLComponents(string:String(parts[1])), url.path == self.path,
+                      let fields = url.queryItems,
+                      self.place == .openRouter || fields.filter({ $0.name == "state" }).map(\.value) == [self.state] else {
                     self.close(connection); return
                 }
                 let code = fields.first(where:{ $0.name == "code" })?.value

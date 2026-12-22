@@ -28,6 +28,7 @@ struct HelpPage: View {
                 }
             }
             FlightSection(title: "Good to know") {
+                HelpTopic(title: "Action button", icon: "button.programmable", hue: .mint, words: "\(ActionButton.steps)")
                 HelpTopic(title: "What OpenAI receives", icon: "eye.fill", hue: .lilac,
                     words: "Your entire screen and your voice during a call, including app switches and notifications. Skydive can also control this iPhone until the call ends. Keep sensitive information offscreen.")
                 HelpTopic(title: "Pairing", icon: "link", hue: .sky,
@@ -35,7 +36,7 @@ struct HelpPage: View {
                 HelpTopic(title: "The one-time download", icon: "arrow.down", hue: .mint,
                     words: "If iOS needs Apple’s control files, Mobile Dive downloads 20.5 MB and installs them. Keep the app open until it finishes. Speak replies also gets its voice once, 28 MB.")
                 HelpTopic(title: "Signing in", icon: "person.fill", hue: .rose,
-                    words: "Tap Connect ChatGPT once the controls are verified. Safari may show Codex, because this independent app uses an experimental sign-in.")
+                    words: "Tap Connect ChatGPT once the controls are verified. Safari may show Codex, because this independent app uses an experimental sign-in. No Skydive in your plan? Tap Use OpenRouter instead.")
                 HelpTopic(title: "Your own VPN", icon: "lock.shield.fill", hue: .lilac,
                     words: "iOS runs one VPN at a time, so Mobile Dive Local replaces yours during a call. Reconnect yours afterward if needed. If your VPN app can return 10.7.0.1 to this iPhone, Mobile Dive uses it instead and leaves it connected. Clash, sing-box and Surge support this. Fix a problem has the setting.")
                 HelpTopic(title: "Cellular data", icon: "cellularbars", hue: .sky,

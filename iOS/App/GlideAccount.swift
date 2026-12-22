@@ -106,6 +106,19 @@ struct SessionVault {
         try await exchange(grant,verifier:session.verifier,redirect:BrowserLogin.redirect)
     }
 
+    /// The owner's own OpenRouter account, for calls with Claude.
+    func routerLogin() async throws {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false; browserURL = nil }
+        let session = try BrowserLogin(.openRouter)
+        let code = try await session.wait { [weak self] in
+            self?.browserURL = RouterLogin.address(callback:session.callback,verifier:session.verifier)
+        }
+        browserURL = nil
+        try RouterVault.write(try await RouterLogin.key(code:code,verifier:session.verifier))
+    }
+
     private func exchange(_ auth:String, verifier:String, redirect:String) async throws {
         guard let result = try await post("/oauth/token", ["grant_type":"authorization_code","code":auth,
                     "redirect_uri":redirect,"client_id":client,"code_verifier":verifier],form:true),

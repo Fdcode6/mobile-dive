@@ -41,9 +41,19 @@ enum SelfCheck {
     }
 }
 
+/// No key and no network here.
+enum RouterVault { static func read() -> String? { nil } }
+enum RouterProbe {
+    enum Outcome { case hit(seconds: Double), turned(pixels: Bool), missed, failed(String) }
+    static func run(_ setup: RouterSetup) async -> Outcome { .hit(seconds: 1.2) }
+}
+
 @MainActor final class FlightLive: ObservableObject {
     let account = OfflineAccount()
     @Published var phase: SoloPhase = .idle
+    @Published var brain = Brain.skydive
+    func use(_ next: Brain) { brain = next }
+    func connect(key: String) async -> String? { "OpenRouter didn’t accept that key." }
     @Published var signedIn = ProcessInfo.processInfo.arguments.contains("--test-signed-in")
     @Published var signingIn = false
     @Published var fault: FlightFault? = ProcessInfo.processInfo.arguments.contains("--test-error") ? .vpnLost : nil
@@ -149,8 +159,9 @@ enum SelfCheck {
         phase = .sharing
     }
     func stop() { phase = .idle;checking=false;supportStep = .idle }
-    func signIn() {
+    func signIn(_ next: Brain? = nil) {
         precondition(!signedIn && !signingIn && phase == .idle)
+        if let next { use(next) }
         signingIn = true
         account.browserURL = URL(string: "about:blank")
     }
