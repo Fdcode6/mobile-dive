@@ -308,6 +308,16 @@ extension SessionChecks {
         try await test.message(ready((0..<40).map{"tap\($0)"}))
         var got=await test.drained(40)
         precondition(got==Array(repeating:"succeeded",count:40),"\(test.counters)")
+        // Steps keep a quiet call open. Tidying up its drawings doesn't.
+        let worked=test.busyAt
+        precondition(test.now-worked<1)
+        try await test.message(["type":"computer.commands","updates":[["op":"ready","command_id":"clear","command":["type":"computer.annotations.clear"]]]])
+        precondition(test.busyAt==worked)
+        // A long call forgets old results, never the newest.
+        for n in 0..<4100 {test.receipts["old\(n)"]=[:];test.filed.append("old\(n)")}
+        try await test.message(ready(["next"]))
+        precondition(test.receipts.count==test.filed.count && test.filed.count<4000 && test.receipts["next"] != nil && test.receipts["tap0"]==nil)
+        _=await test.drained(42)
         let sizes=test.channel!.messages
         precondition(sizes.map(\.count).max()!<=16 && sizes.count>=5,"\(sizes.map(\.count))")
         // Many short batches that finish at once share messages, a little apart.
@@ -369,7 +379,7 @@ final class TestSession {
     let ticket=UUID()
     var pid:Int32=42, revision:UInt64=1
     var scene=FreshView(),cursor=PilotCursor(width:720,height:1280)
-    var receipts=[String:[String:Any]]()
+    var receipts=[String:[String:Any]](),filed=[String](),busyAt=0.0
     var origin=0.0,fenceAt=0.0,sentAt=0.0
     private var skew = -ProcessInfo.processInfo.systemUptime
     var now:Double {

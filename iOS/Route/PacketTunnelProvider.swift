@@ -11,7 +11,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     // Lifecycle callbacks and packet processing all run on this queue.
     private let queue = DispatchQueue(label: "local.divelab.solo.recovery.route")
     private var generation: UUID?
-    private var deadline: ContinuousClock.Instant?
+    private var lease: RouteLease?
     private var route = RecoveryRoute()
     private var pendingStart: ((Error?) -> Void)?
 #if DIVE_FLIGHT
@@ -35,11 +35,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             generation = id
             route = RecoveryRoute(service: service)
             pendingStart = completionHandler
-            let seconds = RecoveryRoute.lifetime
-            deadline = .now + .seconds(seconds)
-            queue.asyncAfter(wallDeadline: .now() + .seconds(seconds)) { [weak self] in
-                self?.fail(id, Failure.expired)
-            }
+            lease = RouteLease(from: .now)
+            expire(id)
 
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: RecoveryRoute.destination)
             let ipv4 = NEIPv4Settings(addresses: [RecoveryRoute.interface],
@@ -79,9 +76,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                                    completionHandler: (@Sendable (Data?) -> Void)? = nil) {
         guard let completionHandler else { return }
         queue.async { [self] in
-            let active = generation != nil && pendingStart == nil &&
-                deadline.map { ContinuousClock.now < $0 } == true
+            let active = generation != nil && pendingStart == nil && (lease?.left(at: .now) ?? 0) > 0
             if let status = route.statusReply(to: messageData, active: active) {
+                lease?.renew(at: .now)
                 completionHandler(status)
                 return
             }
@@ -104,7 +101,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let startup = pendingStart
         pendingStart = nil
         generation = nil
-        deadline = nil
+        lease = nil
         route = RecoveryRoute()
         return startup
     }
@@ -115,9 +112,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         else { cancelTunnelWithError(error) }
     }
 
+    /// Looks again when the lease would end. By then the app may have renewed it.
+    private func expire(_ id: UUID) {
+        guard inTime(id), let lease else { return }
+        queue.asyncAfter(wallDeadline: .now() + lease.left(at: .now) + 0.1) { [weak self] in self?.expire(id) }
+    }
+
     private func inTime(_ id: UUID) -> Bool {
-        guard generation == id, let deadline else { return false }
-        guard ContinuousClock.now < deadline else {
+        guard generation == id, let lease else { return false }
+        guard lease.left(at: .now) > 0 else {
             fail(id, Failure.expired)
             return false
         }

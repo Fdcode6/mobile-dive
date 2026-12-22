@@ -384,7 +384,7 @@ The final run’s median local tap time was **426 ms**. The workload differed fr
 - Retry a failed read once if the original deadline permits. A different foreground process invalidates the command. Never retry a touch that may already have landed.
 - After 2.4 seconds without a valid foreground read, pause input and try to reopen the read channel. On repeated failures, attempt a new driver on the existing authorized tunnel. Rebind the view before resuming.
 - Keep recovery silent. A sustained outage can produce one notice after 20 seconds per session. Answers are coalesced so a stream of partial text does not generate a stream of alerts. Explicit review requests and terminal errors remain distinct.
-- Keep the ten-minute session limit, phone lock handling, explicit hangup and genuine media failure behavior. The route has a separate twelve-minute limit that includes startup and teardown.
+- Keep the ten-minute session limit, phone lock handling, explicit hangup and genuine media failure behavior. The route has a separate limit that includes startup and teardown. Build 27 replaced both.
 
 A simulated 12-second outage exercised two read-channel resets, driver replacement, fresh-view invalidation and silent recovery. The 105-second live run never entered that full replacement sequence. A prolonged physical outage remains a separate acceptance test.
 

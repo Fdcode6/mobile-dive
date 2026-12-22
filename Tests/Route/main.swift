@@ -69,6 +69,14 @@ verify(RecoveryRoute.lifetime == 900, "Flight time limit")
 #else
 verify(RecoveryRoute.lifetime == 150, "Solo time limit")
 #endif
+// The route outlives its app by one lease and no more, and a late renewal can't revive it.
+let opened = ContinuousClock.now, term = Double(RecoveryRoute.lifetime)
+var lease = RouteLease(from: opened)
+verify(lease.left(at: opened) == term && lease.left(at: opened + .seconds(term)) == 0, "ends by itself")
+for minute in 1...180 { lease.renew(at: opened + .seconds(60 * minute)) }
+verify(lease.left(at: opened + .seconds(60 * 180)) == term, "three hours of a call")
+lease.renew(at: opened + .seconds(60 * 180 + term + 1))
+verify(lease.left(at: opened + .seconds(60 * 180 + term + 1)) == 0, "no revival")
 verify(RecoveryRoute.interface == "10.7.0.2", "interface")
 verify(RecoveryRoute.destination == "10.7.0.1" && RecoveryRoute.hostMask == "255.255.255.255", "one peer")
 

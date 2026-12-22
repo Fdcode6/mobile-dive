@@ -20,7 +20,7 @@ struct HelpPage: View {
             FlightSection(title: "A call in three steps") {
                 HelpStep(number: 1, title: "Start", words: "Tap Start Skydive, turn on the microphone and share your entire screen.")
                 HelpStep(number: 2, title: "Talk", words: "When the Home Screen appears, say what you want. Skydive opens apps, taps and types while you watch.")
-                HelpStep(number: 3, title: "Answer or stop", words: "If Skydive asks you something, speak, reply to its notification or come back here. To end the call, tap the sharing indicator at the top of the screen or Stop Skydive.")
+                HelpStep(number: 3, title: "Answer or stop", words: "If Skydive asks you something, speak, reply to its notification or come back here. To end the call, tap the sharing indicator at the top of the screen or Stop Skydive. It also ends after 2 minutes without a request.")
             }
             FlightSection(title: "Try saying") {
                 ForEach(Suggestion.all) { idea in
