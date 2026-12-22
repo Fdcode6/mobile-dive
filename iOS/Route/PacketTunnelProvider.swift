@@ -14,6 +14,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var deadline: ContinuousClock.Instant?
     private var route = RecoveryRoute()
     private var pendingStart: ((Error?) -> Void)?
+#if DIVE_FLIGHT
+    private var searchRound: UInt = 0
+#endif
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping @Sendable (Error?) -> Void) {
@@ -21,6 +24,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             completionHandler(Failure.startFromSolo)
             return
         }
+        let asked = (options?["service"] as? NSNumber)?.uint16Value ?? RecoveryRoute.lowestPort
+        let service = RecoveryRoute.acceptsService(asked) ? asked : RecoveryRoute.lowestPort
         queue.async { [self] in
             guard generation == nil else {
                 completionHandler(Failure.alreadyStarted)
@@ -28,6 +33,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             }
             let id = UUID()
             generation = id
+            route = RecoveryRoute(service: service)
             pendingStart = completionHandler
             let seconds = RecoveryRoute.lifetime
             deadline = .now + .seconds(seconds)
@@ -75,7 +81,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         queue.async { [self] in
             let active = generation != nil && pendingStart == nil &&
                 deadline.map { ContinuousClock.now < $0 } == true
-            completionHandler(route.statusReply(to: messageData, active: active))
+            if let status = route.statusReply(to: messageData, active: active) {
+                completionHandler(status)
+                return
+            }
+            let reply = route.command(messageData, active: active)
+            searchRound &+= 1
+            if route.searching, let id = generation {
+                // Never leave the search open if the app stops or crashes.
+                let round = searchRound
+                queue.asyncAfter(deadline: .now() + .seconds(RecoveryRoute.searchLimit)) { [weak self] in
+                    guard let self, self.generation == id, self.searchRound == round else { return }
+                    self.route.search(false)
+                }
+            }
+            completionHandler(reply)
         }
     }
 #endif

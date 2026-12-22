@@ -13,13 +13,17 @@
 
 ## First call
 
-1. Start on trusted Wi-Fi with an unlocked iPhone on iOS 27 or later. Tap **Pair this iPhone**, allow Local Network and approve Mobile Dive in Settings → Privacy & Security → Developer Mode. Restart if prompted.
+1. Start on trusted Wi-Fi with an unlocked iPhone on iOS 27 or later. Tap **Pair this iPhone**, allow Local Network and approve Mobile Dive in Settings → Privacy & Security → Developer Mode. Restart if prompted. [No Developer Mode?](Docs/Troubleshooting.md#no-developer-mode)
 2. Tap **Check controls**. Approve the temporary VPN. If offered, review **Setup details** and choose **Download and install**. Use **Test one tap** before signing in.
 3. **Connect ChatGPT** using an account with Skydive access. This is an independent, experimental integration. The sign-in may appear as Codex. Only continue if you recognize and accept the request.
 4. Tap **Start Skydive**, enable the microphone, choose **Share Entire Screen** and dismiss the panel. At Home, say “Open Calculator and multiply 47 by 29.” Then try “Now add ten.” Look for 1,363 and then 1,373.
 5. Stop with the sharing indicator or return to Mobile Dive and tap **Stop Skydive**.
 
 **OpenAI receives the shared display, including notifications, and your voice.** Calls use your Skydive allowance. Stay present, supervise actions and stop before opening anything sensitive. [Privacy](https://mobile-dive.web.app/privacy) · [Security](SECURITY.md)
+
+### When something goes wrong
+
+Every problem shows a code such as **MD-31**, what happened and numbered steps to fix it. Tap **Details** to copy a private report. The [troubleshooting guide](Docs/Troubleshooting.md) has the same codes with more background, and explains how to [keep your own VPN connected](Docs/Troubleshooting.md#keep-your-own-vpn).
 
 ### Answers and connection issues
 
@@ -29,8 +33,9 @@ Allow optional notifications to see answers and problems while using another app
 
 ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive checks that the same app is still foreground before sending input. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
 
-- **Setup** requires Developer Mode. If it’s missing, pairing with Xcode once may be necessary. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
-- **Cellular** may require briefly switching Cellular Data off and back on when prompted. The local VPN can disconnect your usual VPN. Reconnect it afterward.
+- **Setup** requires Developer Mode. If it’s missing, waiting to pair in Mobile Dive may make it appear, and pairing with Xcode once is the known way. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
+- **Cellular** needs Airplane Mode for a moment when a session starts, because iOS opens controls only on Wi-Fi or offline. The session keeps working after cellular returns.
+- **VPNs** run one at a time on iOS. Mobile Dive uses yours if it can return `10.7.0.1` to this iPhone. Otherwise the local VPN replaces it until the session ends.
 - **Controls** work in unlocked portrait mode. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names, iOS restrictions and Skydive refusals can prevent individual actions.
 
 [Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Licenses and credits](NOTICE)

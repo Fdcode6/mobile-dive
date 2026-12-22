@@ -12,7 +12,7 @@ if [[ "${1:-}" == "--preview" ]]; then
     fi
     for state in "$@"; do
         case "$state" in
-            guest|paired|prepare|preparing|signing|installing|verifying|finished|connect|ready|warming|sharing|listening|reply|interrupted|reconnect) ;;
+            guest|paired|prepare|preparing|signing|installing|verifying|finished|connect|ready|warming|sharing|listening|reply|interrupted|reconnect|fault-[1-7][0-9]|tap-fault|report) ;;
             *) echo "Unknown preview state: $state" >&2; exit 2 ;;
         esac
     done
@@ -30,7 +30,7 @@ echo "Flight UI logs and screenshots in $d"
 # account client, WebRTC, developer services or the native input library.
 mkdir "$d/App" "$d/Checks"
 cp Tests/Flight/Check.swift "$d/Checks/"
-cp iOS/App/{App,TapReceipt,LiveView,FlightGuide,FlightOpening,FlightSupport,FlightStyle}.swift Tests/Flight/LiveDouble.swift "$d/App/"
+cp iOS/App/{App,TapReceipt,LiveView,FlightGuide,FlightOpening,FlightFault,FaultView,FlightSupport,FlightStyle,StartGate}.swift Tests/Flight/LiveDouble.swift "$d/App/"
 cp iOS/App/{Voice*.swift,*.metal} "$d/App/"
 sed -n '/^enum SoloPhase /p' iOS/App/Consent.swift > "$d/App/Phase.swift"
 grep -q 'enum SoloPhase' "$d/App/Phase.swift"
@@ -136,6 +136,8 @@ if [[ "$mode" == preview ]]; then
         case "$state" in
             guest) ;;
             connect) args+=(--test-paired) ;;
+            tap-fault) args=(--test-paired --test-tap-fault --test-open-tap) ;;
+            report) args=(--test-paired --test-signed-in --test-preview fault-31 --test-open-report) ;;
             *) args+=(--test-paired --test-signed-in) ;;
         esac
         xcrun simctl launch --terminate-running-process "$sim" local.divelab.uitest.flight "${args[@]}" >>launch.log
@@ -169,7 +171,7 @@ for test in json.loads((p/'manifest.json').read_text()):
 print('Screenshots', sorted(f.name for f in out.glob('*.png')))
 PY
 if [[ "$result_code" != 0 ]]; then exit "$result_code"; fi
-for state in guest connect ready settings account tap target prepare details preparing paired finished reconnect help sharing warming listening reply answer; do
+for state in guest connect ready settings account tap target prepare details preparing paired finished reconnect help sharing warming listening reply answer fault report tapfault; do
     test -s "screenshots/$state.png" || { echo "Missing screenshot: $state" >&2; exit 1; }
 done
 grep -E '^Test Case .* passed|TEST SUCCEEDED|Executed [[:digit:]]+ test|Invalid frame dimension' test.log >results.txt

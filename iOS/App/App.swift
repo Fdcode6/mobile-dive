@@ -3,9 +3,17 @@ import SwiftUI
 @main struct FlightApp: App {
     @StateObject private var check = FlightModel()
     @StateObject private var live = FlightLive()
+    @ViewBuilder private var root: some View {
+        #if DEBUG
+        if let kind = SelfCheck.requested { SelfCheckView(kind: kind, model: check, live: live) }
+        else { LiveView(model: live, setup: check) }
+        #else
+        LiveView(model: live, setup: check)
+        #endif
+    }
     var body: some Scene {
         WindowGroup {
-            LiveView(model: live, setup: check)
+            root
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) {
                     _ in live.foreground()
                 }
@@ -92,23 +100,29 @@ struct FlightView: View {
                 .overlay { TouchPad(model: model) }
                 ScrollView {
                     VStack(spacing: 14) {
+                        if let fault = model.fault, !model.busy, !model.pairing {
+                            FaultSteps(fault: fault)
+                            FaultDetailsButton(fault: fault, report: model.report)
+                        }
                         if model.busy || model.pairing {
                             ProgressView()
                             Button("Cancel", action: model.stop).buttonStyle(FlightButton(.quiet))
                         } else {
                             Button(
-                                model.repairSuggested
+                                model.repairSuggested || model.fault?.fix == .pair
                                     ? "Pair again" : model.paired ? "Test one tap" : "Pair this iPhone"
                             ) {
-                                if model.paired && !model.repairSuggested { model.test() } else { model.pair() }
+                                if model.paired && !model.repairSuggested && model.fault?.fix != .pair { model.test() } else { model.pair() }
                             }.buttonStyle(FlightButton())
-                            Text(
-                                model.paired
-                                    ? "Stay on trusted Wi-Fi. This test uses a local VPN and may disconnect another VPN."
-                                    : "Approve in iOS Settings. The pairing stays on this iPhone."
-                            )
-                            .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
-                            .fixedSize(horizontal: false, vertical: true)
+                            if model.fault == nil {
+                                Text(
+                                    model.paired
+                                        ? "Stay on trusted Wi-Fi. This test uses a local VPN and may disconnect another VPN."
+                                        : "Approve in iOS Settings. The pairing stays on this iPhone."
+                                )
+                                .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }.padding(.vertical, 16).frame(maxWidth: 370).frame(maxWidth: .infinity)
                 }.scrollBounceBehavior(.basedOnSize)

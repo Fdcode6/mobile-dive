@@ -15,15 +15,18 @@ struct FlightGuide: View {
     @State private var recheck = false
     private var busy: Bool { device.pairing || device.busy || model.phase != .idle || model.signingIn }
     private var repair: Bool { model.needsPairing || device.repairSuggested }
-    private var error: Bool { !busy && model.error != nil }
+    /// The latest failure from pairing, the tap test or the connection check.
+    private var fault: FlightFault? { busy ? nil : device.fault ?? model.fault }
+    private var report: String { device.fault != nil ? device.report : model.report }
+    private var error: Bool { fault != nil }
     private var offer: Bool { model.supportStep == .offer && !busy && !error }
     private var verified: Bool { !repair && model.readyForLogin && !busy && !error }
     private var complete: Bool { verified && model.signedIn }
     private var step: Int { !device.paired || device.pairing || repair ? 1 : (verified ? 3 : 2) }
     private var title: String {
         if device.pairing || device.busy { return device.title }
-        if repair && !busy { return "Reconnect this iPhone" }
-        if error { return "Let’s try again" }
+        if let fault { return fault.title }
+        if repair && !busy { return "Pair this iPhone again" }
         if model.signingIn { return "Finish signing in" }
         if let t = model.supportStep.title { return t }
         if model.phase == .stopping { return "Finishing up" }
@@ -34,12 +37,11 @@ struct FlightGuide: View {
     }
     private var subtitle: String {
         if device.pairing || device.busy { return device.info }
+        if let fault { return fault.message }
         if repair && !busy {
-            if device.title == "Pairing stopped" { return device.info }
             return
                 "iOS didn’t accept the saved pairing. Pair again on Wi-Fi. Your ChatGPT sign-in stays in place."
         }
-        if let problem = model.error, error { return problem }
         if model.signingIn { return "Return here after approving in Safari." }
         if offer { return "One small download lets Skydive tap, type and switch apps." }
         if busy { return model.status.isEmpty ? "Keep Mobile Dive open." : model.status }
@@ -56,9 +58,10 @@ struct FlightGuide: View {
     }
     private var note: String {
         if busy { return "" }
+        if fault != nil { return "" }
         if repair { return "Approve Mobile Dive in Settings → Privacy & Security → Developer Mode." }
         if !device.paired { return "Allow Local Network. Pairing stays on your iPhone." }
-        if offer { return "20.5 MB from GitHub. Apple receives device details to approve setup." }
+        if offer { return "20.5 MB from GitHub or jsDelivr. Apple receives device details to approve setup." }
         if verified && !model.signedIn {
             return "Independent app. Experimental sign-in opens in Safari and may be labeled Codex."
         }
@@ -75,8 +78,8 @@ struct FlightGuide: View {
                             symbol: error ? "exclamationmark" : verified ? "checkmark" : nil,
                             moving: busy, paused: showingDetails || scene != .active
                         )
-                        .frame(height: tight ? 116 : (device.pairing ? 148 : min(190, bounds.size.height * 0.29)))
-                        .padding(.bottom, tight ? 22 : 38)
+                        .frame(height: error ? (tight ? 72 : 104) : tight ? 116 : (device.pairing ? 148 : min(190, bounds.size.height * 0.29)))
+                        .padding(.bottom, error ? 16 : tight ? 22 : 38)
                         if !model.supportStep.busy {
                             HStack(spacing: 9) {
                                 ForEach(1...3, id: \.self) { index in
@@ -104,6 +107,9 @@ struct FlightGuide: View {
                             Text(subtitle).font(.body).foregroundStyle(FlightPalette.detail)
                                 .lineSpacing(3).frame(maxWidth: 360).fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 30).padding(.top, 12)
+                            if let fault {
+                                FaultSteps(fault: fault).padding(.horizontal, 22).padding(.top, 20)
+                            }
                             if device.pairing {
                                 Text(
                                     "If iOS needs a restart, confirm Developer Mode after unlocking, then pair again."
@@ -121,12 +127,22 @@ struct FlightGuide: View {
                 .defaultScrollAnchor(.center, for: .alignment).scrollBounceBehavior(.basedOnSize)
                 .id(step.description + title)
                 VStack(spacing: 12) {
-                    if repair && !busy {
-                        Button("Check again") {
-                            device.repairSuggested = false
-                            model.checkConnection()
+                    if let fault {
+                        HStack(spacing: 28) {
+                            FaultDetailsButton(fault: fault, report: report)
+                            if fault.fix == .appSettings {
+                                Button("Try again") { device.paired ? check() : device.pair() }
+                                    .font(.body.weight(.medium)).frame(minHeight: 44)
+                                    .accessibilityIdentifier("flight.recheck")
+                            } else if device.paired && fault.fix != .retry && fault.fix != .prepare {
+                                Button("Check again", action: check)
+                                    .font(.body.weight(.medium)).frame(minHeight: 44)
+                                    .accessibilityIdentifier("flight.recheck")
+                            }
                         }
-                        .frame(minHeight: 44).accessibilityIdentifier("flight.recheck")
+                    } else if repair && !busy {
+                        Button("Check again", action: check)
+                            .frame(minHeight: 44).accessibilityIdentifier("flight.recheck")
                     } else if verified {
                         Button("Test one tap", action: test).accessibilityIdentifier("flight.guide.tap")
                             .font(.body.weight(.medium)).frame(minHeight: 44)
@@ -160,7 +176,7 @@ struct FlightGuide: View {
                         )
                         info(
                             "arrow.down.circle",
-                            "Mobile Dive downloads 20.5 MB over Wi-Fi from doronz88’s DeveloperDiskImage mirror on GitHub and checks the files against Xcode 27C47."
+                            "Mobile Dive downloads 20.5 MB over Wi-Fi from doronz88’s DeveloperDiskImage mirror on GitHub, or its copy on jsDelivr, and checks every file against Xcode 27C47. It downloads before starting the local VPN, so your own VPN stays on until then."
                         )
                         info(
                             "lock.shield",
@@ -221,6 +237,17 @@ struct FlightGuide: View {
                     }
                 }
             }
+        } else if let fault, fault.fix != .none {
+            switch fault.fix {
+            case .pair: button("Pair again", "repair", action: device.pair)
+            case .appSettings: button("Open Settings", "settings.open", action: AppSettings.open)
+            case .signIn: button("Connect ChatGPT", "connect", action: model.signIn)
+            case .prepare where model.supportStep == .offer:
+                button("Try again", "prepare", action: model.prepareControls)
+            default:
+                if device.paired { button("Try again", "verify", action: check) }
+                else { button("Pair this iPhone", "pair", action: device.pair) }
+            }
         } else if repair {
             button("Pair again", "repair", action: device.pair)
         } else if !device.paired {
@@ -228,12 +255,17 @@ struct FlightGuide: View {
         } else if offer {
             button("Download and install", "prepare", action: model.prepareControls)
         } else if !verified {
-            button(error ? "Try again" : "Check controls", "verify", action: model.checkConnection)
+            button("Check controls", "verify", action: check)
         } else if !model.signedIn {
             button("Connect ChatGPT", "connect", action: model.signIn)
         } else {
             button("Finish setup", "finish", action: finish)
         }
+    }
+    private func check() {
+        device.repairSuggested = false
+        device.dismissFault()
+        model.checkConnection()
     }
     private func button(_ label: String, _ id: String, secondary: Bool = false, action: @escaping () -> Void)
         -> some View

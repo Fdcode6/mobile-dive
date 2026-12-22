@@ -2,9 +2,25 @@
 
 The owner pairs locally on Wi-Fi. The pairing is stored in the Keychain. The app and its embedded extension share a provider identifier, not a shared credentials store. The extension handles a bounded local route to developer services on this phone. A user can remove the local pairing and VPN through the tap-test menu. Revoke system trust separately under Developer Mode.
 
+## Finding this phone's controls
+
+iOS runs a pairing service that accepts connections from paired hosts. It takes the next free port, usually 49152, and names it only in its own Bonjour record. If another listener took 49152 first, that listener accepts the connection and stays silent. Up to build 17 the app always used 49152 and waited 20 seconds for the whole connection, so this looked like “Couldn’t open iPhone controls.”
+
+`FlightConnector` now opens a link in this order and stops at the first success.
+
+1. Read the service’s port from the Bonjour record on the loopback interface, which only this phone can publish. Then try the last working port since the last restart, 49152 and any other advertised port.
+2. Greet each candidate. A listener that isn’t the pairing service is passed over after four seconds. The greeting carries nothing about the pairing.
+3. If none fits, greet every high port on this phone. On an iPhone 18 Pro this took under six seconds. The extension allows other ports only during this search and ends it by itself after 45 seconds.
+4. If the phone recognizes the pairing and then stalls, open a new route and try twice more. No input has been sent, so repeating is safe.
+5. On cellular alone, iOS closes the service. Ask for Airplane Mode, connect, then ask to turn it off. The link keeps working.
+
+`Reach.rs` gives each step its own limit and returns two numbers, a step and a cause. Text from the device never crosses into Swift. `FlightFault.swift` turns them into a code, a title and steps. `Docs/Troubleshooting.md` has a section for every code, and a test fails if one is missing.
+
+The packet tunnel follows the service to its current port and keeps the last four follow-up tunnels, so a replacement connection can open during a session. If a VPN the owner already runs returns 10.7.0.1 to this phone, the app proves it with a random value sent to its own listener and uses that route instead of starting its own.
+
 ## Preparation
 
-The setup guide checks developer support over an authenticated connection. Only a confirmed missing image offers installation. The user can review the download before starting it. The app verifies pinned files from the community mirror, obtains device-specific authorization from Apple and reopens the connection to check installation. A delayed mount may need a fresh inventory check. A stale pairing and a temporary network failure have different recovery paths.
+The setup guide checks developer support over an authenticated connection. Only a confirmed missing image offers installation. The user can review the download before starting it. The download runs before the local VPN starts, so it can use the owner’s own VPN. It continues partial files, falls back from GitHub to jsDelivr and keeps finished files for another try. The app verifies pinned files from the community mirror, obtains device-specific authorization from Apple and reopens the connection to check installation. A delayed mount may need a fresh inventory check. A stale pairing and a temporary network failure have different recovery paths.
 
 ## Voice and input
 

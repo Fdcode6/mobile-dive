@@ -28,6 +28,9 @@ cp "$repo/iOS/Native/Pair.h" "$src/App/"
 cp "$repo/iOS/Native/Image.rs" src/Image.rs
 printf '\n#[path="Image.rs"] mod flight_image;\n' >>src/lib.rs
 cp "$repo/iOS/Native/Image.h" "$src/App/"
+cp "$repo/iOS/Native/Reach.rs" src/Reach.rs
+printf '\n#[path="Reach.rs"] mod flight_reach;\n' >>src/lib.rs
+cp "$repo/iOS/Native/Reach.h" "$src/App/"
 if [[ "${FLIGHT_FETCH_LOCKED:-0}" == 1 ]]; then
     cargo fetch --locked --target aarch64-apple-ios
 fi

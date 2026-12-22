@@ -8,7 +8,7 @@ enum FlightSupport: Int32, Sendable {
 }
 
 enum SupportStep: Equatable {
-    case idle, offer, checking, downloading(Int), signing, installing, verifying
+    case idle, offer, checking, downloading(Int), connecting, signing, installing, verifying
     // Byte counts drive the transfer portion. Leave room for the device
     // to sign, install and verify before the bar can reach its endpoint.
     var progress: Double? {
@@ -16,8 +16,9 @@ enum SupportStep: Equatable {
         case .idle, .offer: return nil
         case .checking: return 0.04
         case .downloading(let n): return 0.10 + 0.60 * Double(min(100, max(0,n))) / 100
-        case .signing: return 0.75
-        case .installing: return 0.82
+        case .connecting: return 0.72
+        case .signing: return 0.78
+        case .installing: return 0.84
         case .verifying: return 0.91
         }
     }
@@ -31,20 +32,33 @@ enum SupportStep: Equatable {
     }
 }
 
-enum SupportIssue: Error, Equatable {
-    case offer, wifi, service, existing, authorization, install, verify, interrupted, developerDisabled, mountCheck
-    var message: String {
+/// The one expected way to stop: an authenticated inventory found no developer
+/// image, so the owner can choose to install it. Everything else is a fault.
+struct SupportOffer: Error {}
+
+extension FlightSupport {
+    var stage: String {
         switch self {
-        case .developerDisabled: return "Turn on Developer Mode in Settings → Privacy & Security. Confirm after restarting, then check again."
-        case .mountCheck: return "iOS couldn’t confirm which developer tools are installed. Keep the phone unlocked and check again on Wi-Fi."
-        case .offer: return "This iPhone needs developer support."
-        case .wifi: return "Join trusted Wi-Fi to set up controls. You can use cellular afterward."
-        case .service: return "Couldn’t check developer support. Confirm Developer Mode is on, then check the connection again."
-        case .existing: return "Developer support is already installed, but controls aren’t ready. Restart your iPhone and check again. You may need updated support from Xcode."
-        case .authorization: return "Couldn’t request support for this device. Check the connection again on Wi-Fi."
-        case .install: return "iOS didn’t confirm installation. Check the connection before trying again."
-        case .verify: return "iOS is still preparing controls. Wait a moment, then check the connection again."
-        case .interrupted: return "Setup paused. Return to Mobile Dive on Wi-Fi to check controls."
+        case .unknown: return "image-unknown"
+        case .ready: return "services-ready"
+        case .missing: return "image-missing"
+        case .alreadyInstalled: return "image-existing"
+        case .inventory: return "cryptex-unavailable"
+        case .noMounter: return "mounter-missing"
+        case .legacyInventory: return "legacy-unavailable"
+        case .partial: return "partial-services"
+        case .developerDisabled: return "developer-disabled"
+        case .developerUnknown: return "developer-unknown"
+        }
+    }
+    /// Nil when there is nothing to explain.
+    func fault(afterInstall: Bool) -> FlightFault? {
+        switch self {
+        case .ready, .missing: return nil
+        case .developerDisabled: return .developerMode
+        case _ where afterInstall: return .settling
+        case .alreadyInstalled, .partial: return .existing
+        case .unknown, .inventory, .noMounter, .legacyInventory, .developerUnknown: return .inventory
         }
     }
 }

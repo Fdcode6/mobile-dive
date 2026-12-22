@@ -91,7 +91,7 @@ import XCTest
         button(app,"flight.settings").tap()
         button(app,"flight.guide").tap()
         button(app,"flight.verify").tap()
-        visible(app,"Reconnect this iPhone")
+        visible(app,"Pair this iPhone again")
         button(app,"flight.repair")
         capture(app,"reconnect")
         button(app,"flight.repair").tap()
@@ -101,6 +101,53 @@ import XCTest
         visible(app,"Controls verified")
         button(app,"flight.finish")
         XCTAssertFalse(app.buttons["flight.start"].exists)
+    }
+    /// A failure names itself, says what to do and offers a private report.
+    func testFaultExplainsItself() {
+        let app=open("--test-paired","--test-signed-in","--test-not-found")
+        defer {app.terminate()}
+        button(app,"flight.settings").tap()
+        button(app,"flight.guide").tap()
+        button(app,"flight.verify").tap()
+        visible(app,"Controls aren’t running")
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@","Step 1. Check that Developer Mode is on")).firstMatch.waitForExistence(timeout:6))
+        let details=button(app,"flight.fault.details")
+        XCTAssertTrue(details.label.contains("MD-31"))
+        XCTAssertGreaterThanOrEqual(details.frame.height,44)
+        capture(app,"fault")
+        details.tap()
+        let report=app.staticTexts["flight.fault.report"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout:6))
+        XCTAssertTrue(report.label.contains("greeting no-answer port 49152"))
+        XCTAssertTrue(app.buttons["flight.fault.guide"].exists || app.links["flight.fault.guide"].exists)
+        button(app,"flight.fault.share")
+        button(app,"flight.fault.copy").tap()
+        XCTAssertTrue(app.buttons["Copied"].firstMatch.waitForExistence(timeout:4))
+        capture(app,"report")
+        button(app,"flight.fault.done").tap()
+        button(app,"flight.verify").tap()
+        visible(app,"Controls verified")
+        XCTAssertFalse(app.buttons["flight.fault.details"].exists)
+    }
+    func testPairingTimeoutExplainsDeveloperMode() {
+        let app=open("--test-pair-timeout")
+        defer {app.terminate()}
+        button(app,"flight.pair").tap()
+        visible(app,"Pairing timed out")
+        XCTAssertTrue(app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@","If Developer Mode isn’t listed")).firstMatch.waitForExistence(timeout:6))
+        button(app,"flight.repair")
+        XCTAssertTrue(app.buttons["flight.fault.details"].firstMatch.label.contains("MD-12"))
+    }
+    func testTapFault() {
+        let app=open("--test-paired","--test-tap-fault")
+        defer {app.terminate()}
+        button(app,"flight.settings").tap()
+        button(app,"flight.test").tap()
+        button(app,"Test one tap").tap()
+        visible(app,"The control connection stalled")
+        capture(app,"tapfault")
+        XCTAssertTrue(app.buttons["flight.fault.details"].firstMatch.waitForExistence(timeout:4))
+        button(app,"Test one tap")
     }
     func testReturningGuide() {
         let app = open("--test-paired","--test-signed-in","--test-missing")
