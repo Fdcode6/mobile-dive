@@ -10,6 +10,8 @@ enum FlightPalette {
 
 /// A quiet lower edge keeps the fixed call controls readable, even on a short screen.
 struct FlightSky: View {
+    /// Behind pages that are for reading.
+    var calm = false
     var body: some View {
         GeometryReader { geo in
             let r = min(geo.size.width, geo.size.height * 0.68)
@@ -17,15 +19,18 @@ struct FlightSky: View {
                 LinearGradient(
                     colors: [Color("LaunchInk"), .white, FlightPalette.sheet],
                     startPoint: .top, endPoint: .bottom)
-                RadialGradient(
-                    colors: [Color(red: 0.70, green: 1, blue: 0.98), .clear],
-                    center: UnitPoint(x: 0, y: 0.28), startRadius: 0, endRadius: r * 0.82)
-                RadialGradient(
-                    colors: [Color(red: 0.84, green: 0.82, blue: 1), .clear],
-                    center: UnitPoint(x: 1.09, y: 0.34), startRadius: 0, endRadius: r * 0.77)
-                RadialGradient(
-                    colors: [Color(red: 1, green: 0.9, blue: 0.97), .clear],
-                    center: UnitPoint(x: 0.83, y: 0.52), startRadius: 0, endRadius: r * 0.56)
+                Group {
+                    RadialGradient(
+                        colors: [Color(red: 0.70, green: 1, blue: 0.98), .clear],
+                        center: UnitPoint(x: 0, y: calm ? 0 : 0.28), startRadius: 0, endRadius: r * 0.82)
+                    RadialGradient(
+                        colors: [Color(red: 0.84, green: 0.82, blue: 1), .clear],
+                        center: UnitPoint(x: 1.09, y: calm ? 0.06 : 0.34), startRadius: 0, endRadius: r * 0.77)
+                    RadialGradient(
+                        colors: [Color(red: 1, green: 0.9, blue: 0.97), .clear],
+                        center: UnitPoint(x: 0.83, y: 0.52), startRadius: 0, endRadius: r * 0.56)
+                }
+                .opacity(calm ? 0.7 : 1)
             }
         }
         .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
@@ -59,6 +64,15 @@ struct FlightButton: ButtonStyle {
             .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.82 : 1)
             .animation(reduced ? nil : .smooth(duration: 0.17), value: configuration.isPressed)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+}
+
+/// The smaller choice beside a main button.
+struct FlightTextButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.body.weight(.medium)).foregroundStyle(FlightPalette.action)
+            .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
     }
 }
 

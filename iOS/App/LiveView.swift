@@ -12,16 +12,14 @@ struct LiveView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: Panel?
     @State private var page: AuthorizationPage?
-    @State private var afterSheet: FollowUp?
+    @State private var afterSheet: SettingsStep?
     @State private var showTest = false
-    @State private var confirmLogout = false
     @AppStorage("flight.completedSetup") private var completedSetup = false
     @State private var pendingCheck = false
     @State private var draft = ""
     @FocusState private var writing: Bool
     @State private var micDenied = AVAudioApplication.shared.recordPermission == .denied
 
-    private enum FollowUp { case signIn, pair, test, check, guide }
     private enum Panel: String, Identifiable {
         case settings = "Settings"
         case help = "How it works"
@@ -63,6 +61,9 @@ struct LiveView: View {
         guard !words.isEmpty, model.reply(words) else { return }
         draft = ""
         writing = false
+    }
+    private var suggesting: Bool {
+        idle && !interrupted && setup.paired && model.signedIn && !micDenied && !model.checked
     }
     private var elapsed: String {
         String(format: "%d:%02d", model.activeSeconds / 60, model.activeSeconds % 60)
@@ -109,7 +110,7 @@ struct LiveView: View {
             // of presented controllers. Push it only after the sheet is gone.
             .navigationDestination(isPresented: $showTest) {
                 FlightView(model: setup)
-                    .navigationTitle("Local controls")
+                    .navigationTitle("Test one tap")
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(setup.busy || setup.pairing)
                     .toolbar(.visible, for: .navigationBar)
@@ -118,30 +119,20 @@ struct LiveView: View {
         .preferredColorScheme(.light)
         .tint(FlightPalette.action)
         .sheet(item: $sheet, onDismiss: finishSheet) { panel in
-            NavigationStack {
-                Group {
-                    switch panel {
-                    case .settings: settings
-                    case .help: help
-                    case .answer:
-                        ScrollView {
-                            Text(verbatim: answer ?? "").font(.title3).foregroundStyle(FlightPalette.ink)
-                                .lineSpacing(5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(24).textSelection(.enabled).privacySensitive()
-                        }
-                    }
-                }
-                .navigationTitle(panel.rawValue)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark") { sheet = nil }
-                            .accessibilityIdentifier("flight.done")
-                    }
+            Group {
+                switch panel {
+                case .settings:
+                    SettingsPage(
+                        paired: setup.paired, signedIn: model.signedIn, canSignIn: setup.paired && model.readyForLogin,
+                        go: { step in
+                            afterSheet = step
+                            sheet = nil
+                        }, signOut: model.signOut, close: { sheet = nil })
+                case .help: HelpPage { sheet = nil }
+                case .answer: AnswerPage(answer: answer ?? "") { sheet = nil }
                 }
             }
-            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.light)
             .presentationDetents(
                 panel == .answer && !typeSize.isAccessibilitySize ? [.medium, .large] : [.large])
         }
@@ -195,7 +186,7 @@ struct LiveView: View {
 
     private var header: some View {
         HStack {
-            tool(.settings, "slider.horizontal.3")
+            tool(.settings, "gearshape")
             Spacer(minLength: 4)
             HStack(spacing: 5) {
                 FlightPointer().fill(FlightPalette.ink).frame(width: 20, height: 20).accessibilityHidden(true)
@@ -217,7 +208,7 @@ struct LiveView: View {
                     .disabled(!idle).opacity(idle ? 1 : 0).accessibilityHidden(!idle)
                     .accessibilityLabel("Close setup").accessibilityIdentifier("flight.skip")
             } else {
-                tool(.help, "info")
+                tool(.help, "questionmark")
             }
         }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
@@ -278,7 +269,7 @@ struct LiveView: View {
             if !model.signedIn { return "This iPhone is ready. Connect your account to use Skydive." }
             if micDenied { return "Allow microphone access for Mobile Dive in Settings." }
             if model.checked { return "Your iPhone is ready. The local VPN is off." }
-            return "Speak when the Home Screen appears."
+            return "Say what you need when the Home Screen appears."
         case .sharing: return "Turn on Microphone, choose Share Entire Screen, then close the panel."
         case .live: return "Use any app while I work. Come back here to reply or stop."
         case .waking, .connecting: return "Keep Mobile Dive open."
@@ -299,8 +290,7 @@ struct LiveView: View {
                             .font(.subheadline.weight(.semibold)).foregroundStyle(FlightPalette.action)
                     }
                     .padding(.horizontal, 24).padding(.vertical, 20)
-                    .background(.white.opacity(0.77), in: RoundedRectangle(cornerRadius: 28))
-                    .overlay(RoundedRectangle(cornerRadius: 28).stroke(.white, lineWidth: 1))
+                    .flightCard()
                 }.accessibilityIdentifier("flight.answer")
             } else {
                 Text(headline).font(.largeTitle.weight(.bold)).tracking(-1.15)
@@ -310,19 +300,20 @@ struct LiveView: View {
                 } else if let said {
                     Text(verbatim: said).font(.title3.weight(.medium)).lineSpacing(3).privacySensitive()
                         .padding(.horizontal, 20).padding(.vertical, 16)
-                        .background(.white.opacity(0.77), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .flightCard()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("flight.said")
                 } else {
                     Text(detail).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                         .frame(maxWidth: 324).fixedSize(horizontal: false, vertical: true)
                 }
+                if suggesting { SuggestionTicker(paused: paused).padding(.top, 6) }
                 if interrupted, let fault = model.fault {
                     FaultSteps(fault: fault).padding(.top, 10)
                     HStack(spacing: 28) {
                         FaultDetailsButton(fault: fault, report: model.report)
                         Button("Dismiss", action: model.dismissError)
-                            .frame(minHeight: 44).accessibilityIdentifier("flight.dismiss")
+                            .buttonStyle(FlightTextButton()).accessibilityIdentifier("flight.dismiss")
                     }
                 } else if live {
                     HStack(spacing: 7) {
@@ -348,7 +339,7 @@ struct LiveView: View {
             }
         }
         .padding(18)
-        .background(.white.opacity(0.77), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .flightCard()
     }
     private var answering: some View {
         HStack(spacing: 8) {
@@ -422,17 +413,13 @@ struct LiveView: View {
     private var disclosure: some View {
         Group {
             if idle && !setup.paired {
-                Text(
-                    "Approve in Settings. Mobile Dive will check controls with a local VPN, which may disconnect another VPN."
-                )
+                Text("Setup uses a local VPN, which may disconnect yours.")
             } else if idle && shouldCheck {
-                Text("This local VPN check can disconnect another VPN. No screen sharing or Skydive call.")
+                Text("This check uses a local VPN, which may disconnect yours.")
             } else if idle && !model.signedIn {
                 Text("Independent app. Experimental sign-in opens in Safari and may be labeled Codex.")
             } else if idle && !micDenied {
-                Text(
-                    "OpenAI receives your full screen and voice. Skydive can control this iPhone. The local VPN may replace your current VPN."
-                )
+                Text("OpenAI sees your screen and hears you during a call.")
             }
         }.font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2).frame(maxWidth: 325)
     }
@@ -451,159 +438,8 @@ struct LiveView: View {
             completedSetup = false
         case .check: model.checkConnection()
         case .test: showTest = true
+        case .forget: setup.forget()
         case nil: break
         }
-    }
-    private func statusRow(_ title: String, icon: String, ready: Bool, yes: String, no: String) -> some View {
-        LabeledContent {
-            HStack(spacing: 6) {
-                if ready { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
-                Text(ready ? yes : no)
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(ready ? FlightPalette.sea : FlightPalette.detail)
-        } label: {
-            Label(title, systemImage: icon).font(.body.weight(.medium))
-        }
-    }
-
-    private func setting(_ text: String, icon: String, id: String, next: FollowUp) -> some View {
-        Button {
-            afterSheet = next
-            sheet = nil
-        } label: {
-            HStack {
-                Label(text, systemImage: icon)
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.contentShape(Rectangle())
-        }.accessibilityIdentifier("flight." + id)
-    }
-
-    private var settings: some View {
-        Form {
-            Section {
-                statusRow(
-                    "ChatGPT", icon: "person.crop.circle", ready: model.signedIn, yes: "Connected",
-                    no: "Signed out")
-                if model.signedIn {
-                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        confirmLogout = true
-                    }
-                    .confirmationDialog(
-                        "Sign out of Mobile Dive?", isPresented: $confirmLogout, titleVisibility: .visible
-                    ) {
-                        Button("Sign out", role: .destructive, action: model.signOut)
-                    }
-                    .accessibilityIdentifier("flight.logout")
-                } else if setup.paired && model.readyForLogin {
-                    setting("Connect ChatGPT", icon: "arrow.up.right", id: "account", next: .signIn)
-                }
-            } footer: {
-                Text(
-                    "Calls use your ChatGPT allowance. Mobile Dive is independent. Experimental sign-in may appear as Codex."
-                )
-            }
-            Section {
-                statusRow("This iPhone", icon: "iphone", ready: setup.paired, yes: "Paired", no: "Not paired")
-                setting("Setup guide", icon: "book", id: "guide", next: .guide)
-                if setup.paired {
-                    setting("Pair again", icon: "link", id: "settings.repair", next: .pair)
-                    setting(
-                        "Check connection", icon: "antenna.radiowaves.left.and.right", id: "check", next: .check)
-                    setting("Test one tap", icon: "hand.tap", id: "test", next: .test)
-                } else {
-                    setting("Pair this iPhone", icon: "link", id: "settings.pair", next: .pair)
-                }
-            } footer: {
-                if setup.paired {
-                    Text(
-                        "Checks use a local VPN that may disconnect another VPN. No screen sharing or call."
-                    )
-                } else {
-                    Text("Start pairing on trusted Wi-Fi, then open Developer Mode in Settings.")
-                }
-            }
-            Section {
-                Button("Notifications", systemImage: "bell") {
-                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                }
-            } footer: {
-                Text("Answers and issues can appear while you use other apps. Choose when iOS shows previews in Notifications.")
-            }
-        }
-        .environment(\.defaultMinListRowHeight, 52)
-        .scrollContentBackground(.hidden)
-        .background(FlightPalette.sheet.ignoresSafeArea())
-    }
-
-    private func tip(_ title: String, _ icon: String, _ content: String) -> some View {
-        DisclosureGroup {
-            Text(content).font(.callout).lineSpacing(3).foregroundStyle(FlightPalette.detail)
-                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
-        } label: {
-            Label(title, systemImage: icon).font(.body.weight(.medium))
-        }
-    }
-
-    private var help: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Try saying", systemImage: "mic.fill")
-                        .foregroundStyle(FlightPalette.action).font(.subheadline.weight(.semibold))
-                    Text("“Open Calculator and calculate 47 times 29.”")
-                        .font(.title2.weight(.semibold)).tracking(-0.55).foregroundStyle(FlightPalette.ink)
-                }.padding(.vertical, 10)
-            }.listRowBackground(
-                LinearGradient(
-                    colors: [.white, Color(red: 0.84, green: 0.98, blue: 1)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-            Section("Get started") {
-                tip(
-                    "Pair your iPhone", "link",
-                    "On trusted Wi-Fi, tap Pair this iPhone and allow Local Network. In Settings → Privacy & Security → Developer Mode, select Mobile Dive. If Developer Mode isn’t listed, wait 10 seconds while Mobile Dive is pairing and reopen Settings. If you need to turn it on, restart, confirm after unlocking and pair again."
-                )
-                tip(
-                    "Prepare controls", "iphone",
-                    "Approve the local VPN. If prompted, tap Download and install and keep Mobile Dive open. The local VPN may disconnect another VPN. Reconnect it afterward if needed."
-                )
-                tip(
-                    "Connect ChatGPT", "person.crop.circle",
-                    "After controls are verified, tap Connect ChatGPT. Safari may show Codex for this independent app’s experimental sign-in."
-                )
-                tip(
-                    "Start a call", "mic",
-                    "Tap Start Skydive. Turn on the microphone and share your entire screen. Dismiss the sharing panel. Speak when Home appears."
-                )
-                tip(
-                    "Use cellular data", "cellularbars",
-                    "iOS opens controls on Wi-Fi or in Airplane Mode, not on cellular alone. When asked, turn on Airplane Mode for a moment, then turn it off again. The session keeps working on cellular."
-                )
-                tip(
-                    "Keep your own VPN", "lock.shield",
-                    "iOS runs one VPN at a time, so Mobile Dive Local replaces yours during a call. If your VPN app can return 10.7.0.1 to this iPhone, Mobile Dive uses it instead and leaves it connected. Clash, sing-box and Surge support this. See Fix a problem for the setting."
-                )
-            }
-            Section("Fix a problem") {
-                Link(destination: FlightFault.guide) {
-                    Label("Troubleshooting guide", systemImage: "wrench.and.screwdriver").font(.body.weight(.medium))
-                }
-                Text("Every problem shows a code such as MD-31. Tap Details for steps and a report you can share.")
-                    .font(.callout).foregroundStyle(FlightPalette.detail)
-            }
-            Section("Stay in control") {
-                Text(
-                    "Your entire screen and voice go to OpenAI, including app switches and notifications. Keep sensitive information offscreen."
-                )
-                Text("To answer Skydive, speak, reply to its notification or come back here. To stop, tap the sharing indicator at the top of the screen or Stop Skydive here.")
-            }.font(.callout).lineSpacing(2)
-        }
-        .environment(\.defaultMinListRowHeight, 50)
-        .scrollContentBackground(.hidden)
-        .background(FlightPalette.sheet.ignoresSafeArea())
     }
 }

@@ -328,7 +328,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private func start(_ filter: SCContentFilter) async {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            // Music and videos keep playing, and starting one doesn't end the call.
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
             Self.audioOwner = self
             observeInterruptions()
@@ -358,6 +360,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             let start = ProcessInfo.processInfo.systemUptime
             watchdog = Task { @MainActor [weak self] in
                 var unavailableSince: TimeInterval?
+                var microphone = MicWatch()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(300))
                     guard let self, !Task.isCancelled, stage != .ended else { return }
@@ -377,7 +380,15 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                         end("Screen sharing paused. Return to the app and try again.")
                         return
                     }
-                    if now - max(start, lastAudioAt) > 6 {
+                    if stage == .live {
+                        switch microphone.step(at: now, lastAudio: lastAudioAt) {
+                        case .fine: break
+                        case .reclaim: Self.reclaim()
+                        case .lost:
+                            end("Another app kept the microphone, so the call ended. Start again when it’s free.")
+                            return
+                        }
+                    } else if now - max(start, lastAudioAt) > 6 {
                         end("No microphone audio. Close other screen viewers and try again.")
                         return
                     }
@@ -398,11 +409,17 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
+    /// Off the main thread, because iOS may take a moment to answer.
+    private static func reclaim() {
+        Task.detached(priority: .userInitiated) { try? AVAudioSession.sharedInstance().setActive(true) }
+    }
+
     private func observeInterruptions() {
         let center = NotificationCenter.default
         notices.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
                                            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.end("Audio was interrupted. Start again when you’re ready.") }
+            // The watchdog keeps trying. A phone call can last, so it gives up.
+            Task { @MainActor in if self?.stage != .ended { Self.reclaim() } }
         })
         notices.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
                                            object: nil, queue: .main) { [weak self] _ in

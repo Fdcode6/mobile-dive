@@ -1,0 +1,197 @@
+import AVFAudio
+import SwiftUI
+import UserNotifications
+
+/// What to do once the page has closed. Setup needs the screen to itself.
+enum SettingsStep { case signIn, pair, test, check, guide, forget }
+
+struct SettingsPage: View {
+    let paired: Bool
+    let signedIn: Bool
+    let canSignIn: Bool
+    let go: (SettingsStep) -> Void
+    let signOut: () -> Void
+    let close: () -> Void
+    @Environment(\.scenePhase) private var scene
+    @State private var microphone = AVAudioApplication.shared.recordPermission
+    @State private var alerts: UNAuthorizationStatus?
+    /// iOS hasn't asked yet, or hasn't said.
+    private var unknown: Bool { alerts == nil || alerts == .notDetermined }
+
+    var body: some View {
+        FlightPage(title: "Settings", close: close) {
+            SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied)
+            FlightSection {
+                Status(title: "This iPhone", icon: "iphone", hue: .sky, state: paired ? "Paired" : "Pair", good: paired,
+                    id: "settings.pair") { go(.pair) }
+                Status(title: "ChatGPT", icon: "person.fill", hue: .mint, state: signedIn ? "Connected" : "Connect", good: signedIn,
+                    id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }
+                Status(title: "Microphone", note: microphone == .undetermined ? "iOS asks when you start your first call" : nil,
+                    icon: "mic.fill", hue: .rose, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,
+                    good: microphone == .granted ? true : microphone == .denied ? false : nil, leaves: true, id: "settings.mic",
+                    action: AppSettings.open)
+                Status(title: "Notifications", note: "So Skydive can ask you things while you use other apps",
+                    icon: "bell.fill", hue: .lilac,
+                    state: alerts == .authorized ? "On" : unknown ? nil : "Turn on",
+                    good: alerts == .authorized ? true : unknown ? nil : false, leaves: true, id: "notifications",
+                    action: AppSettings.notifications)
+            }
+            if paired {
+                FlightSection(title: "Something not working?",
+                    footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
+                    Step(title: "Check connection", note: "See if Skydive can control this iPhone", icon: "antenna.radiowaves.left.and.right",
+                        hue: .sky, id: "check") { go(.check) }
+                    Step(title: "Test one tap", note: "Watch Mobile Dive tap a target", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
+                    Step(title: "Pair again", note: "If iOS stopped accepting this pairing", icon: "link", hue: .mint, id: "settings.repair") { go(.pair) }
+                    Step(title: "Setup guide", note: "Go through setup from the start", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
+                    Outside(title: "Fix a problem", note: "Look up a code such as MD-31", icon: "wrench.and.screwdriver.fill", hue: .sky,
+                        link: FlightFault.guide)
+                }
+            } else {
+                FlightSection(title: "Something not working?") {
+                    Step(title: "Setup guide", note: "Go through setup from the start", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
+                    Outside(title: "Fix a problem", note: "Look up a code such as MD-31", icon: "wrench.and.screwdriver.fill", hue: .sky,
+                        link: FlightFault.guide)
+                }
+            }
+            SettingsPrivacy(paired: paired, signedIn: signedIn, forget: { go(.forget) }, signOut: signOut)
+            Text("Mobile Dive \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
+                .frame(maxWidth: .infinity).textSelection(.enabled)
+        }
+        .task(id: scene) {
+            guard scene == .active else { return }
+            microphone = AVAudioApplication.shared.recordPermission
+            alerts = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+    }
+}
+
+/// The one answer most people open this page for.
+private struct SettingsSummary: View {
+    let paired: Bool
+    let signedIn: Bool
+    let muted: Bool
+    private var words: (title: LocalizedStringKey, note: LocalizedStringKey) {
+        if !paired { return ("Set up this iPhone", "Pair it on Wi-Fi, then connect ChatGPT.") }
+        if !signedIn { return ("Almost ready", "Connect ChatGPT to start talking.") }
+        if muted { return ("Skydive can’t hear you", "Turn on the microphone to start talking.") }
+        return ("Ready to go", "Tap Start Skydive and say what you need.")
+    }
+    var body: some View {
+        HStack(spacing: 16) {
+            FlightCloud(symbol: paired && signedIn && !muted ? "checkmark" : nil, paused: true).frame(width: 74, height: 74)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(words.title).font(.title2.weight(.bold)).tracking(-0.6).accessibilityAddTraits(.isHeader)
+                Text(words.note).font(.subheadline).foregroundStyle(FlightPalette.detail)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 6).padding(.top, 4)
+    }
+}
+
+/// Something that is either in order or one tap from it.
+private struct Status: View {
+    let title: LocalizedStringKey
+    var note: LocalizedStringKey?
+    let icon: String
+    let hue: FlightHue
+    let state: LocalizedStringKey?
+    /// Nil while there is nothing to say yet.
+    let good: Bool?
+    var leaves = false
+    let id: String
+    let action: () -> Void
+
+    private var row: some View {
+        FlightRow(title: title, note: good == true ? nil : note, icon: icon, hue: hue) {
+            if let state {
+                HStack(spacing: 6) {
+                    if good == true { Image(systemName: "checkmark.circle.fill").accessibilityHidden(true) }
+                    Text(state)
+                    if good == false { RowArrow(leaves: leaves) }
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(good == true ? FlightPalette.sea : FlightPalette.action)
+            }
+        }
+    }
+    var body: some View {
+        if good == false {
+            Button(action: action) { row }.buttonStyle(RowButton()).accessibilityIdentifier("flight." + id)
+        } else {
+            row.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct Step: View {
+    let title: LocalizedStringKey
+    let note: LocalizedStringKey
+    let icon: String
+    let hue: FlightHue
+    let id: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            FlightRow(title: title, note: note, icon: icon, hue: hue) { RowArrow() }
+        }
+        .buttonStyle(RowButton()).accessibilityIdentifier("flight." + id)
+    }
+}
+
+private struct Outside: View {
+    let title: LocalizedStringKey
+    var note: LocalizedStringKey?
+    let icon: String
+    let hue: FlightHue
+    let link: URL
+    var body: some View {
+        Link(destination: link) {
+            FlightRow(title: title, note: note, icon: icon, hue: hue) { RowArrow(leaves: true) }
+        }
+        .buttonStyle(RowButton())
+    }
+}
+
+private struct SettingsPrivacy: View {
+    let paired: Bool
+    let signedIn: Bool
+    let forget: () -> Void
+    let signOut: () -> Void
+    @State private var leaving = false
+    @State private var removing = false
+    var body: some View {
+        FlightSection(title: "Account and privacy",
+            footer: "Calls use your ChatGPT allowance. Mobile Dive is an independent app. Its experimental sign-in may appear as Codex.") {
+            Outside(title: "Privacy", note: "What is shared, and with whom", icon: "hand.raised.fill", hue: .lilac,
+                link: URL(string: "https://mobile-dive.web.app/privacy")!)
+            if signedIn {
+                Button { leaving = true } label: {
+                    FlightRow(title: "Sign out of ChatGPT", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
+                }
+                .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")
+                .confirmationDialog("Sign out of Mobile Dive?", isPresented: $leaving, titleVisibility: .visible) {
+                    Button("Sign out", role: .destructive, action: signOut)
+                }
+            }
+            if paired {
+                Button { removing = true } label: {
+                    FlightRow(title: "Remove pairing", icon: "trash.fill", hue: .rose)
+                }
+                .buttonStyle(RowButton()).accessibilityIdentifier("flight.forget")
+                .confirmationDialog("Remove the pairing and local VPN?", isPresented: $removing, titleVisibility: .visible) {
+                    Button("Remove pairing", role: .destructive, action: forget)
+                } message: {
+                    Text("Skydive can’t control this iPhone until you pair again.")
+                }
+            }
+        }
+    }
+}
+
+private extension Bundle {
+    var version: String {
+        let read = { (key: String) in self.object(forInfoDictionaryKey: key) as? String ?? "" }
+        return "\(read("CFBundleShortVersionString")) (\(read("CFBundleVersion")))"
+    }
+}

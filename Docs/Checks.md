@@ -98,3 +98,19 @@ A tester on iPhone Duo couldn’t answer Skydive, and calls ended by themselves.
 Offline tests run the real message handler. Allow gives a yes and nothing runs while a question waits. Don’t Allow, silence, a question taken back, a wrong question’s button and nowhere to ask all give a no. A hangup right after a question is refused, and a written reply goes out unchanged. Fifty setup scenarios cover the stale answer, one that never clears, the download that starts by itself, which failures are tried again and which never are. Fourteen interface tests cover the Allow and reply screens and setup without the download button.
 
 Not verified on a phone: notification buttons, dialling again after a dropped call, and how often Skydive still asks. These need a live call.
+
+## 1.0 (24) sound from other apps
+
+Starting a call stopped music, and a video or song in another app could end the call with “Audio was interrupted.” The app had claimed the phone’s sound for itself and treated any interruption as the end. It now mixes with other sound and asks for the microphone back.
+
+The instructions also became much more permissive: finish the job, choose sensibly, try other ways after a failure, and ask only before paying or for steps nobody asked for. How Skydive follows them needs live calls.
+
+The offline test covers when it asks again and when it gives up. Not verified on a phone: whether iOS keeps the shared microphone running while each kind of app plays, and how well Skydive hears its owner over a loud speaker.
+
+## 1.0 (24) the notification crash and the new pages
+
+Build 23 crashed whenever someone touched a Skydive notification, to open the app, reply or allow a step. Five testers reported it within half an hour, and it ended a call on the owner’s phone too. All six logs show the same thing: iOS stops an app that finishes answering a tap away from the main thread, and Swift’s `async` form of that callback does exactly that. Handing the released code and the new code the same tap gives “off the main thread” and “on the main thread”. `make test` now refuses the `async` form. Tapping a real notification on a phone during a call is still to be checked.
+
+Settings, How it works, the answer, reports and setup details now share one page, card and row in `Page.swift`. Every page was looked at on iPhone 18 Pro, the closed iPhone Duo and with large text. That found Settings scrolling away past its own end, which is fixed.
+
+`make test` runs its parts side by side and takes about 20 seconds instead of a minute. The interface tests went from fourteen to the seven that guard consent, pairing, sign-in, real touches, failures and starting or cancelling a call.

@@ -28,6 +28,13 @@ import CoreText
         precondition(recovery.step(at:10,lastValid:0) == .replaceDriver && recovery.paused)
         recovery.restored()
         precondition(!recovery.paused && recovery.step(at:11,lastValid:10) == .poll)
+        // Another app takes the microphone. Ask for it back, not too often,
+        // and only give up after a while.
+        var mic=MicWatch()
+        precondition(mic.step(at:10,lastAudio:9.5) == .fine && mic.step(at:10.8,lastAudio:9.5) == .reclaim)
+        precondition(mic.step(at:11.1,lastAudio:9.5) == .fine && mic.step(at:12.4,lastAudio:9.5) == .reclaim)
+        precondition(mic.step(at:12.6,lastAudio:12.5) == .fine && mic.step(at:14,lastAudio:12.5) == .reclaim)
+        precondition(mic.step(at:32,lastAudio:12.5) == .reclaim && mic.step(at:33,lastAudio:12.5) == .lost)
         let fixture = sample([("apple.com",0.08),("MacBook Pro",0.14),("Buy",0.18),
                               ("Learn more",0.38),("Search or enter website",0.86)],light:true)
         let test = TestSession()
