@@ -13,7 +13,10 @@ class Feed {
 }
 @MainActor final class FlightDriver {
     var readFailures=[String:Int]()
-    var closed=false,failed=false,resets=0
+    var closed=false,failed=false,resets=0,prepared=0
+    let names:Int
+    init(names:Int=7){self.names=names}
+    func prepare()async{prepared+=1}
     func current(budget:Int=650)async->FlightScene?{failed ? nil:FlightScene(ok:true,pid:42)}
     func reopenContext()async->FlightScene? {resets+=1;return nil}
     func open(_ data:Data,port:UInt16)async->FlightAttempt {.at(.done,.none,port:port)}
@@ -24,7 +27,7 @@ class Feed {
     var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
     var retiredReads=[String:Int]()
-    var monitor:Task<Void,Never>?, pending=false,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
+    var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     func audit(_ s:String){precondition(s=="recovering")}
     func advance(_ time:Double){now=time;capture?.lastAudioAt=time}
@@ -34,16 +37,26 @@ class Feed {
         t.advance(4)
         t.supervise(t.ticket)
         defer {t.monitor?.cancel()}
-        for _ in 0..<40 where old.resets<1 {try await Task.sleep(for:.milliseconds(25))}
-        precondition(t.mediaReady(t.ticket) && !t.ready(t.ticket) && t.recovery.paused && old.resets==1)
+        for _ in 0..<200 where old.resets<1 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.mediaReady(t.ticket) && t.ready(t.ticket) && !t.recovery.paused && old.resets==1)
         t.advance(7)
-        for _ in 0..<40 where old.resets<2 {try await Task.sleep(for:.milliseconds(25))}
-        precondition(t.mediaReady(t.ticket) && !t.ready(t.ticket) && old.resets==2)
+        for _ in 0..<200 where old.resets<2 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.mediaReady(t.ticket) && t.ready(t.ticket) && old.resets==2)
+        precondition(t.recoveryCount==0 && t.session?.fences==0)
         t.advance(12)
-        for _ in 0..<40 where t.recovery.paused {try await Task.sleep(for:.milliseconds(25))}
-        precondition(t.driver !== old && old.closed && t.ready(t.ticket) && !t.ready(UUID()))
+        for _ in 0..<200 where t.driver===old || t.recovery.paused || t.driver?.prepared != 1 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.driver !== old && old.closed && t.driver?.prepared==1 && t.ready(t.ticket) && !t.ready(UUID()))
         precondition(t.recoveryCount==1 && t.session?.fences==1 && t.session?.revisions==1)
         precondition(t.messages.isEmpty)
-        print("Passed 12s control loss, active media, suspended input, two channel resets, driver replacement, view invalidation and silent recovery")
+        // An app that opens by itself starts a new view. One the session asked
+        // for already did.
+        t.adopt(FlightScene(ok:true,pid:50),since:12)
+        precondition(t.pid==50 && t.revision==3 && t.session?.revisions==2)
+        t.arriving=t.now+1
+        t.adopt(FlightScene(ok:true,pid:51),since:12)
+        precondition(t.pid==51 && t.revision==3 && t.session?.revisions==2)
+        t.adopt(FlightScene(ok:true,pid:51),since:12)
+        precondition(t.revision==3)
+        print("Passed 12s of failed lookups with input live, two channel resets, driver replacement, view invalidation, silent recovery and app switches")
     }
 }

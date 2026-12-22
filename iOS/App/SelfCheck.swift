@@ -8,7 +8,7 @@ import Darwin
 ///
 ///     xcrun devicectl device process launch --device <id> <bundle id> -- -selfcheck link
 enum SelfCheck: String {
-    case link, tap, check, pair
+    case link, tap, check, pair, speed
     static var requested: Self? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-selfcheck"), args.indices.contains(index + 1) else { return nil }
@@ -24,6 +24,7 @@ struct SelfCheckView: View {
     var body: some View {
         NavigationStack {
             if kind == .tap { FlightView(model: model) }
+            else if kind == .speed { SpeedCheckView(done: save).ignoresSafeArea() }
             else if kind != .link { LiveView(model: live, setup: model) }
             else {
                 List(lines, id: \.self) { Text($0).font(.footnote.monospaced()) }.navigationTitle("Self check")
@@ -33,6 +34,7 @@ struct SelfCheckView: View {
         .task {
             try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: "selfcheck.json"))
             try? await Task.sleep(for: .seconds(1.2))
+            if kind == .speed { return }
             if kind == .tap {
                 model.test()
                 while model.busy { try? await Task.sleep(for: .milliseconds(100)) }

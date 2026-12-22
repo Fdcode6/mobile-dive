@@ -951,7 +951,7 @@ pub unsafe extern "C" fn rr_device_button(device: *mut RRDevice, name: *const c_
 
 /// Hardware buttons: name, HID usage page and code (consumer page), and how long to hold.
 const BUTTONS: [(&str, u64, u64, u64); 4] = [
-    ("home", 0x0C, 0x40, 80),
+    ("home", 0x0C, 0x40, 30),
     ("lock", 0x0C, 0x30, 200),
     ("volume-up", 0x0C, 0xE9, 80),
     ("volume-down", 0x0C, 0xEA, 80),
@@ -1263,11 +1263,10 @@ async fn connect_usb(udid: Option<String>) -> Result<Link, String> {
 /// The most that is typed in one call: beyond it, a slip in the middle is too costly, and paste does it in one.
 const LONGEST_TYPED: usize = 2000;
 
-/// Between two strokes of a text. The device takes keys at its own pace — about 45 ms a
-/// character was seen (iOS 27, a note) — and keeps what comes faster for later: sent at 15 ms
-/// a character, a long text was still being typed a minute after this had returned, where
-/// nothing here could stop it and the next look showed half of it. Slower than the device.
-const STROKE_PAUSE: u64 = 60;
+/// Between two strokes of a text. The device keeps keys that come faster than it takes them, so
+/// too short a pause returns before the text is shown. Mobile Dive types at most 128 characters
+/// at once: on iOS 27.3 they were exact and on screen as this returned (Docs/Investigations.md).
+const STROKE_PAUSE: u64 = 8;
 
 /// A text as the keys it is typed with: each stroke whole, and the device's time after it.
 fn type_steps(strokes: &[(u64, bool)]) -> Vec<Step> {
@@ -1412,10 +1411,12 @@ fn lifted(fingers: &[TouchscreenContact]) -> Vec<TouchscreenContact> {
     fingers.iter().map(|f| TouchscreenContact { touching: false, ..*f }).collect()
 }
 
-/// A tap: down, held long enough to count, up.
+/// A tap: down, held for at least one frame of a 60 Hz screen, up.
 fn tap_steps(x: u16, y: u16) -> Vec<Touch> {
-    vec![Touch::At(finger(true, x, y)), Touch::Wait(50), Touch::At(finger(false, x, y))]
+    vec![Touch::At(finger(true, x, y)), Touch::Wait(TAP_HOLD), Touch::At(finger(false, x, y))]
 }
+
+const TAP_HOLD: u64 = 20;
 
 /// A drag: down at the start, on along the line a sample every `every` ms (slow enough to read
 /// as a drag, not a tap), down at the end, up.
@@ -1437,10 +1438,10 @@ fn drag_steps(from: (u16, u16), to: (u16, u16), samples: u32, every: u64) -> Vec
         steps.push(Touch::Wait(every));
     }
     if scroll {
-        for i in 0..6 {
-            let y = (i32::from(slow) + tail*i/6) as u16;
+        for i in 0..4 {
+            let y = (i32::from(slow) + tail*i/4) as u16;
             steps.push(Touch::At(finger(true, to.0, y)));
-            steps.push(Touch::Wait(32));
+            steps.push(Touch::Wait(16));
         }
     }
     steps.push(Touch::At(finger(true, to.0, to.1)));
@@ -2625,7 +2626,7 @@ mod tests {
         let one = |state, x, y| build_touchscreen_report(state, x, y, Some(7));
         let tap = tap_steps(10, 20);
         assert_eq!(reports(&tap), vec![one(TOUCHSCREEN_STATE_CONTACT, 10, 20), one(TOUCHSCREEN_STATE_RELEASE, 10, 20)]);
-        assert_eq!(tap.iter().filter(|s| matches!(s, Touch::Wait(50))).count(), 1);
+        assert_eq!(tap.iter().filter(|s| matches!(s, Touch::Wait(TAP_HOLD))).count(), 1);
         let drag = drag_steps((0, 100), (100, 0), 4, 16);
         assert_eq!(reports(&drag), vec![
             one(TOUCHSCREEN_STATE_CONTACT, 0, 100), one(TOUCHSCREEN_STATE_CONTACT, 25, 75), one(TOUCHSCREEN_STATE_CONTACT, 50, 50),
@@ -2646,7 +2647,7 @@ mod tests {
             assert_eq!(points[0], (true, from));
             assert_eq!(&points[points.len()-2..], &[(true,to),(false,to)]);
             assert!(points.windows(2).all(|p| if from>to {p[0].1>=p[1].1} else {p[0].1<=p[1].1}));
-            assert!(points[points.len()-8..].windows(2).all(|p| p[0].1.abs_diff(p[1].1)<=80));
+            assert!(points[points.len()-6..].windows(2).all(|p| p[0].1.abs_diff(p[1].1)<=120));
             assert!(matches!(steps[steps.len()-2],Touch::Wait(50)));
         }
         let horizontal = drag_steps((30000,1000),(2000,1000),16,16);
@@ -2786,8 +2787,7 @@ mod tests {
         assert_eq!(free, [true, false, false, false, true, true, false, true]);
         assert_eq!(down, 0);
         let waits: Vec<u64> = steps.iter().filter_map(|s| if let Step::Wait(ms) = s { Some(*ms) } else { None }).collect();
-        assert_eq!(waits, [90, 60]);
-        assert!(waits.iter().all(|&ms| ms > 45), "slower than the device was seen to take keys");
+        assert_eq!(waits, [12, 8]);
         let longest: u64 = type_steps(&vec![(0x04, true); LONGEST_TYPED]).iter().filter_map(|s| if let Step::Wait(ms) = s { Some(*ms) } else { None }).sum();
         assert!(Duration::from_millis(longest) < input_time(&Input::Type(vec![(0x04, true); LONGEST_TYPED])));
     }
@@ -2813,7 +2813,7 @@ mod tests {
     fn an_input_gets_the_time_its_length_needs() {
         let ten = Duration::from_secs(10);
         // A touch has room to find its surface besides.
-        assert_eq!(input_time(&Input::Touch(tap_steps(1, 1))), ten + DISPLAY_WAIT * 2 + Duration::from_millis(50));
+        assert_eq!(input_time(&Input::Touch(tap_steps(1, 1))), ten + DISPLAY_WAIT * 2 + Duration::from_millis(TAP_HOLD));
         assert_eq!(input_time(&Input::Touch(drag_steps((0, 0), (9, 9), 5000 / 16, 16))), ten + DISPLAY_WAIT * 2 + Duration::from_millis(4992));
         let pinch = pinch_steps(&Pinch { centre: (0.5, 0.5), scale: 2.0, degrees: 0.0, ms: 5000 }, (1.0, 1.0)).unwrap();
         assert_eq!(input_time(&Input::Touch(pinch)), ten + DISPLAY_WAIT * 2 + Duration::from_millis(4992));

@@ -13,7 +13,6 @@ char *rr_device_tap(RRDevice *,double,double);
 void rr_string_free(char *);
 #include "Context.h"
 #include "SoloAudio.h"
-char *flight_resolve_application(RRDevice *, const char *);
 char *rr_device_swipe(RRDevice *,double,double,double,double,uint32_t);
 char *rr_device_type(RRDevice *,const char *);
 char *rr_device_button(RRDevice *,const char *);

@@ -27,11 +27,11 @@ Every problem shows a code such as **MD-31**, what happened and numbered steps t
 
 ### Answers and connection issues
 
-Allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. From build 17 a brief loss of control pauses touch input while the app reconnects silently. Screen and voice sharing continue until you stop them or the session ends.
+Allow optional notifications to see answers and problems while using another app. Check your iOS preview settings first. If control is lost, the app reconnects silently and pauses touch input only while it replaces the connection. Screen and voice sharing continue until you stop them or the session ends.
 
 ## How it works
 
-ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive checks that the same app is still foreground before sending input. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
+ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to OpenAI. A temporary local VPN lets the app reach the same phone’s paired developer services. Mobile Dive follows which app is in front while it works and drops actions meant for a previous one. It does not classify page content or filter actions by label. There’s no desktop relay or separate automation app.
 
 - **Setup** requires Developer Mode. If it’s missing, waiting to pair in Mobile Dive may make it appear, and pairing with Xcode once is the known way. Recovery worked on a previously prepared phone. First use on a never-paired phone is unverified.
 - **Cellular** needs Airplane Mode for a moment when a session starts, because iOS opens controls only on Wi-Fi or offline. The session keeps working after cellular returns.

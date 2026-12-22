@@ -1,28 +1,54 @@
 import Foundation
 
-/// All native operations are serialized, including close. Revocation uses the
-/// native cancellation flag so a pending gesture can release its contact.
+/// App names for one session, read once. Shared when a driver is replaced.
+final class AppNames:@unchecked Sendable {
+    let list=flight_names_new()
+    deinit {flight_names_free(list)}
+}
+
+/// Inputs run one at a time. Foreground lookups and app names have queues of
+/// their own, so a slow answer never holds up a tap. Close waits for all three.
+/// Revocation uses the native cancellation flag so a pending gesture can
+/// release its contact.
 final class FlightDriver:@unchecked Sendable {
     private let work=DispatchQueue(label:"Mobile Dive • paired device",qos:.userInitiated)
-    private let run=TestRun()
-    private var context:OpaquePointer?
+    private let looks=DispatchQueue(label:"Mobile Dive • foreground",qos:.userInitiated)
+    private let labels=DispatchQueue(label:"Mobile Dive • app names",qos:.userInitiated)
+    let names:AppNames
+    init(names:AppNames=AppNames()){self.names=names}
+    private let link=TestRun()
+    private var context:OpaquePointer? // Only touched on `looks`.
     private let lock=NSLock()
     private var cancelled=false
     private var stopped:Bool { lock.withLock{cancelled} }
-    private var cache=[String:String]()
-    func stop(){lock.withLock{cancelled=true};run.cancel()}
-    private func serial<T:Sendable>(_ fn:@escaping @Sendable () -> T)async ->T {
-        await withCheckedContinuation { c in work.async{ c.resume(returning:fn()) } }
+    func stop(){lock.withLock{cancelled=true};link.cancel()}
+    private func run<T:Sendable>(on queue:DispatchQueue,_ fn:@escaping @Sendable () -> T)async ->T {
+        await withCheckedContinuation { c in queue.async{ c.resume(returning:fn()) } }
     }
+    private func serial<T:Sendable>(_ fn:@escaping @Sendable () -> T)async ->T {await run(on:work,fn)}
     func open(_ pairing:Data,port:UInt16)async->FlightAttempt {
-        await serial { [self] in
+        let attempt:FlightAttempt=await serial { [self] in
             guard !stopped else {return .at(.dial,.cancelled,port:port)}
-            let attempt=run.connect(pairing,port:port)
+            let attempt=link.connect(pairing,port:port)
             guard attempt.opening == .ready else {return attempt}
-            guard !stopped else {return .at(.done,.cancelled,port:port)}
-            context=flight_context_new()
-            return context != nil ? attempt : .at(.done,.internalError,port:port)
+            return stopped ? .at(.done,.cancelled,port:port) : attempt
         }
+        guard attempt.opening == .ready else {return attempt}
+        let ready=await run(on:looks) { [self] in
+            context=flight_context_new()
+            return context != nil
+        }
+        return ready ? attempt : .at(.done,.internalError,port:port)
+    }
+    /// Everything the first action would otherwise wait for. Sends no input.
+    func prepare()async {
+        async let hands:Void=serial { [self] in
+            if !stopped,let device=link.device {_=flight_warm(device)}
+        }
+        async let apps:Void=run(on:labels) { [self] in
+            if !stopped,let device=link.device {_=flight_names_load(names.list,device)}
+        }
+        _=await (hands,apps)
     }
     struct Sweep:Sendable {
         var port:UInt16?=nil
@@ -33,29 +59,29 @@ final class FlightDriver:@unchecked Sendable {
         await serial { [self] in
             guard !stopped else {return Sweep()}
             var stats=FlightSweep()
-            let port=ports.withUnsafeBufferPointer {flight_reach_sweep($0.baseAddress,$0.count,32000,run.stop,&stats)}
+            let port=ports.withUnsafeBufferPointer {flight_reach_sweep($0.baseAddress,$0.count,32000,link.stop,&stats)}
             return Sweep(port:port==0 ? nil:port,tried:Int(stats.tried),milliseconds:Int(stats.total_ms),answeredForAll:stats.silent>48)
         }
     }
     /// The setup test's single tap, limited to the middle of our own screen.
     func tapTarget(_ point:CGPoint)async->TapReceipt {
-        await serial { [self] in stopped ? .failed : run.send(point) }
+        await serial { [self] in stopped ? .failed : link.send(point) }
     }
     func support() async -> FlightSupport {
         await serial { [self] in
-            guard !stopped, let device=run.device else {return .unknown}
+            guard !stopped, let device=link.device else {return .unknown}
             return FlightSupport(rawValue:flight_image_probe(device)) ?? .unknown
         }
     }
     func installedImageStatus() async -> Int32 {
         await serial { [self] in
-            guard !stopped,let device=run.device else {return 0}
+            guard !stopped,let device=link.device else {return 0}
             return flight_image_installed(device)
         }
     }
     func appleRequest(_ directory:URL) async -> Data? {
         await serial { [self] in
-            guard !stopped,let device=run.device else {return nil}
+            guard !stopped,let device=link.device else {return nil}
             var bytes:UnsafeMutablePointer<UInt8>?
             var count=0
             let status=flight_image_request(device,directory.path,&bytes,&count)
@@ -66,7 +92,7 @@ final class FlightDriver:@unchecked Sendable {
     }
     func installSupport(_ directory:URL,ticket:Data) async -> Int32 {
         await serial { [self] in
-            guard !stopped,let device=run.device,(1...1048576).contains(ticket.count) else {return 0}
+            guard !stopped,let device=link.device,(1...1048576).contains(ticket.count) else {return 0}
             let status=ticket.withUnsafeBytes { raw in
                 flight_image_install(device,directory.path,raw.bindMemory(to:UInt8.self).baseAddress,raw.count)
             }
@@ -75,10 +101,11 @@ final class FlightDriver:@unchecked Sendable {
     }
     func close()async {
         stop()
-        await serial { [self] in
+        await run(on:labels) {}
+        await run(on:looks) { [self] in
             if let context {flight_context_free(context);self.context=nil}
-            run.close();cache.removeAll()
         }
+        await serial { [self] in link.close()}
     }
     // Fixed category counters only, never screen content or app identities.
     private let statsLock=NSLock()
@@ -89,7 +116,7 @@ final class FlightDriver:@unchecked Sendable {
         context=flight_context_new()
     }
     private func read(_ timeout:UInt32)->FlightScene? {
-        guard !stopped,let d=run.device,let context else {return nil}
+        guard !stopped,let context,let d=link.device else {return nil}
         guard let raw=flight_context_read(context,d,timeout) else {return nil}
         defer {rr_string_free(raw)}
         let n=strnlen(raw,4097)
@@ -110,28 +137,22 @@ final class FlightDriver:@unchecked Sendable {
     }
     /// Drop a stalled read channel, retaining the paired connection and HID.
     func reopenContext() async -> FlightScene? {
-        await serial { [self] in
-            guard !stopped,run.device != nil else {return nil}
+        await run(on:looks) { [self] in
+            guard !stopped,context != nil else {return nil}
             resetReader()
             return read(1800)
         }
     }
     func current(budget:UInt32=950)async ->FlightScene? {
-        await serial{[self] in read(budget)}
+        await run(on:looks) {[self] in read(budget)}
     }
     func resolve(_ name:String)async->String? {
         guard LaunchName.valid(name) else {return nil}
-        return await serial{[self] in
-            guard !stopped,let device=run.device else {return nil}
-            let key=name.lowercased()
-            if let target=cache[key]{return target}
-            let found:String?
-            if let p=flight_resolve_application(device,name){
-                defer {rr_string_free(p)}
-                found=String(validatingCString:p)
-            } else {found=nil}
-            guard let id=found,!id.isEmpty,!stopped else {return nil}
-            cache[key]=id
+        return await run(on:labels) {[self] in
+            guard !stopped,let device=link.device,
+                  let found=flight_resolve_application(names.list,device,name) else {return nil}
+            defer {rr_string_free(found)}
+            guard let id=String(validatingCString:found),!id.isEmpty,!stopped else {return nil}
             return id
         }
     }
@@ -139,33 +160,23 @@ final class FlightDriver:@unchecked Sendable {
     // The only gesture allowed from inside Flight, before the live command
     // channel is armed. The caller has just verified sharing and owner focus.
     func issueHomeFromFlight(before:TimeInterval)async->Delivery {
-        await serial{[self] in
-            guard !stopped,let d=run.device,let front=read(900),front.valid,
-                  front.pid==ProcessInfo.processInfo.processIdentifier,
-                  !stopped,ProcessInfo.processInfo.systemUptime<before else {return .changed}
+        guard let front=await current(budget:900),front.valid,
+              front.pid==ProcessInfo.processInfo.processIdentifier else {return .changed}
+        return await serial{[self] in
+            guard !stopped,let d=link.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
             return TapReceipt.consume(rr_device_button(d,"home")){rr_string_free($0)} == .accepted ? .sent:.uncertain
         }
     }
-    func issue(_ input:Gesture,app:String?=nil,expected:Int32,before:TimeInterval)async ->Delivery {
+    /// Sends one gesture at once. The session follows the foreground app beside
+    /// this and refuses commands meant for a previous one. Never sent twice.
+    func issue(_ input:Gesture,app:String?=nil,before:TimeInterval)async ->Delivery {
         guard FlightPolicy.supports(input) else {return .changed}
         return await serial { [self] in
-            guard !stopped,let d=run.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
-            var result=read(650)
-            // One repair of a failed lookup *before* sending anything. A PID
-            // mismatch must never trigger a retry. Neither may a sent gesture.
-            if result?.valid != true,!stopped {
-                let remaining=before-ProcessInfo.processInfo.systemUptime
-                if remaining>0.2 {
-                    resetReader()
-                    result=read(UInt32(min(remaining,0.85)*1000))
-                }
-            }
-            guard let front=result,front.valid,front.pid==expected,
-                  ProcessInfo.processInfo.systemUptime<before,!stopped else {return .changed}
+            guard !stopped,let d=link.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
             let p:UnsafeMutablePointer<CChar>?
             switch input {
-            case let .open(name):
-                guard let app,cache[name.lowercased()]==app else {return .changed}
+            case .open:
+                guard let app else {return .changed}
                 p=rr_device_activate(d,app)
             case let .tap(x,y):p=rr_device_tap(d,x,y)
             case let .drag(x,y,a,b,t):p=rr_device_swipe(d,x,y,a,b,UInt32(t*1000))

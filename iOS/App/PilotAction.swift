@@ -135,7 +135,7 @@ struct PilotCursor {
             let to = try position(body["to"] as? [String:Any] ?? body, relativeTo: from)
             guard from != to else { throw Invalid.bounds }
             point = to
-            return .action(.drag(from, to, 0.30))
+            return .action(.drag(from, to, 0.22))
         case "computer.release":
             guard let start = contact, let point else { throw Invalid.order }
             let end = try position(body, relativeTo: point)
@@ -149,11 +149,12 @@ struct PilotCursor {
             guard dx != 0 || dy != 0 else { throw Invalid.bounds }
             let horizontal = abs(dx) > abs(dy)
             let delta = horizontal ? dx : dy
-            let distance = abs(delta) <= 3 ? 0.08 : (abs(delta) <= 12 ? 0.25 : 0.64)
+            // A quick finger loses a little distance before the page follows it.
+            let distance = abs(delta) <= 3 ? 0.09 : (abs(delta) <= 12 ? 0.27 : 0.70)
             let a = 0.5 + (delta < 0 ? distance : -distance) / 2
             let from = horizontal ? CGPoint(x: a, y: 0.5) : CGPoint(x: 0.5, y: a)
             let to = CGPoint(x: 1 - from.x, y: 1 - from.y)
-            return .action(.drag(from, to, distance < 0.4 ? 0.23 : 0.30))
+            return .action(.drag(from, to, 0.16))
         default: throw Invalid.unsupported
         }
     }

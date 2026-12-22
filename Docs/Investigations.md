@@ -30,9 +30,10 @@ The decisive test was small. We unplugged the iPhone, turned off Wi-Fi, launched
 10. [Why browsing failed](#why-browsing-failed)
 11. [Release history and evidence](#release-history-and-evidence)
 12. [Build 18: the moving port](#build-18-the-moving-port)
-13. [Troubleshooting](#troubleshooting)
-14. [What to test next](#what-to-test-next)
-15. [Source and evidence index](#source-and-evidence-index)
+13. [Build 19: where the time went](#build-19-where-the-time-went)
+14. [Troubleshooting](#troubleshooting)
+15. [What to test next](#what-to-test-next)
+16. [Source and evidence index](#source-and-evidence-index)
 
 ## Which product does what
 
@@ -428,6 +429,19 @@ On our own Wi-Fi, one iPhone advertised 49152 and another 58104. The development
 
 Build 18 finds the port, names the step that fails and gives each failure a code. The measurements are in [Checks](Checks.md), and the fixes for each code are in [Troubleshooting](Troubleshooting.md).
 
+## Build 19: where the time went
+
+Build 17’s median tap took 426 ms in a live run, and we couldn’t say why. Timing each part on the phone showed four causes.
+
+1. **The check in front of every action.** Asking which app is in front takes 2–10 ms on a simple screen. On a web page with 900 paragraphs it took up to 0.95 s, timed out, and the action was refused after 1.5 s. This also fits the unexplained lookup failures in builds 16 and 17. The check now runs beside input.
+2. **Waits that were longer than iOS needs.** A tap held for 0 ms still counted, and so did one held for 50. Text with no pause between keys was exact. We kept a margin: a 20 ms hold and 8 ms per key. A scroll with four 16 ms final steps and a 50 ms rest stops as cleanly as the older, slower one.
+3. **Work done at the moment it was needed.** Reading the app list took 0.67–1.35 s for every new app name. Opening the touch channel added about 200 ms to the first tap. Both now happen while you choose what to share.
+4. **Video that started slowly.** WebRTC begins at 0.3 Mbps and the encoder can drop a new screen. The next copy came 0.95 s later. A higher starting rate and three quick repeats removed the long gaps.
+
+Two traps are worth knowing. Text sent right after tapping a web field loses its first letter, so typing waits until 0.2 s after a tap. A switch to a screen that was already still, such as Home on the Home Screen, blocked all input until something moved. That bug existed before and is fixed.
+
+The numbers and their limits are in [Checks](Checks.md).
+
 ## Troubleshooting
 
 [The troubleshooting guide](Troubleshooting.md) lists every code the app shows from build 18. The table below covers earlier builds and engineering checks.
@@ -454,7 +468,7 @@ Start with the cheapest check that can separate two possible causes. A protected
 |---|---|---|
 | 1 | Never-prepared phone, public TestFlight build | No USB, prior developer pairing or debugger. Record whether Developer Mode appears, provisioning succeeds, a real tap lands, and a live call completes. Record the first blocking step if it fails. |
 | 2 | Upgrade from the actual companion | Update build 11 in place. Verify new onboarding, old settings isolation, pairing, screen and mic consent, notifications and a two-turn call. |
-| 3 | Diagnose the intermittent foreground failures | Repeat the same scripted browsing task with static and dynamic pages, then with and without voice. Compare aggregate error categories, timing and app transitions. Keep page content, coordinates and transcripts out of diagnostics. |
+| 3 | Confirm that slow pages explain the foreground failures | Repeat the same scripted browsing task with static and dynamic pages, then with and without voice. Compare aggregate error categories, timing and app transitions. Keep page content, coordinates and transcripts out of diagnostics. |
 | 4 | Recovery on real hardware | Induce an ordinary temporary connectivity interruption. Verify no stale action lands, no recovery-success notification appears, a new instruction works, and Stop still works during recovery. |
 | 5 | Cellular and durability | Compare cold start, Wi-Fi handoff, return to Wi-Fi, restarts and different carriers. Measure time to first successful input, energy, dropout rate and actual outcomes. |
 | 6 | Performance and accessibility | Run matched tasks across multiple devices. Report median and 95th percentile separately for voice-to-first-action, local dispatch, visual change and answer. Include larger text, Reduce Motion, VoiceOver and notification previews. |

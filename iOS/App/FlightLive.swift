@@ -43,6 +43,9 @@ import AVFAudio
     private var pid:Int32=0
     private var revision:UInt64=0
     private var pending=false
+    /// A requested switch changes the app in front once, a moment later.
+    private var arriving=0.0
+    private var tapped=0.0
     private var recovery=ControlRecovery()
     private var recoveryCount=0
     private var retiredReads=[String:Int]()
@@ -124,7 +127,7 @@ import AVFAudio
         phase = .waking;status="Starting the local connection…";fault=nil;lastAnswer=nil
         retiredReads.removeAll();recoveryCount=0
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
-        launched=now;started=0;lastContext=0;lastAudit=0;revision=0;pid=0
+        launched=now;started=0;lastContext=0;arriving=0;tapped=0;lastAudit=0;revision=0;pid=0
         audit("opening")
         app.isIdleTimerDisabled=test // Auto-Lock would end a download or check.
         watchdog=Task{[weak self] in
@@ -167,6 +170,10 @@ import AVFAudio
                     finish(nil,code:"check-passed")
                 } else {
                     guard signedIn else {throw CancellationError()}
+                    // While the owner chooses what to share, so that the first
+                    // tap and the first app to open don't wait.
+                    let ready=opener.driver
+                    Task {await ready.prepare()}
                     path.mark("picker")
                     present(id)
                 }
@@ -465,13 +472,12 @@ import AVFAudio
         guard await driver.issueHomeFromFlight(before:now+1.4) == .sent else {throw FlightFault.home}
         try check(id)
         let end=now+6
-        try await Task.sleep(for:.milliseconds(600))
         while now<end {
-            try await Task.sleep(for:.milliseconds(120))
+            try await Task.sleep(for:.milliseconds(40))
             try check(id)
-            if app.applicationState == .background,now-departed>0.55,
+            if app.applicationState == .background,now-departed>0.55,capture.lastFrameAt>departed,
                let front=await driver.current(),front.valid,let top=front.pid,
-               top != ProcessInfo.processInfo.processIdentifier, capture.lastFrameAt>departed,
+               top != ProcessInfo.processInfo.processIdentifier,
                capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
                 try check(id)
                 recovery.restored();recoveryCount=0
@@ -487,7 +493,7 @@ import AVFAudio
         throw FlightFault.home
     }
     private func ready(_ id:UUID)->Bool {
-        mediaReady(id) && !recovery.paused && now-lastContext<ControlRecovery.expiry
+        mediaReady(id) && !recovery.paused
     }
     private func mediaReady(_ id:UUID)->Bool {
         guard ticket==id,phase == .live,app.applicationState == .background,app.isProtectedDataAvailable,
@@ -497,17 +503,19 @@ import AVFAudio
     private func adopt(_ front:FlightScene,since start:Double,force:Bool=false) {
         guard let top=front.pid,top>0 else {return}
         lastContext=now
-        if top != pid || force {
-            pid=top;revision &+= 1;changed=start
-            session?.changeView(revision,after:start)
-        }
+        guard top != pid || force else {return}
+        pid=top
+        // The switch that asked for this app already began a new view.
+        guard force || now>=arriving else {return}
+        revision &+= 1;changed=start
+        session?.changeView(revision,after:start)
     }
     private func supervise(_ id:UUID) {
         monitor=Task { [weak self] in
             while !Task.isCancelled {
-                do {try await Task.sleep(for:.milliseconds(550))}catch{return}
+                // Beside the inputs, never in front of them.
+                do {try await Task.sleep(for:.milliseconds(250))}catch{return}
                 guard let self,self.ticket==id,self.phase == .live,let driver=self.driver else {return}
-                guard !self.pending else {continue}
                 let previous=self.lastContext
                 let wasPaused=self.recovery.paused
                 let action=self.recovery.step(at:self.now,lastValid:previous)
@@ -520,14 +528,14 @@ import AVFAudio
                 }
                 let front:FlightScene?
                 switch action {
-                case .poll:front=await driver.current()
+                case .poll:front=await driver.current(budget:2000)
                 case .reopenContext:front=await driver.reopenContext()
                 case .replaceDriver:front=await self.replaceDriver(id,old:driver)
                 }
-                guard self.ticket==id,!self.pending,self.lastContext==previous else {continue}
+                guard self.ticket==id else {continue}
                 if let front,front.valid {
-                    let resumed=self.recovery.paused || self.now-previous>=ControlRecovery.expiry
-                    if self.recovery.paused {
+                    let resumed=self.recovery.paused
+                    if resumed {
                         self.notices.recovered()
                     }
                     self.recovery.restored()
@@ -541,7 +549,7 @@ import AVFAudio
     /// request pairing, start a new VPN or replay an action in the background.
     private func replaceDriver(_ id:UUID,old:FlightDriver) async ->FlightScene? {
         guard tunnel?.connected==true,let data=try? PairStore.read() else {return nil}
-        let replacement=FlightDriver()
+        let replacement=FlightDriver(names:old.names)
         guard await replacement.open(data,port:FlightPort.remembered() ?? FlightPort.usual).opening == .ready,
               ticket==id,!Task.isCancelled,let front=await replacement.current(budget:2000),
               front.valid,ticket==id,phase == .live,driver===old,!Task.isCancelled else {
@@ -550,6 +558,7 @@ import AVFAudio
         }
         retiredReads.merge(old.readFailures,uniquingKeysWith:+)
         driver=replacement
+        Task {await replacement.prepare()}
         await old.close()
         return front
     }
@@ -576,7 +585,7 @@ import AVFAudio
               let frame=capture.latestFrame,let service=session,service.alive else {rejected+=1;return false}
         pending=true
         defer {if self.ticket==id {pending=false}}
-        let origin=now,top=pid,view=revision
+        let origin=now,view=revision
         guard ScreenFrame.hasContrast(frame) else {rejected+=1;return false}
         let requested:String?
         if case let .open(name)=command {
@@ -584,46 +593,38 @@ import AVFAudio
             try check(id)
             guard requested != nil else {rejected+=1;return false}
         } else {requested=nil}
-        try check(id)
-        // issue() verifies the current foreground PID on the serial
-        // driver queue immediately before sending the input.
-        let deadline=origin+(command.navigation ? 4.5:1.55)
-        guard now<deadline,ready(id),revision==view,pid==top,service.alive else {rejected+=1;return false}
-        let sent=await driver.issue(command,app:requested,expected:top,before:deadline)
-        try check(id)
-        switch sent {
-        case .uncertain, .changed:
-            rejected+=1
-            if let actual=await driver.current(),actual.valid {
-                try check(id)
-                adopt(actual,since:origin,force:true)
-            }
-            return false
-        case .sent:break
+        if command.types,now<tapped+0.2 {
+            // A web page takes a moment to focus the field that was tapped.
+            // Sent at once, the first letter was lost.
+            try await Task.sleep(for:.seconds(tapped+0.2-now))
         }
+        try check(id)
+        // The monitor follows the foreground app beside this. A switch it saw
+        // began a new revision, and this command belongs to the old one. Asking
+        // again here cost up to 0.95 s in front of a tap on a heavy web page.
+        let deadline=origin+(command.navigation ? 4.5:1.55)
+        guard now<deadline,ready(id),revision==view,service.alive else {rejected+=1;return false}
+        if command.navigation {arriving=deadline}
+        let sent=await driver.issue(command,app:requested,before:deadline)
+        try check(id)
+        guard sent == .sent else {arriving=0;rejected+=1;return false}
         events+=1
-        if case .tap=command {taps+=1;latencies.append(Int(1000*(now-origin)))}
-        // The driver just verified the PID. The monitor and the next
-        // input will independently detect any subsequent foreground change.
-        lastContext=now
+        if case .tap=command {tapped=now;taps+=1;latencies.append(Int(1000*(now-origin)))}
         guard command.navigation else {return true}
         switches+=1
+        let issued=now
+        // iOS reports Home as in front about a second after the press.
+        arriving=issued+1.8
         service.fence()
         // Accept the first actual transition instead of sleeping on every launch.
-        // Spotlight and the app switcher can remain in the same process.
-        for poll in 0..<9 {
-            let next=await driver.current()
+        while capture.lastFrameAt<=issued,now<issued+0.4 {
+            try await Task.sleep(for:.milliseconds(15))
             try check(id)
-            if let next,next.valid {
-                if next.pid != top || capture.lastFrameAt > origin || poll == 8 {
-                    adopt(next,since:origin,force:true)
-                    return true
-                }
-            }
-            if now>=deadline {break}
-            try await Task.sleep(for:.milliseconds(45))
         }
-        service.fence()
+        // Nothing moved: this screen was already the destination.
+        let moved=capture.lastFrameAt>issued
+        revision &+= 1;changed=issued
+        service.changeView(revision,after:moved ? issued : capture.lastFrameAt-0.001)
         return true
     }
     func stop(){finish(nil,code:"stopped")}

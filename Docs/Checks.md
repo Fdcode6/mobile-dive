@@ -44,3 +44,25 @@ Measured on an iPhone 18 Pro with iOS 27.3, with a development build:
 Offline tests cover 24 native outcomes, 49 startup scenarios, a refused and a moved port, stalled tunnels, cellular alone, a port search that finds nothing, blocked GitHub, resumed downloads and replaced files. A test checks that every code has a section in the guide.
 
 Not verified: the tester’s phone, a phone that has never used Xcode, an owner’s VPN sharing its route, and a live voice session on this build.
+
+## 1.0 (19) speed
+
+Measured on an iPhone 18 Pro with iOS 27.3, with development builds. Repeat the first eight rows with `-selfcheck speed`. The last three ran the real session code against a second WebRTC peer on the same phone, so they exclude OpenAI and the internet.
+
+| Step | Build 18 | Build 19 |
+|---|---|---|
+| Send a tap | 58–59 ms | 23 ms |
+| First tap of a session | 249–272 ms | 36–49 ms |
+| Scroll | 520–597 ms | 303–309 ms |
+| Scroll on a web page with 900 paragraphs | Up to 1.5 s, then refused | 304–309 ms |
+| Type 47 characters | 3.05–3.11 s | 0.45–0.49 s |
+| Find an app by name | 0.67–1.35 s | Under 3 ms, read while you choose what to share |
+| Open a found app | 95–102 ms | 48–65 ms |
+| Press Home | 90 ms | 40–45 ms. iOS then takes about a second to report the Home Screen |
+| New screen reaches the other end | 196–1,284 ms | 32–86 ms |
+| A current frame after a tap that changed nothing | 222 ms or more | 130–137 ms |
+| Input after a switch to a screen that is already still | Refused until something moved | 0.36–0.48 s |
+
+Typed text was exact in every run, including 128 characters with autocorrect on. Every scroll stopped where the finger lifted. Taps landed while a lookup beside them took up to 1.3 s.
+
+No live call had run on build 19 when it was released. Skydive’s own thinking time isn’t included and may be the largest part of a task. Slower iPhones and slow networks weren’t measured.
