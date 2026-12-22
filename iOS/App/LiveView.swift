@@ -17,6 +17,8 @@ struct LiveView: View {
     @State private var confirmLogout = false
     @AppStorage("flight.completedSetup") private var completedSetup = false
     @State private var pendingCheck = false
+    @State private var draft = ""
+    @FocusState private var writing: Bool
     @State private var micDenied = AVAudioApplication.shared.recordPermission == .denied
 
     private enum FollowUp { case signIn, pair, test, check, guide }
@@ -50,6 +52,17 @@ struct LiveView: View {
             let text = model.lastAnswer, !text.isEmpty
         else { return nil }
         return text
+    }
+    /// What Skydive said last, while the call is open.
+    private var said: String? {
+        guard live, model.ask == nil, let text = model.lastAnswer, !text.isEmpty else { return nil }
+        return text
+    }
+    private func send() {
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, model.reply(words) else { return }
+        draft = ""
+        writing = false
     }
     private var elapsed: String {
         String(format: "%d:%02d", model.activeSeconds / 60, model.activeSeconds % 60)
@@ -137,6 +150,10 @@ struct LiveView: View {
             pendingCheck = paired
             completedSetup = false
         }
+        .onAppear {
+            // Setup often ends in a restart. Pick it up where it stopped.
+            if setup.paired && !completedSetup { pendingCheck = true }
+        }
         .onChange(of: setup.pairingRevision) { _, _ in
             // A successful replacement keeps paired == true. It must still
             // invalidate the previous session and verify the new trust.
@@ -216,7 +233,7 @@ struct LiveView: View {
         .accessibilityIdentifier(panel == .settings ? "flight.settings" : "flight.help")
     }
     private var orb: some View {
-        let size: CGFloat = typeSize.isAccessibilitySize ? 108 : answer != nil || interrupted ? 136 : 187
+        let size: CGFloat = typeSize.isAccessibilitySize ? 108 : answer != nil || interrupted ? 136 : live && (said != nil || model.ask != nil) ? 116 : 187
         return FlightCloud(
             symbol: interrupted ? "exclamationmark" : nil,
             level: level, live: live, moving: !idle, paused: paused
@@ -241,9 +258,9 @@ struct LiveView: View {
             return "Ready when you are"
         case .waking, .connecting: return model.checking ? "Checking controls" : "Warming up"
         case .sharing: return "Share your screen"
-        case .live: return "I’m listening"
+        case .live: return model.ask == nil ? "I’m listening" : "Allow this step?"
         case .testing: return "Checking controls"
-        case .stopping: return "Ending session"
+        case .stopping: return model.status.isEmpty ? "Ending session" : "Warming up"
         }
     }
     private var detail: String {
@@ -263,7 +280,7 @@ struct LiveView: View {
             if model.checked { return "Your iPhone is ready. The local VPN is off." }
             return "Speak when the Home Screen appears."
         case .sharing: return "Turn on Microphone, choose Share Entire Screen, then close the panel."
-        case .live: return "Stop sharing or return here to end."
+        case .live: return "Use any app while I work. Come back here to reply or stop."
         case .waking, .connecting: return "Keep Mobile Dive open."
         case .testing: return "Keep this screen visible."
         case .stopping: return "Closing the microphone and screen share."
@@ -288,8 +305,18 @@ struct LiveView: View {
             } else {
                 Text(headline).font(.largeTitle.weight(.bold)).tracking(-1.15)
                     .accessibilityAddTraits(.isHeader)
-                Text(detail).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
-                    .frame(maxWidth: 324).fixedSize(horizontal: false, vertical: true)
+                if let ask = model.ask, live {
+                    consent(ask)
+                } else if let said {
+                    Text(verbatim: said).font(.title3.weight(.medium)).lineSpacing(3).privacySensitive()
+                        .padding(.horizontal, 20).padding(.vertical, 16)
+                        .background(.white.opacity(0.77), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("flight.said")
+                } else {
+                    Text(detail).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
+                        .frame(maxWidth: 324).fixedSize(horizontal: false, vertical: true)
+                }
                 if interrupted, let fault = model.fault {
                     FaultSteps(fault: fault).padding(.top, 10)
                     HStack(spacing: 28) {
@@ -308,7 +335,45 @@ struct LiveView: View {
         }
     }
 
+    private func consent(_ ask: OwnerAsk) -> some View {
+        VStack(spacing: 14) {
+            Text(verbatim: ask.text).font(.title3.weight(.medium)).lineSpacing(3).privacySensitive()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("flight.ask")
+            HStack(spacing: 12) {
+                Button("Don’t Allow") { model.allow(false) }.buttonStyle(FlightButton(.quiet))
+                    .accessibilityIdentifier("flight.deny")
+                Button("Allow") { model.allow(true) }.buttonStyle(FlightButton())
+                    .accessibilityIdentifier("flight.allow")
+            }
+        }
+        .padding(18)
+        .background(.white.opacity(0.77), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+    private var answering: some View {
+        HStack(spacing: 8) {
+            TextField("Reply to Skydive", text: $draft, axis: .vertical).lineLimit(1...4)
+                .focused($writing).submitLabel(.send).multilineTextAlignment(.leading)
+                .onChange(of: draft) { _, text in
+                    if text.hasSuffix("\n") { send() }
+                }
+                .padding(.leading, 18).padding(.vertical, 12)
+                .accessibilityIdentifier("flight.reply")
+            Button(action: send) {
+                Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 38, height: 38).background(FlightPalette.action, in: Circle())
+                    .frame(width: 46, height: 46).contentShape(Circle())
+            }
+            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
+            .accessibilityLabel("Send").accessibilityIdentifier("flight.send").padding(.trailing, 4)
+        }
+        .background(.white.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(FlightPalette.ink.opacity(0.1), lineWidth: 1))
+    }
+
     @ViewBuilder private var action: some View {
+        if live && model.ask == nil { answering }
         if !idle {
             primary(
                 live ? "Stop Skydive" : "Cancel", icon: live ? "stop.fill" : "xmark", id: "stop", secondary: true
@@ -534,7 +599,7 @@ struct LiveView: View {
                 Text(
                     "Your entire screen and voice go to OpenAI, including app switches and notifications. Keep sensitive information offscreen."
                 )
-                Text("To stop, tap the sharing indicator at the top of the screen or return to Mobile Dive.")
+                Text("To answer Skydive, speak, reply to its notification or come back here. To stop, tap the sharing indicator at the top of the screen or Stop Skydive here.")
             }.font(.callout).lineSpacing(2)
         }
         .environment(\.defaultMinListRowHeight, 50)

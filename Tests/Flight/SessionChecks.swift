@@ -133,6 +133,7 @@ import CoreText
         still.still(now:7)
         precondition(still.shown && still.admits(7.1) && !still.admits(6.9))
         try await errors()
+        try await questions(fixture)
         try await longRun(fixture)
         try await test.message(["type":"session.closed"])
         precondition(test.ended && test.fault==nil)
@@ -207,6 +208,77 @@ extension SessionChecks {
         fault=await failure{try await stuck.message(said("server_error"))}
         precondition(fault?.trace=="server_error other")
     }
+    /// Only the owner says yes, and a question never ends the call.
+    static func questions(_ frame:CGImage) async throws {
+        let test=TestSession()
+        test.frame=frame
+        test.perform={try await test.deliver($0,id:test.ticket)}
+        test.onHangup={test.hungUp+=1}
+        test.onStep={if $0 == .review {test.reviews+=1}}
+        func run(_ id:String,_ body:[String:Any],_ more:[[String:Any]]=[]) async throws->[String] {
+            test.present()
+            test.channel?.messages.removeAll()
+            try await test.message(["type":"computer.commands","updates":[["op":"ready","command_id":id,"command":body] as [String:Any]]+more])
+            return await test.drained(1+more.count)
+        }
+        func after(_ seconds:Double,_ act:@escaping ()->Void) {
+            Task {try? await Task.sleep(for:.seconds(seconds));act()}
+        }
+        let pay:[String:Any]=["type":"computer.confirm","title":"Pay 12.40 at Corner Cafe","description":"With the saved card"]
+        // Nowhere to ask means no.
+        var got=try await run("nobody",pay)
+        precondition(got==["failed"] && test.hungUp==0)
+        var shown=[OwnerAsk](),closed=0
+        test.onAsked={_ in closed+=1}
+        test.onAsk={shown.append($0);let id=$0.id;after(0.15){test.answer(UUID(),true);test.answer(id,true);test.answer(id,false)};return true}
+        let driver=test.driver!
+        let before=driver.attempts
+        got=try await run("yes",pay)
+        precondition(got==["succeeded"] && shown.last?.text=="Pay 12.40 at Corner Cafe. With the saved card" && closed==1)
+        precondition(driver.attempts==before && test.asked==nil,"nothing runs while a question waits")
+        test.onAsk={let id=$0.id;after(0.1){test.answer(id,false)};return true}
+        got=try await run("no",pay)
+        precondition(got==["failed"])
+        // Skydive takes the question back, or nobody answers. Neither is a yes.
+        test.onAsk={_ in after(0.1){test.withdrawn=true};return true}
+        got=try await run("back",pay)
+        precondition(got==["failed"])
+        test.withdrawn=false
+        test.onAsk={_ in after(0.1){test.now+=91};return true}
+        got=try await run("silence",pay)
+        precondition(got==["failed"] && test.hungUp==0 && test.reviews==0)
+        // Hanging up right after a question would cut the owner off.
+        let ink:[String:Any]=["type":"computer.ink","tool":"text1","text":"Which table should I book?"]
+        got=try await run("question",ink)
+        precondition(got==["succeeded"] && test.line.waiting)
+        got=try await run("bye1",["type":"computer.hangup"])
+        precondition(got==["failed"] && test.hungUp==0)
+        // A written answer goes out as the owner's words.
+        precondition(!test.say("  \n") && test.say(" The 8:15 one ") && !test.line.waiting)
+        precondition(test.channel?.texts==["The 8:15 one"])
+        test.present()
+        try await test.message(["type":"computer.commands","updates":[["op":"ready","command_id":"bye2","command":["type":"computer.hangup"]] as [String:Any]]])
+        precondition(test.hungUp==1)
+        // It can still leave when it insists.
+        _=try await run("question2",ink)
+        for n in 0..<3 {
+            test.present()
+            try await test.message(["type":"computer.commands","updates":[["op":"ready","command_id":"insist\(n)","command":["type":"computer.hangup"]] as [String:Any]]])
+        }
+        precondition(test.hungUp==2)
+        try await test.message(["type":"session.closed","reason":"hangup"])
+        precondition(test.hungUp==3)
+        got=try await run("turn",["type":"computer.stop"])
+        precondition(got==["succeeded"])
+        // What is shown is one clean, short line.
+        precondition(OwnerAsk([:]).text=="Take the next step on this screen.")
+        precondition(OwnerAsk(["title":"Send\u{7}\n it","message":"SEND it"]).text=="Send it")
+        precondition(OwnerAsk(["text":String(repeating:"a",count:900)]).text.count==240)
+        func data(_ body:[String:Any])->Data {try! JSONSerialization.data(withJSONObject:body)}
+        precondition(CallLine.takesBack(data(["type":"session.closed"])) && CallLine.takesBack(data(["type":"computer.confirm.cancel"])))
+        precondition(CallLine.takesBack(data(["type":"computer.commands","updates":[["op":"ready","command":["type":"computer.confirm.cancel"]]]])))
+        precondition(!CallLine.takesBack(data(["type":"computer.commands","updates":[["op":"ready","command":["type":"computer.ink","text":"closed"]]]])))
+    }
     /// A game can ask for hundreds of taps. Skydive hears about them as they
     /// happen, in messages it accepts.
     static func longRun(_ frame:CGImage) async throws {
@@ -244,9 +316,12 @@ struct RTCDataBuffer {
 }
 final class Sink {
     var messages=[[String]]() {didSet {if messages.isEmpty {times=[]}}}
-    var times=[Double]()
+    var times=[Double](),texts=[String]()
+    enum State {case open,closed}
+    let readyState=State.open
     func sendData(_ buffer:RTCDataBuffer)->Bool {
         let obj=try! JSONSerialization.jsonObject(with:buffer.data) as! [String:Any]
+        if obj["type"] as? String=="input.text.append" {texts.append(obj["text"] as! String);return true}
         times.append(ProcessInfo.processInfo.systemUptime)
         messages.append((obj["results"] as! [[String:Any]]).map{$0["status"] as! String})
         return true
@@ -291,6 +366,11 @@ final class TestSession {
     var perform:((Gesture)async throws->Bool)?
     var onError:((FlightFault?)->Void)?
     var onTrouble:((String)->Void)?
+    var onHangup:(()->Void)?,onAsk:((OwnerAsk) async->Bool)?,onAsked:((OwnerAsk)->Void)?
+    var lastApp:String?
+    var line=CallLine(),asked:(id:UUID,yes:Bool?)?,withdrawn=false,hungUp=0,reviews=0
+    struct Peek {func asking(){}}
+    let peek=Peek()
     var accepted=false,strikes=0,errors=0,trouble:(what:ServiceTrouble,at:Double)?
     var outbox=[[String:Any]](),heldSince=0.0,postedAt=0.0,later:Task<Void,Never>?
     var fault:FlightFault?,notes=[String]()

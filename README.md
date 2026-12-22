@@ -14,10 +14,11 @@
 ## First call
 
 1. Start on trusted Wi-Fi with an unlocked iPhone on iOS 27 or later. Tap **Pair this iPhone**, allow Local Network and approve Mobile Dive in Settings → Privacy & Security → Developer Mode. Restart if prompted. [No Developer Mode?](Docs/Troubleshooting.md#no-developer-mode)
-2. Tap **Check controls**. Approve the temporary VPN. If offered, review **Setup details** and choose **Download and install**. Use **Test one tap** before signing in.
+2. Tap **Check controls**. Approve the temporary VPN. If iOS needs Apple’s control files, Mobile Dive downloads 20.5 MB, sends Apple device details to approve them and installs them by itself. Setup tries again on its own when something is only briefly in the way. Use **Test one tap** before signing in.
 3. **Connect ChatGPT** using an account with Skydive access. This is an independent, experimental integration. The sign-in may appear as Codex. Only continue if you recognize and accept the request.
 4. Tap **Start Skydive**, enable the microphone, choose **Share Entire Screen** and dismiss the panel. At Home, say “Open Calculator and multiply 47 by 29.” Then try “Now add ten.” Look for 1,363 and then 1,373.
-5. Stop with the sharing indicator or return to Mobile Dive and tap **Stop Skydive**.
+5. Answer Skydive’s questions by voice, by replying to its notification or in Mobile Dive. It asks before paying, sending or deleting, and only you can allow that.
+6. Stop with the sharing indicator or return to Mobile Dive and tap **Stop Skydive**. Opening Mobile Dive doesn’t end the call.
 
 **OpenAI receives the shared display, including notifications, and your voice.** Calls use your Skydive allowance. Stay present, supervise actions and stop before opening anything sensitive. [Privacy](https://mobile-dive.web.app/privacy) · [Security](SECURITY.md)
 

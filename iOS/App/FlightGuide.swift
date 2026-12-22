@@ -29,7 +29,7 @@ struct FlightGuide: View {
         if repair && !busy { return "Pair this iPhone again" }
         if model.signingIn { return "Finish signing in" }
         if let t = model.supportStep.title { return t }
-        if model.phase == .stopping { return "Finishing up" }
+        if model.phase == .stopping { return model.status.isEmpty ? "Finishing up" : "Checking controls" }
         if model.phase != .idle { return "Checking controls" }
         if !device.paired { return device.title.isEmpty ? "Your iPhone, by voice" : device.title }
         if verified { return "Controls verified" }
@@ -60,13 +60,14 @@ struct FlightGuide: View {
         if busy { return "" }
         if fault != nil { return "" }
         if repair { return "Approve Mobile Dive in Settings → Privacy & Security → Developer Mode." }
-        if !device.paired { return "Allow Local Network. Pairing stays on your iPhone." }
+        let files = "If iOS needs Apple’s control files, Mobile Dive downloads 20.5 MB and sends Apple device details to approve them."
+        if !device.paired { return "Allow Local Network. Pairing stays on your iPhone. " + files }
         if offer { return "20.5 MB from GitHub or jsDelivr. Apple receives device details to approve setup." }
         if verified && !model.signedIn {
             return "Independent app. Experimental sign-in opens in Safari and may be labeled Codex."
         }
         if complete { return "You’ll approve the mic and screen before each call." }
-        return "The local VPN may disconnect another VPN. No microphone or screen sharing during setup."
+        return "The local VPN may disconnect another VPN. No microphone or screen sharing during setup. " + files
     }
     var body: some View {
         GeometryReader { bounds in

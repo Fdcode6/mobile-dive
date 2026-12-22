@@ -63,16 +63,43 @@ import XCTest
         button(app, "flight.answer")
     }
 
+    /// Coming back during a call is for answering. Only Stop ends it.
+    func testAnsweringDuringCall() {
+        let app = open("--test-paired", "--test-signed-in", "--test-preview", "asking")
+        visible(app, "Allow this step?")
+        XCTAssertTrue(app.staticTexts["flight.ask"].label.contains("Send “Running ten minutes late” to Sam"))
+        button(app, "flight.deny")
+        button(app, "flight.stop")
+        capture(app, "asking")
+        button(app, "flight.allow").tap()
+        visible(app, "You said yes.")
+        button(app, "flight.stop")
+        app.terminate()
+
+        let talk = open("--test-paired", "--test-signed-in", "--test-preview", "question")
+        defer { talk.terminate() }
+        visible(talk, "I’m listening")
+        XCTAssertTrue(talk.staticTexts["flight.said"].label.hasSuffix("Which one should I book?"))
+        let field = talk.descendants(matching: .any)["flight.reply"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        XCTAssertFalse(talk.buttons["flight.send"].isEnabled)
+        capture(talk, "question")
+        field.tap()
+        field.typeText("The later one")
+        button(talk, "flight.send").tap()
+        visible(talk, "You wrote: The later one")
+        button(talk, "flight.stop").tap()
+        button(talk, "flight.start")
+    }
+
     func testPreparing() {
         let app=open("--test-missing","--test-progress")
         defer {app.terminate()}
+        // The download is announced before setup starts and needs no tap.
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","downloads 20.5 MB")).firstMatch.waitForExistence(timeout:6))
         button(app,"flight.pair").tap()
-        button(app,"flight.details").tap()
-        button(app,"flight.details.done")
-        capture(app,"details")
-        button(app,"flight.details.done").tap()
-        button(app,"flight.prepare").tap()
         visible(app,"Preparing")
+        XCTAssertFalse(app.buttons["flight.prepare"].exists)
         XCTAssertTrue(app.progressIndicators["flight.preparation.progress"].waitForExistence(timeout:6))
         capture(app,"preparing")
         XCTAssertEqual(app.progressIndicators.count,1,app.debugDescription)
@@ -88,16 +115,11 @@ import XCTest
     func testPairingRecovery() {
         let app=open("--test-paired","--test-signed-in","--test-repair","--test-missing")
         defer {app.terminate()}
-        button(app,"flight.settings").tap()
-        button(app,"flight.guide").tap()
-        button(app,"flight.verify").tap()
+        // The check runs by itself when setup isn't finished.
         visible(app,"Pair this iPhone again")
         button(app,"flight.repair")
         capture(app,"reconnect")
         button(app,"flight.repair").tap()
-        visible(app,"Set up iPhone controls")
-        XCTAssertFalse(app.buttons["flight.connect"].exists)
-        button(app,"flight.prepare").tap()
         visible(app,"Controls verified")
         button(app,"flight.finish")
         XCTAssertFalse(app.buttons["flight.start"].exists)
@@ -157,8 +179,6 @@ import XCTest
         visible(app,"Check this iPhone")
         capture(app,"paired")
         button(app,"flight.verify").tap()
-        visible(app,"Set up iPhone controls")
-        button(app,"flight.prepare").tap()
         visible(app,"Controls verified")
         capture(app,"finished")
         button(app,"flight.guide.tap").tap()
@@ -214,18 +234,13 @@ import XCTest
         visible(app,"Touch verified","Only the actual event can confirm")
         capture(app,"target")
         app.navigationBars["Local controls"].buttons.firstMatch.tap()
-        button(app,"flight.verify")
+        // Setup checked the controls by itself when the app opened.
+        button(app,"flight.connect")
     }
     func testMissingSupportBeforeSignIn() {
         let app = open("--test-missing")
         defer { app.terminate() }
         button(app,"flight.pair").tap()
-        visible(app,"Set up iPhone controls")
-        XCTAssertFalse(app.buttons["flight.connect"].exists)
-        XCTAssertFalse(app.buttons["flight.start"].exists)
-        button(app,"flight.prepare")
-        capture(app,"prepare")
-        button(app,"flight.prepare").tap()
         visible(app,"Controls verified")
         button(app,"flight.connect")
         XCTAssertFalse(app.buttons["test.closeLogin"].exists)

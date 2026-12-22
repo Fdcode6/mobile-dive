@@ -9,7 +9,7 @@ swiftfile="$work/Start.swift"
 cat >"$swiftfile" <<'SWIFT'
 import Foundation
 import CoreGraphics
-enum Scenario:CaseIterable { case signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled }
+enum Scenario:CaseIterable { case staleFront, signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled }
 @MainActor var scenario=Scenario.good
 @MainActor var trace:[String]=[]
 enum State { case active, inactive, foregroundActive, idle, waking, denied, ok }
@@ -142,9 +142,15 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
         if [.unknownContext,.readerStalled].contains(scenario) || (scenario == .lostAfterRestore && trace.filter{$0=="context"}.count>1) {return nil}
         return front()
     }
-    func reopenContext()async->FlightScene? {trace.append("reopen");return scenario == .readerStalled ? front():nil}
+    static var reopened=0
+    func reopenContext()async->FlightScene? {
+        trace.append("reopen");Self.reopened+=1
+        // iOS held on to an old answer, and lets go of it on the second try.
+        if scenario == .staleFront {return FlightScene(valid:true,pid:Self.reopened<2 ? 77:ProcessInfo.processInfo.processIdentifier)}
+        return [.readerStalled,.wrongApp,.wrongAppAfter].contains(scenario) ? front():nil
+    }
     private func front()->FlightScene {
-        FlightScene(valid:true,pid:[.wrongApp,.wrongAppAfter].contains(scenario) ? -1:ProcessInfo.processInfo.processIdentifier)
+        FlightScene(valid:true,pid:[.wrongApp,.wrongAppAfter,.staleFront].contains(scenario) ? 77:ProcessInfo.processInfo.processIdentifier)
     }
 }
 @MainActor class RecoveryTunnel {
@@ -162,6 +168,8 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
 @MainActor final class Startup {
     var app=MockApp(), phase:State = .idle, signedIn = scenario != .signedOut, signingIn=false, pending=false
     var checking=false,checked=false,restoreData=false,link:FlightPath?,connector:FlightConnector?
+    enum Follow {case retry, prepare, start}
+    var follow:Follow?,tries=0,prepared=false,resume=false,stranger:Int32?,stuck=false,rejoins=0,lastApp:String?,ask:Int?
     var needsPairing=false, installedHere=false,preparing=false,readyForLogin=false,supportStep:SupportStep = .idle
     var retiredReads=[String:Int](),recoveryCount=0
     var ticket=UUID(), tunnel:RecoveryTunnel?, driver:FlightDriver?
@@ -195,7 +203,7 @@ cat >> "$swiftfile" <<'SWIFT'
         let wanted=CommandLine.arguments.dropFirst()
         if wanted.first=="--list" {print(Scenario.allCases.map{"\($0)"}.joined(separator:"\n"));return}
         for s in Scenario.allCases where wanted.contains("\(s)") {
-            FlightDriver.attempt=0
+            FlightDriver.attempt=0;FlightDriver.reopened=0
             trace=[];scenario=s
             let c=Startup()
             let setup:[Scenario]=[.lateService,.invisibleImage,.lostReply,.refusedWrite,.otherInstall,.approved,.unknownAfter,.preinstalled,.ticketDenied,.cancelledDownload,.authMissing,.installFailure,.noSecondWrite,.wrongAppAfter,.wifiRequired,.assetsFailed,.cancelAfterTicket]
@@ -216,6 +224,12 @@ cat >> "$swiftfile" <<'SWIFT'
             }
             await c.call?.value
             precondition(c.needsPairing == (s == .rejectedPair))
+            // Setup tries again by itself for what often passes, never for
+            // what needs the owner, and not after it was cancelled.
+            let again:Set<Scenario>=[.refused,.stillBlocked,.failureAfterVerify,.routeFails,.routeLost,.unknownContext,.lostAfterRestore]
+            let never:Set<Scenario>=[.rejectedPair,.wifiRequired,.ticketDenied,.departed,.cancelBeforeRetry,.cancelledDownload,.developerOff,.stale,.good,.goodCheck,.locked,.signedOut,.unpaired,.micDenied]
+            if again.contains(s) {precondition(c.follow == .retry && c.tries==1,"\(s) \(String(describing:c.follow))")}
+            if never.contains(s) {precondition(c.follow == nil && c.tries==0,"\(s) \(String(describing:c.follow))")}
             if let url=FlightAssets.downloaded {
                 // Kept for another try, and removed once iOS has the image.
                 precondition(FileManager.default.fileExists(atPath:url.path) != c.checked)
@@ -240,7 +254,8 @@ cat >> "$swiftfile" <<'SWIFT'
                     precondition(trace == ["opening","pairing","download","route","open","connected","request","ticket","install","driver-off","route-off","route","open","connected","context","discard","check-passed"])
                 case .preinstalled:precondition(!trace.contains("request") && c.checked)
                 case .wifiRequired:precondition(!trace.contains("route") && !c.checked && c.fault==FlightFault.supportWiFi)
-                case .wrongAppAfter,.unknownAfter,.noSecondWrite:precondition(trace.contains("install") && !c.checked)
+                case .wrongAppAfter:precondition(trace.contains("install") && c.checked && c.stranger==77)
+                case .unknownAfter,.noSecondWrite:precondition(trace.contains("install") && !c.checked)
                 case .cancelledDownload:precondition(!trace.contains("route") && !c.checked && c.fault==nil)
                 case .assetsFailed:precondition(!trace.contains("route") && !c.checked && c.fault==FlightFault.download && c.fault?.trace != nil)
                 case .authMissing:precondition(!trace.contains("ticket") && !c.checked && c.fault==FlightFault.request)
@@ -262,12 +277,19 @@ cat >> "$swiftfile" <<'SWIFT'
                 precondition(trace == ["opening","pairing","route","open","driver-off","route-off","route","open","connected","context","present"])
             } else if s == .readerStalled {
                 precondition(trace == ["opening","pairing","route","open","connected","context","reopen","present"])
+            } else if s == .staleFront {
+                precondition(trace.suffix(4) == ["context","reopen","reopen","present"] && c.stranger==nil && c.link?.stages.last=="picker")
+                precondition(c.link?.stages.contains("front")==true)
+            } else if s == .wrongApp {
+                // iOS says this app is active, so a lookup that insists on
+                // another one doesn't stop the call.
+                precondition(trace.last=="present" && c.stranger==77 && c.link?.stages.contains("front-differs")==true && c.fault==nil)
             } else if s == .good {
                 precondition(trace == ["opening","pairing","route","open","connected","context","present"])
             } else {
                 precondition(!trace.contains("present"))
                 switch s {
-                case .missing,.changedLater:precondition(c.supportStep == .offer && !trace.contains("download") && trace.last=="setup-needed")
+                case .missing,.changedLater:precondition(c.supportStep == .checking && c.follow == .prepare && c.prepared && c.resume == (s == .changedLater) && !trace.contains("download") && trace.last=="setup-needed")
                 case .devOff,.inventoryFail,.ambiguousImage,.staleImage:precondition(c.supportStep == .idle && !trace.contains("download") && trace.last=="setup-stopped")
                 case .locked,.signedOut,.unpaired,.micDenied: precondition(trace.isEmpty)
                 case .refused:
@@ -284,7 +306,6 @@ cat >> "$swiftfile" <<'SWIFT'
                 case .lostAfterRestore:precondition(trace.last=="context-unavailable" && trace.filter{$0=="context"}.count==2 && trace.contains("reopen"))
                 case .goodCheck:precondition(trace.last=="check-passed" && c.checked)
                 case .routeFails: precondition(trace.last=="connection-failed" && c.fault==FlightFault.vpnStart && !trace.contains("open"))
-                case .wrongApp: precondition(trace.last=="context-unavailable" && c.fault==FlightFault.panelOpen)
                 case .unknownContext: precondition(trace.last=="context-unavailable" && c.fault==FlightFault.foreground)
                 case .departed: precondition(trace.last=="stop")
                 default: fatalError()

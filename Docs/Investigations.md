@@ -33,9 +33,10 @@ The decisive test was small. We unplugged the iPhone, turned off Wi-Fi, launched
 13. [Build 19: where the time went](#build-19-where-the-time-went)
 14. [Build 20: an error isn’t the end](#build-20-an-error-isnt-the-end)
 15. [Build 21: two screens](#build-21-two-screens)
-16. [Troubleshooting](#troubleshooting)
-17. [What to test next](#what-to-test-next)
-18. [Source and evidence index](#source-and-evidence-index)
+16. [Build 23: letting people answer](#build-23-letting-people-answer)
+17. [Troubleshooting](#troubleshooting)
+18. [What to test next](#what-to-test-next)
+19. [Source and evidence index](#source-and-evidence-index)
 
 ## Which product does what
 
@@ -459,6 +460,14 @@ Three testers on iPhone Duo couldn’t start a call. The app told them to turn t
 Removing the check would not have been enough. The phone has a touch panel per screen, and a panel keeps its own frame when the picture turns. [pinky](https://github.com/DIYgod/pinky/pull/147) and [pymobiledevice3](https://github.com/doronz88/pymobiledevice3/pull/2188) had measured both on real phones, so build 21 follows their rules and tests against their points.
 
 We found no public account of the frames ScreenCaptureKit delivers on this phone, had none to test on, and Apple’s simulator can’t share its screen. The app therefore compares shapes to find the lit screen, and the report includes the sizes iOS gave. The first tester report will confirm this or show what to change.
+
+## Build 23: letting people answer
+
+A tester wrote that every question ended the call. It did, and the app was the cause. Skydive’s question arrived as a notification, tapping it opened Mobile Dive, and opening Mobile Dive during a call ended it. That rule dated from when the app had nothing to show during a call. Requests for permission were worse: the app answered no to all of them, so Skydive asked again or gave up.
+
+Build 23 keeps the call open and lets the owner answer by voice, from the notification or in the app. Permission needs a tap on Allow, and nothing runs while the question waits. The instructions ask Skydive to choose sensible options and to save questions for steps that cost money, reach other people or lose something.
+
+Another tester could tap with the controls but not finish setup until he locked and unlocked his iPhone Duo. iOS kept naming a different process as the app in front. A simulator of that phone never did. The app now asks again on a new channel, and trusts iOS’s own word that the app is active if the lookup still disagrees. Setup also tries again by itself for failures that often pass, and no longer waits for a tap before the download.
 
 ## Troubleshooting
 

@@ -179,9 +179,10 @@ final class FlightDriver:@unchecked Sendable {
     enum Delivery {case sent, changed, uncertain}
     // The only gesture allowed from inside Flight, before the live command
     // channel is armed. The caller has just verified sharing and owner focus.
-    func issueHomeFromFlight(before:TimeInterval)async->Delivery {
+    /// `stranger` is a stale answer iOS gave while this app was active.
+    func issueHomeFromFlight(before:TimeInterval,stranger:Int32?=nil)async->Delivery {
         guard let front=await current(budget:900),front.valid,
-              front.pid==ProcessInfo.processInfo.processIdentifier else {return .changed}
+              front.pid==ProcessInfo.processInfo.processIdentifier || (stranger != nil && front.pid==stranger) else {return .changed}
         return await serial{[self] in
             guard !stopped,let d=link.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
             return TapReceipt.consume(rr_device_button(d,"home")){rr_string_free($0)} == .accepted ? .sent:.uncertain

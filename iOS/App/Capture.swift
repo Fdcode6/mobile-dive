@@ -406,7 +406,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         })
         notices.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
                                            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.end(nil) }
+            Task { @MainActor in self?.end("Your iPhone locked, so the call ended. Start again when you’re ready.") }
         })
     }
 

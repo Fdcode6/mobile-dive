@@ -20,7 +20,11 @@ The packet tunnel follows the service to its current port and keeps the last fou
 
 ## Preparation
 
-The setup guide checks developer support over an authenticated connection. Only a confirmed missing image offers installation. The user can review the download before starting it. The download runs before the local VPN starts, so it can use the owner’s own VPN. It continues partial files, falls back from GitHub to jsDelivr and keeps finished files for another try. The app verifies pinned files from the community mirror, obtains device-specific authorization from Apple and reopens the connection to check installation. A delayed mount may need a fresh inventory check. A stale pairing and a temporary network failure have different recovery paths.
+The setup guide checks developer support over an authenticated connection. Only a confirmed missing image starts an installation. From build 23 that needs no extra tap. The setup screen says before it starts that Mobile Dive may download the files and send Apple device details. The download runs before the local VPN starts, so it can use the owner’s own VPN. It continues partial files, falls back from GitHub to jsDelivr and keeps finished files for another try. The app verifies pinned files from the community mirror, obtains device-specific authorization from Apple and reopens the connection to check installation. A delayed mount may need a fresh inventory check. A stale pairing and a temporary network failure have different recovery paths.
+
+Setup tries again by itself, up to three times, for failures that often pass (`FlightFault.passes`). It never does so for what needs the owner, such as the VPN permission, a rejected pairing or a refusal by Apple. An installation is only repeated after a new check says the image is still missing. Coming back to the app after sorting out Developer Mode, Wi-Fi or an open panel also continues setup.
+
+Before a call the app asks iOS which app is in front. iOS can hold on to an old answer, seen on an iPhone Duo until it was locked and unlocked. The app asks again on new channels. If the answer still names another process while iOS reports this app as active, the app goes on and notes `front-differs` in the report.
 
 ## Voice and input
 
@@ -28,7 +32,13 @@ The screen and mic are shared after explicit system consent. The app rescales fr
 
 A session identifier, fresh media and the current view gate input. The local accessibility check asks only for the foreground process ID. It doesn’t walk the page or classify labels, apps or screenshots. From build 19 it runs beside input, four times a second, instead of before every action. Up to a quarter second can pass before an unexpected app switch is noticed, or longer when the app in front is slow to answer. A blank transition frame is skipped. Anything visible in a shared frame, including sensitive information, can reach OpenAI. Stop sharing before handling private tasks.
 
-A changed foreground process invalidates pending input. If a command fails or needs confirmation, the client reports failure, discards dependent input, and waits for the screen to be presented again. It never grants approval on the user's behalf or replays an uncertain action. A provider refusal leaves the session available for follow-up if the provider keeps it open. System stops, media loss, expiration, explicit hangup and device lock can still end the session.
+A changed foreground process invalidates pending input. If a command fails, the client reports failure, discards dependent input, and waits for the screen to be presented again. It never replays an uncertain action. A provider refusal leaves the session available for follow-up if the provider keeps it open. System stops, media loss, expiration, explicit hangup and device lock can still end the session.
+
+**Questions.** When Skydive asks for permission (`computer.confirm`), the owner gets **Allow** and **Don’t Allow** in a notification and in the app. Up to build 22 the answer was always no. No step runs while the question waits, so Skydive can’t press the button itself. No answer within 90 seconds, a question Skydive takes back, and a closed call all count as no. Nothing in the app ever answers yes. Skydive’s words are shown as text, shortened, and not kept in reports.
+
+A written reply goes to Skydive as the owner’s words. After an answer given in Mobile Dive, the app reopens the one Skydive was using, or the Home Screen. Without notification permission, a question brings Mobile Dive to the front. Opening Mobile Dive no longer ends the call. Hanging up right after a question is refused twice, so the owner has time to answer.
+
+**Dropped calls.** If the call ends without a hangup while the owner is still sharing, the app dials again up to three times on the same screen and microphone. It tells Skydive its own last message and repeats no step. A used-up allowance or a refused account ends the call at once.
 
 Skydive sends an `error` message for more than fatal problems. Once a call is running, most of them turn down one message or drop the steps that were planned, and Skydive looks again. Up to build 19 the app ended the call on every one. From build 20 it drops the step, sends a fresh screen and carries on. It ends the call for a used-up allowance, an expired session, an error before the session opened, or twelve errors with no working action between them. Skydive closes the session itself when it is over, and an error in the last five seconds is then shown as the reason.
 
