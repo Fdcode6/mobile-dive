@@ -25,6 +25,7 @@ struct LiveView: View {
     private enum Panel: String, Identifiable {
         case settings = "Settings"
         case help = "How it works"
+        case router = "OpenRouter"
         var id: String { rawValue }
     }
 
@@ -82,7 +83,7 @@ struct LiveView: View {
                             pendingCheck = false
                             model.dismissError()
                             completedSetup = true
-                        }, test: { showTest = true })
+                        }, test: { showTest = true }, router: { sheet = .router })
                 } else {
                     if settled { MakerLinks().padding(.top, 12) }
                     ScrollView {
@@ -126,12 +127,22 @@ struct LiveView: View {
                 switch panel {
                 case .settings:
                     SettingsPage(
-                        paired: setup.paired, signedIn: model.signedIn, canSignIn: setup.paired && model.readyForLogin,
+                        paired: setup.paired, signedIn: model.signedIn, canSignIn: setup.paired && (model.readyForLogin || model.brain.routed),
+                        brain: model.brain, use: model.use,
                         go: { step in
                             afterSheet = step
                             sheet = nil
                         }, signOut: model.signOut, close: { sheet = nil })
                 case .help: HelpPage { sheet = nil }
+                case .router:
+                    RouterPage(connect: {
+                        afterSheet = .router
+                        sheet = nil
+                    }, paste: { key in
+                        let trouble = await model.connect(key: key)
+                        if trouble == nil { sheet = nil }
+                        return trouble
+                    }, close: { sheet = nil })
                 }
             }
             .preferredColorScheme(.light)
@@ -164,6 +175,9 @@ struct LiveView: View {
             else { return }
             pendingCheck = false
             model.checkConnection()
+        }
+        .onChange(of: CallRequest.shared.asked != nil && scene == .active, initial: true) { _, waiting in
+            if waiting, CallRequest.shared.take() { Task { await pressed() } }
         }
         .onChange(of: model.supportStep) { _, step in
             if step == .offer { completedSetup = false }
@@ -357,7 +371,7 @@ struct LiveView: View {
     }
     private var answering: some View {
         HStack(spacing: 8) {
-            TextField("Reply to Skydive", text: $draft, axis: .vertical).lineLimit(1...4)
+            TextField("Reply to \(model.brain.name)", text: $draft, axis: .vertical).lineLimit(1...4)
                 .focused($writing).submitLabel(.send).multilineTextAlignment(.leading)
                 .onChange(of: draft) { _, text in
                     if text.hasSuffix("\n") { send() }
@@ -381,7 +395,7 @@ struct LiveView: View {
         if live && model.ask == nil { answering }
         if !idle {
             primary(
-                live ? "Stop Skydive" : "Cancel", icon: live ? "stop.fill" : "xmark", id: "stop", secondary: true
+                live ? "Stop \(model.brain.name)" : "Cancel", icon: live ? "stop.fill" : "xmark", id: "stop", secondary: true
             ) {
                 if setup.pairing || setup.busy {
                     setup.stop()
@@ -400,12 +414,12 @@ struct LiveView: View {
         } else if shouldCheck {
             primary("Check connection", icon: "checkmark.circle", id: "verify", perform: model.checkConnection)
         } else if !model.signedIn {
-            primary("Connect ChatGPT", icon: "arrow.up.right", id: "connect", perform: model.signIn)
+            primary("Connect \(model.brain.account)", icon: "arrow.up.right", id: "connect") { model.signIn() }
         } else if micDenied {
             primary("Open Settings", icon: "gearshape", id: "microphone", perform: AppSettings.open)
         } else {
             Button(action: model.start) {
-                Label(interrupted ? "Try again" : "Start Skydive", systemImage: interrupted ? "arrow.clockwise" : "mic.fill")
+                Label(interrupted ? "Try again" : model.brain.routed ? "Start talking" : "Start Skydive", systemImage: interrupted ? "arrow.clockwise" : "mic.fill")
             }
             .buttonStyle(FlightButton(large: true)).accessibilityIdentifier("flight.start")
         }
@@ -433,11 +447,25 @@ struct LiveView: View {
             } else if idle && shouldCheck {
                 Text("This check uses a local VPN, which may disconnect yours.")
             } else if idle && !model.signedIn {
-                Text("Independent app. Experimental sign-in opens in Safari and may be labeled Codex.")
+                Text("Independent app. Sign-in may say Codex.")
             } else if idle && !micDenied {
-                Text("OpenAI sees your screen and hears you during a call.")
+                Text(model.brain.routed ? "\(RouterSetup.saved.hands.maker) gets your screen and ElevenLabs your voice during a call."
+                    : "OpenAI sees your screen and hears you during a call.")
             }
         }.font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2).frame(maxWidth: 325)
+    }
+
+    /// The Action button or Siri. Unfinished setup just stays on screen.
+    private func pressed() async {
+        if live { model.stop(); return }
+        afterSheet = nil
+        sheet = nil
+        // A page may be closing, or the last call.
+        for _ in 0..<50 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+        guard !guided, idle, page == nil, !showTest else { return }
+        model.start()
     }
 
     private func finishSheet() {
@@ -447,7 +475,8 @@ struct LiveView: View {
             idle, !showTest, page == nil
         else { return }
         switch action {
-        case .signIn: model.signIn()
+        case .signIn: if model.brain.routed { sheet = .router } else { model.signIn() }
+        case .router: model.signIn(.mix)
         case .pair: setup.pair()
         case .guide:
             model.pairingChanged()

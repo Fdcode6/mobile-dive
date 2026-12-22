@@ -70,6 +70,6 @@ import DiveVoice
     }
     var note: String {
         if case .loading(let part) = state { return "Preparing… \(Int(part * 100))%" }
-        return "Hear Skydive’s answers"
+        return "Hear the answers"
     }
 }

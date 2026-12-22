@@ -54,6 +54,20 @@ App names are read once from the phone when a session starts, matched on the pho
 
 A change on screen is sent at once and repeated three times within about half a second, because the encoder may drop or blur a new screen. A still screen is then sent about once a second. The model gets the settled view before it hears that a scroll finished. Taps in the same message as a scroll are refused, since the page has moved.
 
+### Your own mix
+
+Settings → Your AI switches between Skydive and a mix the owner puts together. `FlightLive` owns the phone in both cases and only talks to a `PhoneCall`, so every check on input stays the same. `PhoneSession` is Skydive. `RouterCall` is the mix, paid from the owner's OpenRouter account:
+
+- **Listening.** `RouterEars` streams the shared microphone to ElevenLabs Scribe for the whole call. Scribe v3 also says how likely it is that a sentence is over, so a request can start before the pause is certain. No step is sent until the sentence is.
+- **Acting.** A vision model gets the history in words and one picture of the screen, and answers with steps. `PhoneMove` turns them into gestures or refuses them. The next picture goes out as soon as the screen reacts. If it changes again before an answer, that request is dropped and a new one is sent, once.
+- **Without a model.** “Open Maps” and similar whole sentences are done at once. “In Safari, look up…” opens Safari while the owner is still talking.
+
+A tap is refused if that part of the screen changed since the picture. Replies are read out loud on the phone, and words that match the last reply are not taken for the owner's. A model can end a call only by quoting its owner's goodbye. The key stays in the Keychain. Only providers that don't keep data are asked for steps (`data_collection: deny`); that setting doesn't cover speech.
+
+Under Advanced the owner can name any OpenRouter model and change what is sent with it: thinking, picture size, temperature, more instructions and extra JSON. `RouterSetup.options` puts their settings over ours, but `messages`, `tools` and `stream` stay the app's. A model answers with positions in pixels or in thousandths, which can't be told from its name, so `RouterProbe` asks for one tap on a drawn keypad through the same request as a call. If the tap is right only when read the other way, it switches that setting.
+
+Setup offers both accounts. Connect ChatGPT comes first, and Use OpenRouter instead opens `RouterPage`, which signs in through OpenRouter or takes a key its owner copied, once OpenRouter accepts it.
+
 ### Two screens
 
 An iPhone Duo has an outer and an inner screen, each with its own touch panel. Only one is lit. The panel keeps its own frame when the picture turns, so an open phone held sideways has a picture a quarter turn from its panel.

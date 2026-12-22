@@ -104,7 +104,7 @@ extension SessionNotices {
             case .answer(let value):
                 key = "answer"
                 let question = value.hasSuffix("?") || value.hasSuffix("？")
-                content.title = question ? "Skydive asks" : "Skydive"
+                content.title = question ? "\(Brain.chosen.name) asks" : Brain.chosen.name
                 content.body = value
                 content.categoryIdentifier = NoticeDesk.reply
                 if question { desk.asked() }
@@ -136,7 +136,7 @@ extension SessionNotices {
         super.init()
         center.delegate = self
         let answer = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [.authenticationRequired],
-            textInputButtonTitle: "Send", textInputPlaceholder: "Answer Skydive")
+            textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.reply, actions: [answer], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.consent, actions: [

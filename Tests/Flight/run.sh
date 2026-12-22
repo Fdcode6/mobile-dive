@@ -30,7 +30,7 @@ echo "Flight UI logs and screenshots in $d"
 # account client, WebRTC, developer services or the native input library.
 mkdir "$d/App" "$d/Checks"
 cp Tests/Flight/Check.swift "$d/Checks/"
-cp iOS/App/{App,TapReceipt,LiveView,Page,SettingsPage,HelpPage,BetterVoice,FlightGuide,FlightOpening,FlightFault,FaultView,FlightSupport,FlightStyle,OwnerAsk,ScreenPose,StartGate}.swift Tests/Flight/LiveDouble.swift "$d/App/"
+cp iOS/App/{App,Brain,RouterSetup,RouterModels,YourAIPage,AdvancedPage,RouterPage,TapReceipt,LiveView,Page,SettingsPage,HelpPage,BetterVoice,StartAction,FlightGuide,FlightOpening,FlightFault,FaultView,FlightSupport,FlightStyle,OwnerAsk,ScreenPose,StartGate}.swift Tests/Flight/LiveDouble.swift "$d/App/"
 cp iOS/App/{Voice*.swift,*.metal} "$d/App/"
 sed -n '/^enum SoloPhase /p' iOS/App/Consent.swift > "$d/App/Phase.swift"
 grep -q 'enum SoloPhase' "$d/App/Phase.swift"
@@ -165,13 +165,13 @@ out.mkdir()
 for test in json.loads((p/'manifest.json').read_text()):
     for item in test['attachments']:
         name=item.get('suggestedHumanReadableName','')
-        match=re.search('flight-([a-z]+)',name)
+        match=re.search('flight-([a-z-]+)',name)
         if match and item['exportedFileName'].endswith('.png'):
             shutil.copyfile(p/item['exportedFileName'],out/(match.group(1)+'.png'))
 print('Screenshots', sorted(f.name for f in out.glob('*.png')))
 PY
 if [[ "$result_code" != 0 ]]; then exit "$result_code"; fi
-for state in guest help connect asking question settings tap target fault report reconnect ready sharing; do
+for state in guest help connect openrouter asking question settings tap target fault report reconnect ready sharing; do
     test -s "screenshots/$state.png" || { echo "Missing screenshot: $state" >&2; exit 1; }
 done
 grep -E '^Test Case .* passed|TEST SUCCEEDED|Executed [[:digit:]]+ test|Invalid frame dimension' test.log >results.txt

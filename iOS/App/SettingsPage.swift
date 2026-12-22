@@ -3,7 +3,11 @@ import SwiftUI
 import UserNotifications
 
 /// What to do once the page has closed. Setup needs the screen to itself.
-enum SettingsStep { case signIn, pair, test, check, guide, forget }
+enum SettingsStep { case signIn, router, pair, test, check, guide, forget }
+
+enum ActionButton {
+    static let steps = "In iPhone Settings, open Action Button, swipe to Shortcut and choose Mobile Dive, then Start a Call. Press it to start a call and again to end it. You can also say “Hey Siri, start Mobile Dive.”"
+}
 
 /// How answers sound. Kept on this phone.
 enum SpeechChoice {
@@ -17,38 +21,52 @@ struct SettingsPage: View {
     let paired: Bool
     let signedIn: Bool
     let canSignIn: Bool
+    let brain: Brain
+    let use: (Brain) -> Void
     let go: (SettingsStep) -> Void
     let signOut: () -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var scene
     @State private var microphone = AVAudioApplication.shared.recordPermission
     @State private var alerts: UNAuthorizationStatus?
+    @State private var choosing = false
+    @State private var mix = RouterSetup.saved
     /// iOS hasn't asked yet, or hasn't said.
     private var unknown: Bool { alerts == nil || alerts == .notDetermined }
 
     var body: some View {
         FlightPage(title: "Settings", close: close) {
-            SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied)
+            SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied, brain: brain)
             FlightSection {
                 Status(title: "This iPhone", icon: "iphone", hue: .sky, state: paired ? "Paired" : "Pair", good: paired,
                     id: "settings.pair") { go(.pair) }
-                Status(title: "ChatGPT", icon: "person.fill", hue: .mint, state: signedIn ? "Connected" : "Connect", good: signedIn,
+                Button { choosing = true } label: {
+                    FlightRow(title: "Your AI", note: "\(brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")", icon: "sparkles", hue: .lilac) { RowArrow() }
+                }
+                .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
+                Status(title: LocalizedStringKey(brain.account), icon: "person.fill", hue: .mint, state: signedIn ? "Connected" : "Connect", good: signedIn,
                     id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }
                 Status(title: "Microphone", note: microphone == .undetermined ? "iOS asks when you start your first call" : nil,
                     icon: "mic.fill", hue: .rose, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,
                     good: microphone == .granted ? true : microphone == .denied ? false : nil, leaves: true, id: "settings.mic",
                     action: AppSettings.open)
-                Status(title: "Notifications", note: "So Skydive can ask you things while you use other apps",
+                Status(title: "Notifications", note: "So \(brain.name) can ask you things while you use other apps",
                     icon: "bell.fill", hue: .lilac,
                     state: alerts == .authorized ? "On" : unknown ? nil : "Turn on",
                     good: alerts == .authorized ? true : unknown ? nil : false, leaves: true, id: "notifications",
                     action: AppSettings.notifications)
             }
             SettingsVoice()
+            FlightSection {
+                DisclosureGroup { Text(ActionButton.steps) } label: {
+                    FlightRow(title: "Action button", note: "Start a call with one press", icon: "button.programmable", hue: .sky)
+                }
+                .disclosureGroupStyle(FlightDisclosure()).accessibilityIdentifier("flight.action")
+            }
             if paired {
                 FlightSection(title: "Something not working?",
                     footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
-                    Step(title: "Check connection", note: "See if Skydive can control this iPhone", icon: "antenna.radiowaves.left.and.right",
+                    Step(title: "Check connection", note: "See if this iPhone can be controlled", icon: "antenna.radiowaves.left.and.right",
                         hue: .sky, id: "check") { go(.check) }
                     Step(title: "Test one tap", note: "Watch Mobile Dive tap a target", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
                     Step(title: "Pair again", note: "If iOS stopped accepting this pairing", icon: "link", hue: .mint, id: "settings.repair") { go(.pair) }
@@ -63,9 +81,17 @@ struct SettingsPage: View {
                         link: FlightFault.guide)
                 }
             }
-            SettingsPrivacy(paired: paired, signedIn: signedIn, forget: { go(.forget) }, signOut: signOut)
+            SettingsPrivacy(paired: paired, signedIn: signedIn, brain: brain, forget: { go(.forget) }, signOut: signOut)
+            FlightSection(title: "About") {
+                Outside(title: "GitHub", note: "PallavAg/mobile-dive", icon: "chevron.left.forwardslash.chevron.right", hue: .sky,
+                    link: URL(string: "https://github.com/PallavAg/mobile-dive")!)
+                Outside(title: "X", note: "@pallavmac", icon: "at", hue: .lilac, link: URL(string: "https://x.com/pallavmac")!)
+            }
             Text("Mobile Dive \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)
+        }
+        .sheet(isPresented: $choosing, onDismiss: { mix = .saved }) {
+            YourAIPage(brain: brain, use: use) { choosing = false }
         }
         .task(id: scene) {
             guard scene == .active else { return }
@@ -80,11 +106,12 @@ private struct SettingsSummary: View {
     let paired: Bool
     let signedIn: Bool
     let muted: Bool
+    let brain: Brain
     private var words: (title: LocalizedStringKey, note: LocalizedStringKey) {
-        if !paired { return ("Set up this iPhone", "Pair it on Wi-Fi, then connect ChatGPT.") }
-        if !signedIn { return ("Almost ready", "Connect ChatGPT to start talking.") }
-        if muted { return ("Skydive can’t hear you", "Turn on the microphone to start talking.") }
-        return ("Ready to go", "Tap Start Skydive and say what you need.")
+        if !paired { return ("Set up this iPhone", "Pair it on Wi-Fi, then connect \(brain.account).") }
+        if !signedIn { return ("Almost ready", "Connect \(brain.account) to start talking.") }
+        if muted { return ("\(brain.name) can’t hear you", "Turn on the microphone to start talking.") }
+        return ("Ready to go", "Start a call and say what you need.")
     }
     var body: some View {
         HStack(spacing: 16) {
@@ -140,7 +167,7 @@ private struct SettingsVoice: View {
         FlightSection(title: "Voice") {
             SpeakSwitch()
             if speaks {
-                Switch(title: "Listen while speaking", note: "Talk over Skydive any time", icon: "ear.fill", hue: .rose, on: $listens)
+                Switch(title: "Listen while speaking", note: "Talk over the answers any time", icon: "ear.fill", hue: .rose, on: $listens)
             }
         }
     }
@@ -151,7 +178,7 @@ struct SpeakSwitch: View {
     @AppStorage(SpeechChoice.speaks) private var speaks = false
     private let voice = BetterVoice.shared
     var body: some View {
-        Switch(title: "Speak replies", note: speaks ? LocalizedStringKey(voice.note) : "Hear Skydive’s answers",
+        Switch(title: "Speak replies", note: speaks ? LocalizedStringKey(voice.note) : "Hear the answers",
             icon: speaks ? "speaker.wave.2.fill" : "speaker.slash.fill", hue: .mint, on: $speaks)
             .monospacedDigit()
             .accessibilityIdentifier("flight.speak")
@@ -159,7 +186,7 @@ struct SpeakSwitch: View {
     }
 }
 
-private struct Switch: View {
+struct Switch: View {
     let title: LocalizedStringKey
     let note: LocalizedStringKey
     let icon: String
@@ -204,18 +231,21 @@ private struct Outside: View {
 private struct SettingsPrivacy: View {
     let paired: Bool
     let signedIn: Bool
+    let brain: Brain
     let forget: () -> Void
     let signOut: () -> Void
     @State private var leaving = false
     @State private var removing = false
     var body: some View {
         FlightSection(title: "Account and privacy",
-            footer: "Calls use your ChatGPT allowance. Mobile Dive is an independent app. Its experimental sign-in may appear as Codex.") {
+            footer: brain.routed
+                ? "What your calls send and cost is under Your AI. Mobile Dive is an independent app."
+                : "Calls use your ChatGPT allowance. Mobile Dive is an independent app. Its experimental sign-in may appear as Codex.") {
             Outside(title: "Privacy", note: "What is shared, and with whom", icon: "hand.raised.fill", hue: .lilac,
                 link: URL(string: "https://mobile-dive.web.app/privacy")!)
             if signedIn {
                 Button { leaving = true } label: {
-                    FlightRow(title: "Sign out of ChatGPT", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
+                    FlightRow(title: "Sign out of \(brain.account)", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
                 }
                 .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")
                 .confirmationDialog("Sign out of Mobile Dive?", isPresented: $leaving, titleVisibility: .visible) {

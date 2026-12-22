@@ -167,6 +167,12 @@ extension SessionChecks {
         precondition(FlightFault.declined(403,forbidden).code==76 && FlightFault.declined(403,forbidden).trace=="HTTP 403 forbidden access")
         precondition(FlightFault.declined(429,Data()).trace=="HTTP 429 unnamed usage" && FlightFault.declined(400,Data()).trace=="HTTP 400 unnamed setup")
         precondition(FlightFault.declined(503,Data("busy".utf8)).code==73)
+        // An app too busy to answer holds up taps, but never the way out of it.
+        let busy=TestSession()
+        busy.frame=sample([("apple.com",0.08)],light:true)
+        busy.present();busy.repairing=true
+        let held=try await busy.deliver(.tap(0.5,0.5),id:busy.ticket), left=try await busy.deliver(.home,id:busy.ticket)
+        precondition(!held && left)
         // After that it turns down one message. The call goes on.
         let test=TestSession()
         test.frame=sample([("apple.com",0.08)],light:true)
@@ -392,7 +398,10 @@ final class TestSession {
     var onAnswer:((String)->Void)?
     var rejected=0,taps=0,events=0,switches=0,latencies=[Int]()
     func check(_ id:UUID)throws {precondition(id==ticket)}
-    func ready(_ id:UUID)->Bool {id==ticket && !ended}
+    /// The controls are being repaired. The screen still arrives.
+    var repairing=false
+    func mediaReady(_ id:UUID)->Bool {id==ticket && !ended}
+    func ready(_ id:UUID)->Bool {mediaReady(id) && !repairing}
     /// What the frame sender does with the latest capture.
     func pump(){
         scene.presented(revision,captured:min(lastFrameAt,now),now:now)

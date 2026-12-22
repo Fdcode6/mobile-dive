@@ -126,3 +126,23 @@ The better voice is Paradee-8M, distilled from Kokoro. Kokoro's own Core ML vers
 Turning on Speak replies fetches it at once and shows “Preparing” with a percentage. Until it’s ready, or if that fails, the phone’s own voice speaks. Its 29 files (28 MB) come from Hugging Face, pinned to one version and checked by hash. It speaks English, French, Spanish and Hindi. Other languages use the phone's own voice. FluidAudio also brings an unused GPL word list, which the build leaves out and the archive check refuses.
 
 In a live call on the same iPhone it had four replies ready in 62 to 135 ms each, with the microphone open. Not checked: headphones, languages other than English in a call, and how often Skydive reacts to its own voice from the speaker.
+
+## 1.0 (26) Action button
+
+Start a Call is an App Shortcut, so the Action button, Siri, Spotlight and Shortcuts can all run it. It opens the app and starts a call, or ends the one that is live. Unfinished setup stays on screen, and its owner still approves sharing each time. Run the way iOS runs it, in the simulator, it started from behind another app with Settings open, ended a live call and left setup alone. On an iPhone 18 Pro its owner confirmed that a real press starts and ends a call. Siri is not yet checked.
+
+## 1.0 (26) Your own mix
+
+On December 22, 2026 the app's own `RouterCall` ran seven requests per round against Apple's apps on an iPhone 18 Pro simulator with iOS 27.2: dark mode, Reduce Motion, a reminder, a contact, a web search, a calendar entry and a phone number. A request is right if the phone holds the result and the answer came within 50 seconds. Two rounds each:
+
+| Model | Right | Steps per request | Time to choose a step | Ten requests |
+|---|---|---|---|---|
+| Claude Opus 5.6, low effort | 14 of 14 | 8.4 | 1.8 s | $1.23 |
+| Claude Sonnet 5.6, low effort | 14 of 14 | 8.8 | 1.3 s | $0.69 |
+| GPT-6.1 Terra, no thinking | 12 of 14 | 12 | 0.8 s on the fast tier | about $0.50 on the fast tier |
+| Claude Haiku 5.5, no thinking | 11 of 14 | 10.3 | 1.1 s | $0.06 |
+| DeepSeek V4.1 Flash, no thinking | 10 of 14 | 15 | 0.5 s | $0.20 |
+
+Terra did these requests on the standard tier, where a step takes about 1.9 s, and ran out of time twice. Tencent Hy4, Hy4 Flash and GPT-6 Sol got five of seven in one round, and Gemini 3.6 Flash as well.
+
+Quick models took more steps, so whole requests took about as long. On an iPhone 18 Pro with iOS 27.3, Sonnet and GPT-6.1 Terra each got four of four new requests right (weather, a calculation, a web search, a timer set and cancelled) in 6 to 22 seconds. Haiku got two of four. Opening a named app while its owner was talking worked every time. The one-tap model test under Advanced ran against the real service: all five models above and Gemini 3.6 Flash hit the target, at three picture sizes and with thinking from minimal to high. Gemini set to pixels was found to count in thousandths. Claude and Gemini can't turn thinking off, and OpenRouter's own message says so. Not checked: signing in with OpenRouter instead of saving a key, headphones, other languages, and calls longer than five minutes.
