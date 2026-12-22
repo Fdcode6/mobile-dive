@@ -66,3 +66,11 @@ Measured on an iPhone 18 Pro with iOS 27.3, with development builds. Repeat the 
 Typed text was exact in every run, including 128 characters with autocorrect on. Every scroll stopped where the finger lifted. Taps landed while a lookup beside them took up to 1.3 s.
 
 No live call had run on build 19 when it was released. Skydive’s own thinking time isn’t included and may be the largest part of a task. Slower iPhones and slow networks weren’t measured.
+
+## 1.0 (20) errors during a call
+
+A call on build 18 ended after 144 seconds of playing a tapping game, with “Skydive returned an error. Check your plan and usage.” The controls were working. The app had ended the call itself, because it treated every error from Skydive as final, and it had not kept the error’s name. A backlog of taps without results is the likely trigger, since another client saw that error in the same situation. It isn’t confirmed for this call.
+
+Offline tests run the real message handler. A call survives the three errors seen by that client and an unknown one, and the next tap works each time. Forty taps in one batch report in messages of at most 16, before the batch ends. Fifty batches that finish at once leave at least 25 ms between messages. Putting the old behavior back makes the test fail.
+
+Not verified: a live call that receives such an error.

@@ -41,8 +41,10 @@ import CoreText
         let click:[String:Any]=["type":"computer.click","x":360,"y":230]
         let enter:[String:Any]=["type":"computer.press","key":"enter"]
         func send(_ updates:[[String:Any]],_ expected:[String]) async throws {
+            test.channel?.messages.removeAll()
             try await test.message(["type":"computer.commands","updates":updates])
-            precondition(test.channel?.results==expected && !test.ended)
+            let got=await test.drained(expected.count)
+            precondition(got==expected && !test.ended,"\(got)")
         }
         test.present()
         try await send([
@@ -130,9 +132,102 @@ import CoreText
         precondition(!still.shown)
         still.still(now:7)
         precondition(still.shown && still.admits(7.1) && !still.admits(6.9))
+        try await errors()
+        try await longRun(fixture)
         try await test.message(["type":"session.closed"])
-        precondition(test.ended)
+        precondition(test.ended && test.fault==nil)
         print("Apple product fixture, taps, Return, swipe, failed actions, stale batch, deduplication, refusal, confirmation, follow-up and close passed")
+    }
+}
+
+extension SessionChecks {
+    static let click:[String:Any]=["type":"computer.click","x":360,"y":230]
+    static func ready(_ ids:[String])->[String:Any] {
+        ["type":"computer.commands","updates":ids.map{["op":"ready","command_id":$0,"command":click] as [String:Any]}]
+    }
+    static func failure(_ body:()async throws->Void)async->FlightFault? {
+        do {try await body();return nil} catch {return error as? FlightFault}
+    }
+    static func errors() async throws {
+        func said(_ code:String,_ text:String="")->[String:Any] {["type":"error","error":["code":code,"message":text]]}
+        // Before Skydive opens the session an error means it was refused.
+        let refused=TestSession()
+        var fault=await failure{try await refused.message(said("invalid_session","Unsupported field in session.computer."))}
+        precondition(fault?.code==75 && fault?.trace=="invalid_session setup")
+        // After that it turns down one message. The call goes on.
+        let test=TestSession()
+        test.frame=sample([("apple.com",0.08)],light:true)
+        test.perform={try await test.deliver($0,id:test.ticket)}
+        test.onError={test.ended=true;test.fault=$0}
+        test.onTrouble={test.notes.append($0)}
+        try await test.message(["type":"session.created","session":["id":"x"]])
+        for (n,text) in ["Too many desktop commands are awaiting results","Wait for outstanding input acknowledgments",
+                         "Expected a valid computer-profile event","private words"].enumerated() {
+            try await test.message(said("limit_exceeded",text))
+            precondition(!test.ended && test.sentAt==0)
+            test.present()
+            test.channel?.messages.removeAll()
+            try await test.message(ready(["after\(n)"]))
+            let got=await test.drained(1)
+            precondition(got==["succeeded"])
+        }
+        precondition(test.notes==["limit_exceeded backlog","limit_exceeded unacknowledged","limit_exceeded rejected","limit_exceeded other"])
+        precondition(test.errors==4 && test.strikes==0 && test.counters["error-backlog"]==1)
+        // Text and odd codes never reach the report.
+        precondition(ServiceTrouble(said("My Secret","typed words")).note=="unnamed other")
+        precondition(ServiceTrouble(["type":"error","code":"server_error"]).note=="server_error other")
+        precondition(ServiceTrouble(["type":"error","error":"awaiting results"]).note=="unnamed backlog")
+        // A close right after an error gives it as the reason.
+        try await test.message(said("server_error"))
+        try await test.message(["type":"closed","reason":"server_closed"])
+        precondition(test.ended && test.fault?.trace=="server_error other" && test.notes.last=="closed server_closed")
+        // So does a channel that closes while results are still leaving.
+        let cut=TestSession();cut.accepted=true
+        try await cut.message(said("server_error"))
+        cut.channel=nil
+        fault=await failure{try await cut.message(ready(["cut"]))}
+        precondition(fault?.code==75)
+        let dropped=TestSession()
+        dropped.channel=nil
+        fault=await failure{try await dropped.message(ready(["cut"]))}
+        precondition(fault?.code==73)
+        // Errors that can't get better end the call, and so does a dozen in a row.
+        for code in ["usage_limit_reached","session_expired"] {
+            let over=TestSession();over.accepted=true
+            fault=await failure{try await over.message(said(code))}
+            precondition(fault?.code==75)
+        }
+        let stuck=TestSession();stuck.accepted=true
+        for _ in 0..<11 {try await stuck.message(said("server_error"))}
+        fault=await failure{try await stuck.message(said("server_error"))}
+        precondition(fault?.trace=="server_error other")
+    }
+    /// A game can ask for hundreds of taps. Skydive hears about them as they
+    /// happen, in messages it accepts.
+    static func longRun(_ frame:CGImage) async throws {
+        let test=TestSession()
+        test.frame=frame
+        test.perform={gesture in
+            try await Task.sleep(for:.milliseconds(10))
+            // The frame sender runs beside the taps, so the view stays current.
+            test.pump()
+            return try await test.deliver(gesture,id:test.ticket)
+        }
+        test.present()
+        test.channel?.messages.removeAll()
+        try await test.message(ready((0..<40).map{"tap\($0)"}))
+        var got=await test.drained(40)
+        precondition(got==Array(repeating:"succeeded",count:40),"\(test.counters)")
+        let sizes=test.channel!.messages
+        precondition(sizes.map(\.count).max()!<=16 && sizes.count>=5,"\(sizes.map(\.count))")
+        // Many short batches that finish at once share messages, a little apart.
+        test.sentAt=0
+        test.channel?.messages.removeAll()
+        for n in 0..<50 {try await test.message(ready(["late\(n)"]),step:0)}
+        got=await test.drained(50)
+        precondition(got==Array(repeating:"failed",count:50))
+        let gaps=zip(test.channel!.times.dropFirst(),test.channel!.times).map{$0-$1}
+        precondition(gaps.allSatisfy{$0>=0.024} && test.channel!.messages.allSatisfy{$0.count<=16})
     }
 }
 
@@ -143,10 +238,12 @@ struct RTCDataBuffer {
     init(data:Data,isBinary:Bool){ self.data=data }
 }
 final class Sink {
-    var results=[String]()
+    var messages=[[String]]() {didSet {if messages.isEmpty {times=[]}}}
+    var times=[Double]()
     func sendData(_ buffer:RTCDataBuffer)->Bool {
         let obj=try! JSONSerialization.jsonObject(with:buffer.data) as! [String:Any]
-        results=(obj["results"] as! [[String:Any]]).map{$0["status"] as! String}
+        times.append(ProcessInfo.processInfo.systemUptime)
+        messages.append((obj["results"] as! [[String:Any]]).map{$0["status"] as! String})
         return true
     }
 }
@@ -187,7 +284,19 @@ final class TestSession {
         set {skew+=newValue-now}
     }
     var perform:((Gesture)async throws->Bool)?
-    var onError:((String?)->Void)?
+    var onError:((FlightFault?)->Void)?
+    var onTrouble:((String)->Void)?
+    var accepted=false,strikes=0,errors=0,trouble:(what:ServiceTrouble,at:Double)?
+    var outbox=[[String:Any]](),heldSince=0.0,postedAt=0.0,later:Task<Void,Never>?
+    var fault:FlightFault?,notes=[String]()
+    /// Results leave a moment apart, so wait for the ones this step expects.
+    func drained(_ count:Int)async->[String] {
+        let end=ProcessInfo.processInfo.systemUptime+3
+        while channel!.messages.joined().count<count,ProcessInfo.processInfo.systemUptime<end {
+            try? await Task.sleep(for:.milliseconds(2))
+        }
+        return Array(channel!.messages.joined())
+    }
     var onAnswer:((String)->Void)?
     var rejected=0,taps=0,events=0,switches=0,latencies=[Int]()
     func check(_ id:UUID)throws {precondition(id==ticket)}
@@ -203,8 +312,8 @@ final class TestSession {
         scene.presented(revision,captured:now,now:now)
         sentAt=now
     }
-    func message(_ obj:[String:Any])async throws {
-        now+=0.01
+    func message(_ obj:[String:Any],step:Double=0.01)async throws {
+        now+=step
         try await handle(Incoming(bytes:JSONSerialization.data(withJSONObject:obj),arrival:now))
     }
     // The test script inserts the production functions here.

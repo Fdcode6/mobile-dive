@@ -27,7 +27,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     private let sink: AsyncStream<Incoming>.Continuation
 
     override init() {
-        (stream, sink) = AsyncStream.makeStream(of: Incoming.self, bufferingPolicy: .bufferingOldest(64))
+        (stream, sink) = AsyncStream.makeStream(of: Incoming.self, bufferingPolicy: .bufferingOldest(1024))
         super.init()
     }
 
@@ -61,6 +61,17 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     // Fixed keys only. No remote command strings, contents, IDs or coordinates.
     private(set) var counters=[String:Int]()
     private var checking=false
+    /// Skydive opened the session. Later errors no longer mean it was refused.
+    private var accepted=false
+    /// Errors since the last action that worked.
+    private var strikes=0
+    private(set) var errors=0
+    private var trouble:(what:ServiceTrouble,at:Double)?
+    var onTrouble:((String)->Void)?
+    private var outbox=[[String:Any]]()
+    private var heldSince=0.0
+    private var postedAt=0.0
+    private var later:Task<Void,Never>?
     // Stream transitions as they happen. Revisions invalidate queued input,
     // never the video feed. A still destination may already have been rendered.
     // If the model already has a frame of the new view, commands count from then.
@@ -92,7 +103,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     private var movedAt=0.0
     private var now:Double {LinkBox.clock}
     var onConnected:(() async throws -> Void)?
-    var onError:((String?)->Void)?
+    var onError:((FlightFault?)->Void)?
     var onAnswer:((String)->Void)?
     var onStep:((SessionStep)->Void)?
     private var scrolling=false
@@ -157,6 +168,9 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
 
     func close() {
         active=false
+        later?.cancel()
+        later=nil
+        outbox.removeAll()
         input.stop()
         pump?.cancel()
         pump=nil
@@ -258,7 +272,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             guard active else {return}
             try await handle(item)
         }
-        if active {throw GlideError("Skydive disconnected. Start a new session.")}
+        if active {throw parting() ?? FlightFault.service("Skydive disconnected. Start a new session.")}
     }
 
     /// A tap often changes nothing the capture notices. Send one current frame
@@ -288,6 +302,40 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         input.enabled=true
     }
 
+    /// An error right before the end is the reason for it.
+    private func parting()->FlightFault? {
+        guard let trouble,now-trouble.at<5 else {return nil}
+        return .refused(trouble.what)
+    }
+
+    /// Skydive stops planning while too many of its commands have no result, so
+    /// a long run reports as it goes. It also turns down a message with 46
+    /// results, and messages that follow each other too closely.
+    private func post(more:Bool=false) throws {
+        while !outbox.isEmpty,active {
+            if more,outbox.count<8,now-heldSince<0.15 {return}
+            let wait=postedAt+0.025-now
+            guard wait<=0 else {
+                if later==nil {
+                    later=Task { [weak self] in
+                        do {try await Task.sleep(for:.seconds(wait))} catch {return}
+                        guard let self else {return}
+                        self.later=nil
+                        do {try self.post()} catch {self.onError?(error as? FlightFault)}
+                    }
+                }
+                return
+            }
+            let part=Array(outbox.prefix(16))
+            let data=try PilotReceipt.packet(part)
+            guard channel?.sendData(RTCDataBuffer(data:data,isBinary:false)) == true else {
+                throw parting() ?? FlightFault.service("Connection lost. Check the last action before retrying.")
+            }
+            outbox.removeFirst(part.count)
+            postedAt=now
+        }
+    }
+
     private func handle(_ packet:Incoming) async throws {
         guard let message=try? JSONSerialization.jsonObject(with:packet.bytes) as? [String:Any] else {return}
         switch message["type"] as? String {
@@ -296,20 +344,37 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             // A refusal cancels the step, not the owner's session.
             if message["outcome"] as? String == "blocked" { counters["blocked",default:0]+=1;fence();onStep?(.review) }
             checking=false;return
-        case "session.closed":onError?(nil);return
-        case "error":throw GlideError("Skydive returned an error. Check your plan and usage.")
-        case "computer.commands":break
+        case "session.created":accepted=true;return
+        case "session.closed","closed":
+            let reason=ServiceTrouble(["code":message["reason"] as? String ?? ""])
+            onTrouble?("closed "+reason.code)
+            onError?(parting() ?? (reason.code.hasSuffix("error") ? .refused(reason) : nil));return
+        case "error":
+            let what=ServiceTrouble(message)
+            trouble=(what,now)
+            strikes+=1
+            errors+=1
+            counters["error-"+what.kind.rawValue,default:0]+=1
+            if errors<=8 {onTrouble?(what.note)}
+            guard accepted,!what.ends,strikes<12 else {throw FlightFault.refused(what)}
+            // The step is lost, not the call. Show the current screen again.
+            fence();return
+        case "computer.commands":accepted=true
         default:return
         }
         let actions=(message["updates"] as? [[String:Any]] ?? []).filter { $0["op"] as? String == "ready" }
         guard actions.count<=128 else {throw GlideError("Too many actions. Please start again.")}
-        var results=[[String:Any]]()
+        func report(_ receipt:[String:Any]) throws {
+            if outbox.isEmpty {heldSince=now}
+            outbox.append(receipt)
+            try post(more:true)
+        }
         var fragments=[String]()
         let entryView=scene.view
         for update in actions {
             try Task.checkCancellation()
             guard let id=update["command_id"] as? String, !id.isEmpty, id.utf8.count<1024, receipts.count<6000 else {throw GlideError("Please start a new session.")}
-            if let earlier=receipts[id] {results.append(earlier);continue}
+            if let earlier=receipts[id] {try report(earlier);continue}
             let body=update["command"] as? [String:Any] ?? [:]
             var ok=false
             var cause="unsupported"
@@ -365,6 +430,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
                                 scrolling=false
                                 if drag {movedAt=now}
                                 if ok {
+                                    strikes=0
                                     if drag {try await settle()} else {confirm()}
                                     onStep?(.success)
                                 }
@@ -382,12 +448,8 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             }
             let receipt=PilotReceipt.result(id:id,success:ok,elapsed:now-origin)
             receipts[id]=receipt
-            results.append(receipt)
+            try report(receipt)
         }
-        guard !results.isEmpty,active else {return}
-        let data=try PilotReceipt.packet(results)
-        guard channel?.sendData(RTCDataBuffer(data:data,isBinary:false)) == true else {
-            throw GlideError("Connection lost. Check the last action before retrying.")
-        }
+        try post()
     }
 }

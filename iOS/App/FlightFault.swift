@@ -213,6 +213,29 @@ extension FlightFault {
     static func account(_ message: String) -> Self {
         Self(code: 74, title: "ChatGPT needs attention", message: message, fix: .signIn)
     }
+    static func refused(_ trouble: ServiceTrouble) -> Self {
+        let message: String, steps: [String]
+        switch trouble.kind {
+        case .usage:
+            message = "Your account has reached its Skydive limit."
+            steps = ["Check your Skydive usage in ChatGPT.", "Start again after it resets."]
+        case .access:
+            message = "This ChatGPT account doesn’t seem to include Skydive."
+            steps = ["Check that Skydive works in ChatGPT with this account.",
+                     "To use another account, sign out in Mobile Dive and connect ChatGPT again."]
+        case .setup:
+            message = "Skydive didn’t accept how Mobile Dive started the call."
+            steps = ["Update Mobile Dive in TestFlight, then try again.",
+                     "If it’s up to date, tap Details and send the report."]
+        case .expired:
+            message = "The call reached the longest time Skydive allows."
+            steps = ["Tap Try again to start a new one."]
+        case .backlog, .unacknowledged, .rejected, .other:
+            message = "Skydive reported a problem and couldn’t continue. Your setup is fine."
+            steps = ["Tap Try again.", "If it keeps happening, tap Details and send the report."]
+        }
+        return Self(code: 75, title: "Skydive stopped the call", message: message, steps: steps).traced(trouble.note)
+    }
 
     static let guide = URL(string: "https://github.com/PallavAg/mobile-dive/blob/main/Docs/Troubleshooting.md")!
     var link: URL { URL(string: Self.guide.absoluteString + "#" + label.lowercased()) ?? Self.guide }
@@ -223,7 +246,47 @@ extension FlightFault {
         .cellular, .notFound, .occupied, .pairingRejected, .identity, .verification, .tunnel, .services, .locked, .internalProblem,
         .developerMode, .supportWiFi, .download, .storage, .integrity, .request, .apple, .denied, .install, .settling, .existing, .inventory, .paused,
         .foreground, .panelOpen, .networkChange, .home, .setupTimeout, .restoreCellular,
-        .session("Ended."), .microphone, .noMedia, .service("Unavailable."), .account("Expired.")]
+        .session("Ended."), .microphone, .noMedia, .service("Unavailable."), .account("Expired."),
+        .refused(ServiceTrouble([:]))]
+}
+
+/// An error from Skydive, reduced to fixed words. Its own text can quote what
+/// was typed or shown, so that text is never kept, displayed or reported.
+struct ServiceTrouble: Equatable, Sendable {
+    enum Kind: String, Sendable {
+        case backlog, unacknowledged, rejected, usage, access, expired, setup, other
+    }
+    let kind: Kind
+    /// Skydive's short name for the error, only if it looks like a name.
+    let code: String
+
+    init(_ event: [String: Any]) {
+        let body = event["error"] as? [String: Any]
+        func field(_ name: String) -> String { body?[name] as? String ?? event[name] as? String ?? "" }
+        let named = [field("code"), body?["type"] as? String ?? ""].first { !$0.isEmpty } ?? ""
+        let plain = !named.isEmpty && named.utf8.count <= 40 &&
+            named.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }
+        code = plain ? named : "unnamed"
+        let text = (event["error"] as? String ?? field("message")).lowercased()
+        func says(_ words: String...) -> Bool { words.contains { text.contains($0) } }
+        switch code {
+        case "usage_limit_reached", "insufficient_quota": kind = .usage
+        case "session_expired": kind = .expired
+        case "invalid_session": kind = .setup
+        case "forbidden", "unauthorized", "access_denied", "permission_denied", "not_entitled": kind = .access
+        default:
+            if says("awaiting results") { kind = .backlog }
+            else if says("outstanding input") { kind = .unacknowledged }
+            else if says("computer-profile event") { kind = .rejected }
+            else if says("not entitled", "access denied", "permission denied", "not have access") { kind = .access }
+            else { kind = .other }
+        }
+    }
+    var note: String { "\(code) \(kind.rawValue)" }
+    /// During a call an error turns down one message or drops what was planned,
+    /// and Skydive looks again. It closes the call itself when it is over.
+    /// Only these can't get better by carrying on.
+    var ends: Bool { kind == .usage || kind == .expired }
 }
 
 /// What the search for the pairing service established, apart from any one try.

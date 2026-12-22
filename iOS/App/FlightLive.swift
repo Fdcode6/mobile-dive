@@ -450,7 +450,10 @@ import AVFAudio
             }
         }
         service.onFrame={ [weak self] in if self?.ticket==id {self?.frames+=1} }
-        service.onError={ [weak self] reason in if self?.ticket==id {self?.finish(reason.map{.service($0)},code:"service-end")} }
+        service.onError={ [weak self] reason in if self?.ticket==id {self?.finish(reason,code:"service-end")} }
+        service.onTrouble={ [weak self] note in
+            if self?.ticket==id {self?.link?.mark("skydive-said",note:note)}
+        }
         service.onConnected={ [weak self] in
             guard let self else {throw CancellationError()}
             try await self.home(id)
@@ -638,6 +641,9 @@ import AVFAudio
         app.isIdleTimerDisabled=false
         phase = .stopping
         let path=link
+        if started>0 {
+            path?.fact("Call","\(Int(now-started)) s · \(taps) taps · \(switches) app switches · \(session?.errors ?? 0) Skydive errors")
+        }
         path?.mark(code)
         let restore=restoreData
         let oldDriver=driver,route=tunnel,screen=capture

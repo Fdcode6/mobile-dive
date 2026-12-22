@@ -46,6 +46,8 @@ A report has fixed words and numbers only. It never contains names, addresses, a
 | `search-found 8953 ports` | The service had moved, and Mobile Dive found it |
 | `renew-route` | The connection stalled, so Mobile Dive opened a new one |
 | `ready · connected ok port 58104` | The secure connection opened |
+| `Call` | How long the call ran, with counts of taps, app switches and errors from Skydive |
+| `skydive-said · limit_exceeded backlog` | Skydive reported an error. The first word is its own name for it, the second is what Mobile Dive made of it |
 
 Send it with [a new issue](https://github.com/PallavAg/mobile-dive/issues/new) or through TestFlight feedback. Say what you were doing and whether a restart helped.
 
@@ -496,3 +498,15 @@ HTTP 401 or 403 means the account or plan. HTTP 429 means the usage limit. The i
 Your sign-in expired or wasn’t approved. The app shows the reason.
 
 Connect ChatGPT again. Pairing and setup stay as they are.
+
+### MD-75
+
+**Skydive stopped the call**
+
+Skydive reported a problem that ended the call, or refused to start it. The app shows what it can tell from the error. Pairing and setup aren’t affected.
+
+1. If the message mentions a limit, check your Skydive usage in ChatGPT and start again after it resets.
+2. If it mentions your account, check that Skydive works in ChatGPT with the same account.
+3. Otherwise tap Try again. If it keeps happening, send the report from Details.
+
+Up to build 19, any error from Skydive ended the call and showed MD-73 with “Check your plan and usage”, even when the plan was fine. From build 20 a call carries on after an error that only turned down one step.
