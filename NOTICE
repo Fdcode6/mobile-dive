@@ -1,5 +1,9 @@
 Mobile Dive
-Original Mobile Dive code is covered by the MIT license in LICENSE.
+Copyright 2026 PallavAg
+
+Original Mobile Dive code is licensed under the Apache License, Version 2.0, in LICENSE.
+Code published before this change, up to 1.0 (25), was released under the MIT license and
+stays available under it. Third-party parts keep their own licenses, listed below.
 The modified account, session and audio integration based on
 JuanQuenga/skydive-ios and cell-use retains its Apache 2.0 license.
 See iOS/App/Apache-2.0.txt and the original attribution below.
