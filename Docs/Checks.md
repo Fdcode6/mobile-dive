@@ -84,3 +84,9 @@ Offline tests draw a spot on a panel where a tap would land and check that the u
 An account that OpenAI turns down now shows MD-76, about the ChatGPT plan, instead of advice about VPNs.
 
 Not verified: a real iPhone Duo. No public source says which frames iOS shares on it, so the first call on one is the real test.
+
+## 1.0 (22) iPhone Duo layout
+
+Eight screens of the real interface were checked in an iPhone Duo simulator on iOS 27.2, closed and open, with one also half open. Two were too tight on the closed phone. The report’s Copy button sat below the edge, and after a failed tap test the first two steps were hidden. The report’s buttons and the test button now stay in view, and the steps scroll.
+
+The one-tap test starts on the open phone in the simulator. Before build 21 it refused, because it needed a tall window. The simulator has no screen sharing or developer services, so sharing and real taps on an iPhone Duo are still unverified.

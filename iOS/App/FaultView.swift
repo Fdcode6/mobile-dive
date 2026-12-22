@@ -57,6 +57,32 @@ struct FaultSheet: View {
     let report: String
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    private var sending: some View {
+        HStack(spacing: 12) {
+            Button {
+                UIPasteboard.general.string = report
+                copied = true
+            } label: {
+                let symbol = copied ? "checkmark" : "doc.on.doc"
+                ViewThatFits(in: .horizontal) {
+                    Label(copied ? "Copied" : "Copy report", systemImage: symbol)
+                    Label(copied ? "Copied" : "Copy", systemImage: symbol)
+                }
+                .lineLimit(1).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityLabel(copied ? "Copied" : "Copy report")
+            .accessibilityIdentifier("flight.fault.copy")
+            ShareLink(item: report) {
+                Label("Share", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("flight.fault.share")
+        }
+        .font(.body.weight(.semibold)).buttonBorderShape(.capsule).controlSize(.large)
+        .padding(.horizontal, 24).padding(.vertical, 12)
+        .background(FlightPalette.sheet.ignoresSafeArea())
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -80,30 +106,15 @@ struct FaultSheet: View {
                         }
                         .scrollIndicators(.visible)
                         .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        Text("Setup steps, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.")
+                        Text("Setup steps, simple counts, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.")
                             .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                     }
-                    HStack(spacing: 12) {
-                        Button {
-                            UIPasteboard.general.string = report
-                            copied = true
-                        } label: {
-                            Label(copied ? "Copied" : "Copy report", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                .foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 30)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("flight.fault.copy")
-                        ShareLink(item: report) {
-                            Label("Share", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 30)
-                        }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("flight.fault.share")
-                    }
-                    .font(.body.weight(.semibold)).buttonBorderShape(.capsule).controlSize(.large)
                 }
                 .padding(24).frame(maxWidth: .infinity, alignment: .leading)
                 .multilineTextAlignment(.leading)
             }
+            // Always in view, also on a short screen.
+            .safeAreaInset(edge: .bottom) { sending }
             .foregroundStyle(FlightPalette.ink)
             .background(FlightPalette.sheet.ignoresSafeArea())
             .navigationTitle(fault.label).navigationBarTitleDisplayMode(.inline)

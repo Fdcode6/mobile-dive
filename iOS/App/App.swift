@@ -51,6 +51,15 @@ struct FlightView: View {
     @State private var confirm = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
+    private var fault: FlightFault? { model.busy || model.pairing ? nil : model.fault }
+    private var action: some View {
+        Button(
+            model.repairSuggested || model.fault?.fix == .pair
+                ? "Pair again" : model.paired ? "Test one tap" : "Pair this iPhone"
+        ) {
+            if model.paired && !model.repairSuggested && model.fault?.fix != .pair { model.test() } else { model.pair() }
+        }.buttonStyle(FlightButton())
+    }
     var body: some View {
         GeometryReader { space in
             let diameter = max(92, min(166, space.size.height * (type.isAccessibilitySize ? 0.16 : 0.235)))
@@ -98,23 +107,18 @@ struct FlightView: View {
                 .animation(reduced ? nil : .smooth(duration: 0.24), value: model.hit)
                 .allowsHitTesting(false).accessibilityHidden(true).frame(width: diameter, height: diameter)
                 .overlay { TouchPad(model: model) }
-                ScrollView {
-                    VStack(spacing: 14) {
-                        if let fault = model.fault, !model.busy, !model.pairing {
-                            FaultSteps(fault: fault)
-                            FaultDetailsButton(fault: fault, report: model.report)
-                        }
-                        if model.busy || model.pairing {
-                            ProgressView()
-                            Button("Cancel", action: model.stop).buttonStyle(FlightButton(.quiet))
-                        } else {
-                            Button(
-                                model.repairSuggested || model.fault?.fix == .pair
-                                    ? "Pair again" : model.paired ? "Test one tap" : "Pair this iPhone"
-                            ) {
-                                if model.paired && !model.repairSuggested && model.fault?.fix != .pair { model.test() } else { model.pair() }
-                            }.buttonStyle(FlightButton())
-                            if model.fault == nil {
+                // On a short screen the steps scroll and the button stays put.
+                VStack(spacing: 10) {
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            if let fault {
+                                FaultSteps(fault: fault)
+                                FaultDetailsButton(fault: fault, report: model.report)
+                            } else if model.busy || model.pairing {
+                                ProgressView()
+                                Button("Cancel", action: model.stop).buttonStyle(FlightButton(.quiet))
+                            } else {
+                                action
                                 Text(
                                     model.paired
                                         ? "Stay on trusted Wi-Fi. This test uses a local VPN and may disconnect another VPN."
@@ -123,11 +127,14 @@ struct FlightView: View {
                                 .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                                 .fixedSize(horizontal: false, vertical: true)
                             }
-                        }
-                    }.padding(.vertical, 16).frame(maxWidth: 370).frame(maxWidth: .infinity)
-                }.scrollBounceBehavior(.basedOnSize)
-                    .defaultScrollAnchor(.bottom, for: .alignment)
-                    .frame(height: available)
+                        }.padding(.top, fault == nil ? 16 : 8).padding(.bottom, fault == nil ? 16 : 0)
+                            .frame(maxWidth: 370).frame(maxWidth: .infinity)
+                    }.scrollBounceBehavior(.basedOnSize)
+                        .defaultScrollAnchor(.bottom, for: .alignment)
+                        .id(fault?.code)
+                    if fault != nil { action.frame(maxWidth: 370).padding(.bottom, 16) }
+                }
+                .frame(height: available)
             }
             .padding(.horizontal, 22)
             .frame(width: space.size.width, height: space.size.height)
