@@ -41,6 +41,6 @@ ScreenCaptureKit captures the screen and microphone. WebRTC connects directly to
 - **VPNs** run one at a time on iOS. Mobile Dive uses yours if it can return `10.7.0.1` to this iPhone. Otherwise the local VPN replaces it until the session ends.
 - **Controls** work in unlocked portrait mode. On iPhone Duo they’re meant to follow whichever screen is lit, open or closed. That is new and not yet confirmed on a real Duo. Sessions last up to ten minutes. Typing supports printable US keyboard characters. Ambiguous names, iOS restrictions and Skydive refusals can prevent individual actions.
 
-[Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Licenses and credits](NOTICE)
+[Architecture and device tests](Docs/Architecture.md) · [Contributing](CONTRIBUTING.md) · [Apache 2.0](LICENSE) · [Licenses and credits](NOTICE)
 
 Independent project by PallavAg. Unaffiliated with Apple or OpenAI.
