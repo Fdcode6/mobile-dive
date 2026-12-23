@@ -175,14 +175,33 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("ascii mode still refuses CJK")
         }
 
-        // 11.5 Positive Chinese prompt & foldable split-pane scroll(x, y) support
+        // 11.5 First-principles Chinese manual, per-step thought tool schema & foldable split-pane scroll(x, y) support
         let cnPrompt = PhoneMove.manual(pixels: false, folds: true, chinese: true)
-        precondition(cnPrompt.contains("小白助手") && cnPrompt.contains("清理通知栏") && cnPrompt.contains("左右分栏界面"), "chinese foldable prompt")
+        precondition(
+            cnPrompt.contains("小白助手")
+            && cnPrompt.contains("long_press")
+            && cnPrompt.contains("pinch")
+            && cnPrompt.contains("左右分栏")
+            && cnPrompt.contains("thought")
+            && cnPrompt.contains("验收单"),
+            "first-principles chinese foldable prompt"
+        )
         let cnTools = PhoneMove.tools(pixels: false, chains: false, chinese: true)
         let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
-        let scrollProps = (scrollTool?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
-        precondition(scrollProps?["x"] != nil && scrollProps?["y"] != nil, "scroll tool exposes both x and y")
-        guard case .gestures(let leftPaneScroll) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half","x":220,"y":500}"#) else {
+        let scrollParams = scrollTool?["parameters"] as? [String: Any]
+        let scrollProps = scrollParams?["properties"] as? [String: Any]
+        let scrollReq = scrollParams?["required"] as? [String]
+        precondition(scrollProps?["x"] != nil && scrollProps?["y"] != nil && scrollProps?["thought"] != nil, "scroll tool exposes x, y, and thought")
+        precondition(scrollReq?.first == "thought", "thought is first required field for chinese scroll")
+        let replyTool = cnTools.first { ($0["name"] as? String) == "reply" }
+        let replyReq = (replyTool?["parameters"] as? [String: Any])?["required"] as? [String]
+        precondition(replyReq?.first == "thought", "thought is first required field for chinese reply")
+        let enTools = PhoneMove.tools(pixels: false, chains: false, chinese: false)
+        let enScrollProps = ((enTools.first { ($0["name"] as? String) == "scroll" })?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
+        precondition(enScrollProps?["thought"] == nil, "english tools keep original schema without thought")
+        precondition(PhoneMove.thought(from: #"{"thought":"当前在QQ邮箱列表，先点顶边一键回顶","x":180,"y":18}"#) == "当前在QQ邮箱列表，先点顶边一键回顶", "thought extracted cleanly")
+        precondition(PhoneMove.thought(from: #"{"x":180,"y":18}"#) == nil, "missing thought handled gracefully")
+        guard case .gestures(let leftPaneScroll) = PhoneMove.read("scroll", #"{"thought":"左栏下滑找条目","direction":"down","amount":"half","x":220,"y":500}"#) else {
             preconditionFailure("split-pane scroll")
         }
         precondition(leftPaneScroll.count == 1, "left pane scroll gesture parsed")
@@ -364,6 +383,152 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(OperationGuard.systemOverlayBlockReason(x: 0.78, y: 0.125, folds: true, size: (669, 951)) == nil, "allows top-right inside app window (780,125)")
         precondition(OperationGuard.systemOverlayBlockReason(x: 0.50, y: 0.03, folds: false, size: (466, 678)) != nil, "blocks slab top-center Dynamic Island")
 
-        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, AppKnowledge, WakeWordEngine and setup checks")
+        // 23. TaskPlanner: skip rules, fast endpoint selection, request body, response parsing & criteria summary
+        precondition(!TaskPlanner.shouldPlan("打开计算器"), "skip instant single-step open")
+        precondition(!TaskPlanner.shouldPlan("回到桌面"), "skip instant home")
+        precondition(!TaskPlanner.shouldPlan("好的"), "skip short filler")
+        precondition(TaskPlanner.shouldPlan("帮我打开QQ邮箱，看最顶部那封邮件的标题"), "plan multi-step request")
+        precondition(TaskPlanner.shouldPlan("把通知栏里的消息清一下"), "plan notification cleanup")
+
+        var fastPlannerSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
+        fastPlannerSetup.fast = true
+        let fastPlannerBody = TaskPlanner.makeRequestBody(
+            words: "帮我打开QQ邮箱看最顶部那封邮件标题",
+            userMemory: "【用户偏好记忆】常用邮箱是QQ邮箱",
+            preopenedApp: "QQ邮箱",
+            setup: fastPlannerSetup
+        )
+        precondition(fastPlannerBody["model"] as? String == "ep-20261223125638-pgjmd" && fastPlannerBody["service_tier"] as? String == "fast", "planner uses 2.0 Mini Fast endpoint")
+        precondition(fastPlannerBody["stream"] as? Bool == false && fastPlannerBody["reasoning_effort"] as? String == "minimal", "planner is non-stream minimal reasoning")
+        fastPlannerSetup.fast = false
+        let stdPlannerBody = TaskPlanner.makeRequestBody(words: "查看微信最新消息", userMemory: nil, preopenedApp: nil, setup: fastPlannerSetup)
+        precondition(stdPlannerBody["model"] as? String == "doubao-seed-2-0-mini-260428" && stdPlannerBody["service_tier"] as? String == "default", "planner respects standard tier")
+
+        let sampleBrief = """
+        ```
+        目标应用：QQ邮箱
+        最终状态：位于收件箱列表真正最顶部，清晰看到最新一封正常邮件的完整标题。
+        推进思路：若未在QQ邮箱则先打开；若停留在正文页先返回列表；若不确定是否到顶，先试顶边一键回顶，未弹回则向上滑动确认到顶。
+        验收条件（全部满足才可 reply）：
+        1. 当前处于 QQ 邮箱收件箱列表页
+        2. 已确认到达列表真正最顶部
+        3. 已读出顶部第一封非广告邮件完整标题
+        ```
+        """
+        let parsedPlan = TaskPlanner.parseResponse(sampleBrief, elapsed: 0.42)
+        precondition(parsedPlan != nil, "valid brief parses cleanly")
+        precondition(!parsedPlan!.brief.contains("```"), "strips markdown code fence")
+        precondition(parsedPlan!.criteriaSummary.contains("QQ 邮箱收件箱列表页") && parsedPlan!.criteriaSummary.contains("真正最顶部"), "extracts compact criteria summary")
+        precondition(TaskPlanner.parseResponse("太短了") == nil, "rejects broken short response for safe fallback")
+
+        // 24. OperationGuard live-viewfinder bounce loop catch (A -> B1 -> A -> B2 -> A -> B3)
+        let notifFrame = [UInt8](repeating: 30, count: 48 * 96)
+        let camFrame1 = [UInt8](repeating: 90, count: 48 * 96)
+        let camFrame2 = [UInt8](repeating: 150, count: 48 * 96)
+        let camFrame3 = [UInt8](repeating: 210, count: 48 * 96)
+        var bounceGuard = OperationGuard(maxSteps: 28)
+        bounceGuard.observeInitialScreen(notifFrame)
+        let b1 = bounceGuard.recordStep(actionName: "drag", toolSucceeded: true, screenChanged: true, afterOutline: camFrame1)
+        precondition(b1.warnings.isEmpty && !b1.shouldCloseout, "1st drag to camera does not warn yet")
+        _ = bounceGuard.recordStep(actionName: "press", toolSucceeded: true, screenChanged: true, afterOutline: notifFrame)
+        let b2 = bounceGuard.recordStep(actionName: "drag", toolSucceeded: true, screenChanged: true, afterOutline: camFrame2)
+        precondition(b2.warnings.contains { $0.contains("drag") } && b2.triggeredBoost && !b2.shouldCloseout, "2nd same-state drag bounce warns & boosts even when B2 != B1")
+        _ = bounceGuard.recordStep(actionName: "press", toolSucceeded: true, screenChanged: true, afterOutline: notifFrame)
+        let b3 = bounceGuard.recordStep(actionName: "drag", toolSucceeded: true, screenChanged: true, afterOutline: camFrame3)
+        precondition(b3.shouldCloseout && b3.closeoutReason?.contains("drag") == true, "3rd same-state drag bounce halts cleanly")
+
+        // 25. DeviceFormFactor, ExperienceStore (default auto-learn, form-factor retrieval, merge protection, auto-retire) & ExperienceReflector
+        precondition(DeviceFormFactor.detect(folds: true, size: (669, 951)) == .expanded, "unfolded Duo detected as expanded")
+        precondition(DeviceFormFactor.detect(folds: false, size: (1179, 2556)) == .compact, "iPhone 17 slab detected as compact")
+        precondition(DeviceFormFactor.detect(folds: true, size: (466, 980)) == .compact, "folded outer screen detected as compact")
+
+        let expStore = ExperienceStore(persist: false)
+        let u1 = expStore.upsert(
+            scope: "通知中心",
+            formFactor: .expanded,
+            trigger: "清理单条通知",
+            lesson: "展开大屏通知卡片在居中窄列，左滑起手务必落在卡片文字内部偏中，避开外侧空白以防打开相机。",
+            source: .pitfall
+        )
+        precondition(!u1.merged && expStore.items.count == 1)
+        let u2 = expStore.upsert(
+            scope: "QQ邮箱",
+            formFactor: .universal,
+            trigger: "回到列表最顶部",
+            lesson: "先确认回到收件箱列表，再轻点列表正上方最顶边尝试一键回顶。",
+            source: .userTaught
+        )
+        precondition(u2.item.pinned && u2.item.source == .userTaught, "user-taught experience is auto-pinned")
+        // AI reflector cannot overwrite user-taught pinned experience
+        let overwriteAttempt = expStore.upsert(
+            scope: "QQ邮箱",
+            formFactor: .universal,
+            trigger: "回到列表最顶部",
+            lesson: "随便改写的内容",
+            source: .pitfall
+        )
+        precondition(overwriteAttempt.item.lesson.contains("最顶边"), "protected user-taught experience is not overwritten by AI")
+        // Form-factor-scoped retrieval
+        let hitsExpanded = expStore.retrieve(for: "帮我清理通知中心的第一个通知", formFactor: .expanded)
+        precondition(hitsExpanded.count == 1 && hitsExpanded[0].scope == "通知中心", "expanded query retrieves expanded notification lesson")
+        let hitsCompact = expStore.retrieve(for: "帮我清理通知中心的第一个通知", formFactor: .compact)
+        precondition(hitsCompact.isEmpty, "compact phone does not receive expanded-only lesson")
+        let hitsUniversal = expStore.retrieve(for: "打开QQ邮箱回到最顶部", formFactor: .compact)
+        precondition(hitsUniversal.count == 1 && hitsUniversal[0].scope == "QQ邮箱", "compact phone receives universal lesson")
+        // Self-healing auto-retirement after 2 consecutive failures on non-pinned AI card
+        expStore.recordOutcome(ids: [u1.item.id], succeeded: false)
+        precondition(expStore.items.contains { $0.id == u1.item.id }, "1 miss keeps card")
+        expStore.recordOutcome(ids: [u1.item.id], succeeded: false)
+        precondition(!expStore.items.contains { $0.id == u1.item.id }, "2 misses auto-retires faulty AI card")
+
+        let draftJSON = """
+        ```json
+        {"should_save":true,"scope":"通知中心","form_factor":"expanded","trigger":"清理单条通知","lesson":"左滑起手落在卡片文字内部偏中右并短距离水平拖动，避免误触锁屏相机。","source":"pitfall"}
+        ```
+        """
+        let parsedDraft = ExperienceReflector.parseDraft(draftJSON, fallbackFormFactor: .expanded)
+        precondition(parsedDraft != nil && parsedDraft?.scope == "通知中心" && parsedDraft?.formFactor == .expanded, "reflector JSON parses cleanly")
+        precondition(ExperienceReflector.parseDraft(#"{"should_save":false}"#, fallbackFormFactor: .compact) == nil, "should_save=false returns nil")
+
+        // 26. ExecutionLogStore detailed run trace & formatting
+        let logStore = ExecutionLogStore(persist: false)
+        let runID = logStore.startRun(
+            command: "帮我清理第一个通知",
+            modelName: "Doubao-Seed 2.0 Lite · 高速",
+            formFactor: .expanded,
+            screenSizeText: "669×951 竖屏",
+            retrievedExperiences: [u1.item.compactLine]
+        )
+        logStore.updatePlan(runID: runID, brief: "目标应用：通知中心", elapsed: 0.38)
+        let stepObj = ExecutionLogStep(index: 1, action: "drag", detail: "拖动 600,240→300,240", thought: "在卡片文字内部向左短拖", ok: true)
+        logStore.appendStep(runID: runID, step: stepObj)
+        logStore.updateStepFeedback(runID: runID, stepID: stepObj.id, screenChanged: true, warnings: [])
+        logStore.finishRun(runID: runID, status: .succeeded, finalReply: "已清理第一条通知")
+        logStore.setReflectionNote(runID: runID, note: "过程顺利无摩擦，无需新增经验")
+        let formattedLog = logStore.formatRun(logStore.runs[0])
+        precondition(formattedLog.contains("拖动 600,240→300,240") && formattedLog.contains("669×951 竖屏") && formattedLog.contains("已完成"), "execution log formats full diagnostic trace")
+
+        // 27. Native long_press, pinch (zoom/rotate), and hardware volume buttons
+        guard case .gestures(let lpSteps) = PhoneMove.read("long_press", #"{"thought":"长按消息弹菜单","target":"聊天消息","x":420,"y":520,"seconds":1.0}"#),
+              lpSteps.count == 1, case let .longPress(lx, ly, ld) = lpSteps[0] else {
+            preconditionFailure("long_press parse")
+        }
+        precondition(abs(lx - 0.42) < 0.001 && abs(ly - 0.52) < 0.001 && abs(ld - 1.0) < 0.001 && lpSteps[0].valid, "long_press valid")
+        guard case .gestures(let pinchIn) = PhoneMove.read("pinch", #"{"thought":"放大图片","x":500,"y":400,"scale":2.0,"degrees":0}"#),
+              pinchIn.count == 1, case let .pinch(px, py, ps, pd, _) = pinchIn[0] else {
+            preconditionFailure("pinch parse")
+        }
+        precondition(abs(px - 0.5) < 0.001 && abs(py - 0.4) < 0.001 && abs(ps - 2.0) < 0.001 && pd == 0 && pinchIn[0].valid, "pinch valid")
+        guard case .gestures(let volUp) = PhoneMove.read("press", #"{"button":"volume_up","times":2}"#) else {
+            preconditionFailure("volume_up parse")
+        }
+        precondition(volUp == [.volumeUp, .volumeUp] && volUp.allSatisfy(FlightPolicy.supports), "volume_up batch")
+        guard case .gestures(let volDown) = PhoneMove.read("press", #"{"button":"volume_down"}"#) else {
+            preconditionFailure("volume_down parse")
+        }
+        precondition(volDown == [.volumeDown] && volDown.allSatisfy(FlightPolicy.supports), "volume_down")
+        precondition(PhoneMove.instant("调大音量") == .volumeUp && PhoneMove.instant("声音小一点") == .volumeDown, "instant Chinese volume commands")
+
+        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, TaskPlanner, ExperienceStore, ExecutionLogStore, WakeWordEngine and setup checks")
     }
 }

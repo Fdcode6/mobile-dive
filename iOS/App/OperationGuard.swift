@@ -36,12 +36,16 @@ struct OperationGuard: Sendable {
     static let cycleWarnRounds = 2
     static let cycleStopRounds = 3
 
+    /// 同页面重复执行同类动作离开并回弹的提醒/叫停次数（专治相机等动态取景画面绕过 A↔B 兜圈检测）。
+    static let bounceWarnCount = 2
+    static let bounceStopCount = 3
+
     /// 触发卡壳后强制使用更高思考档位的步数（参考 Mika ModelRouter.TROUBLE_STEPS）。
     static let troubleBoostSteps = 2
 
     /// 会改变屏幕状态的动作集合（reply/wait/confirm/ignore 等不计入“动作无效果”）。
     static let screenActionNames: Set<String> = [
-        "tap", "scroll", "drag", "type_text", "open_app", "press",
+        "tap", "scroll", "drag", "long_press", "pinch", "type_text", "open_app", "press",
     ]
 
     let maxSteps: Int
@@ -55,6 +59,8 @@ struct OperationGuard: Sendable {
     private var uniqueStates = [[UInt8]]()
     private var stateVisits = [Int: Int]()
     private var stateTrail = [Int]()
+    private var currentStateID: Int? = nil
+    private var stateActionDepartures = [String: Int]()
     private var typedCounts = [String: Int]()
     private var midwayHalfWarned = false
     private var midwayLateWarned = false
@@ -72,6 +78,7 @@ struct OperationGuard: Sendable {
         uniqueStates.append(outline)
         stateVisits[0] = 1
         stateTrail.append(0)
+        currentStateID = 0
     }
 
     /// 每步工具执行完毕且等待画面稳定后调用，输出中文纠偏建议、红圈坐标和是否升档思考。
@@ -160,18 +167,72 @@ struct OperationGuard: Sendable {
             return report
         }
 
-        // 画面有变化：清零连续无效果计数，检查是否到达新页面还是在兜圈
+        // 画面有变化：清零连续无效果计数，检查是否到达新页面还是在兜圈/同页动作回弹
         unchangedCount = 0
         guard !afterOutline.isEmpty else { return report }
 
+        let beforeID = currentStateID
+        let afterID: Int
+        var isRevisit = false
+        var visits = 1
+
         if let existingID = matchState(afterOutline) {
-            let visits = (stateVisits[existingID] ?? 1) + 1
+            afterID = existingID
+            isRevisit = true
+            visits = (stateVisits[existingID] ?? 1) + 1
             stateVisits[existingID] = visits
             if stateTrail.last != existingID {
                 stateTrail.append(existingID)
                 if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
             }
+        } else {
+            // 到达全新页面：正常进展
+            if uniqueStates.count < Self.maxStoredStates {
+                afterID = uniqueStates.count
+                uniqueStates.append(afterOutline)
+            } else {
+                // 环形复用最老槽位，避免内存增长
+                afterID = uniqueStates.count - 1
+                uniqueStates.removeFirst()
+                uniqueStates.append(afterOutline)
+                // 索引左移 1，丢弃已淘汰的 0 号状态
+                stateVisits = Dictionary(uniqueKeysWithValues: stateVisits.compactMap { key, val in
+                    key > 0 ? (key - 1, val) : nil
+                })
+                stateTrail = stateTrail.compactMap { $0 > 0 ? $0 - 1 : nil }
+                stateActionDepartures = Dictionary(uniqueKeysWithValues: stateActionDepartures.compactMap { key, val in
+                    let parts = key.split(separator: ":", maxSplits: 1)
+                    guard parts.count == 2, let oldID = Int(parts[0]), oldID > 0 else { return nil }
+                    return ("\(oldID - 1):\(parts[1])", val)
+                })
+            }
+            stateVisits[afterID] = 1
+            stateTrail.append(afterID)
+            if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
+        }
+        currentStateID = afterID
 
+        // 同页面重复动作离开检测（即使跳往的页面每次像素不同——如实时相机取景——也能第 2 次立刻揪出！）
+        if let beforeID, beforeID != afterID {
+            let key = "\(beforeID):\(actionName)"
+            let departCount = (stateActionDepartures[key] ?? 0) + 1
+            stateActionDepartures[key] = departCount
+            if departCount >= Self.bounceStopCount {
+                triggerBoost()
+                shouldCloseout = true
+                closeoutReason = "在同一页面反复执行 \(actionName) 导致来回跳离（已重复 \(departCount) 次）"
+                report.shouldCloseout = true
+                report.closeoutReason = closeoutReason
+                return report
+            } else if departCount >= Self.bounceWarnCount {
+                triggerBoost()
+                report.warnings.append(
+                    "你在同一页面已经第 \(departCount) 次执行 \(actionName) 后反复跳离并退回原页！说明刚才这个 \(actionName) 的起手位置、方向或方式本身触发了错误跳转，切勿再按同样姿势重复，请立刻换位置、缩小幅度或改用其他操作方式。"
+                )
+            }
+        }
+
+        if isRevisit {
             if let cycle = Self.detectCycle(in: stateTrail), cycle.rounds >= Self.cycleWarnRounds {
                 triggerBoost()
                 if cycle.rounds >= Self.cycleStopRounds {
@@ -196,36 +257,17 @@ struct OperationGuard: Sendable {
                     "你已第 \(visits) 次回到同一个页面。如果当前路径找不到目标，请立刻换一条入口，或直接告诉用户已查到的信息。"
                 )
             }
-        } else {
-            // 到达全新页面：正常进展
-            let newID: Int
-            if uniqueStates.count < Self.maxStoredStates {
-                newID = uniqueStates.count
-                uniqueStates.append(afterOutline)
-            } else {
-                // 环形复用最老槽位，避免内存增长
-                newID = uniqueStates.count - 1
-                uniqueStates.removeFirst()
-                uniqueStates.append(afterOutline)
-                // 索引左移 1，丢弃已淘汰的 0 号状态
-                stateVisits = Dictionary(uniqueKeysWithValues: stateVisits.compactMap { key, val in
-                    key > 0 ? (key - 1, val) : nil
-                })
-                stateTrail = stateTrail.compactMap { $0 > 0 ? $0 - 1 : nil }
-            }
-            stateVisits[newID] = 1
-            stateTrail.append(newID)
-            if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
         }
 
         return report
     }
 
-    /// 用户中途温和插话补充新指引时，重置当前卡壳/红圈计数，给模型重新破局的空间。
+    /// 用户中途温和插话补充新指引时，重置当前卡壳/红圈/回弹计数，给模型重新破局的空间。
     mutating func resetStuckForSteer() {
         unchangedCount = 0
         consecutiveFailures = 0
         lastMissedTap = nil
+        stateActionDepartures.removeAll()
         shouldCloseout = false
         closeoutReason = nil
     }

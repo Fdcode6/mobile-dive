@@ -61,6 +61,7 @@ struct SettingsPage: View {
                     action: AppSettings.notifications)
             }
             SettingsVoice()
+            SettingsLearning()
             SettingsMemory()
             SettingsQuickLaunch()
             if paired {
@@ -314,6 +315,57 @@ private struct SettingsVoice: View {
         let sanitized = VoiceTriggerChoice.sanitize(wakeInput)
         savedWakeWord = sanitized
         wakeInput = sanitized
+    }
+}
+
+private struct SettingsLearning: View {
+    @AppStorage(ExperienceStore.autoLearnKey) private var autoLearn = true
+    @ObservedObject private var experiences = ExperienceStore.shared
+    @ObservedObject private var logs = ExecutionLogStore.shared
+    @State private var showExperiences = false
+    @State private var showLogs = false
+
+    var body: some View {
+        FlightSection(
+            title: "自学习与排查日志",
+            footer: "默认开启自动学习：任务遇到试错脱困、纠偏或你口头教导时，后台自动沉淀可复用经验（按直板/折叠屏形态自动区分）；执行日志记录每步坐标、思考与守卫告警，方便你随时自查。"
+        ) {
+            Switch(
+                title: "自动学习与沉淀",
+                note: autoLearn ? "已开启 · 自动复盘并越用越顺手" : "已关闭 · 仅使用现有经验本",
+                icon: "brain.head.profile",
+                hue: .lilac,
+                on: $autoLearn
+            )
+
+            Button { showExperiences = true } label: {
+                FlightRow(
+                    title: "小白经验本",
+                    note: experiences.items.isEmpty ? "暂无经验 · 使用后自动沉淀或点此亲授" : "已沉淀 \(experiences.items.count) 条经验 · 查看、置顶或删除",
+                    icon: "book.pages.fill",
+                    hue: .mint
+                ) { RowArrow() }
+            }
+            .buttonStyle(RowButton())
+            .accessibilityIdentifier("settings.experiences")
+
+            Button { showLogs = true } label: {
+                FlightRow(
+                    title: "执行与排查日志",
+                    note: logs.runs.isEmpty ? "暂无记录 · 开始操控后自动生成详细轨迹" : "已记录 \(logs.runs.count) 轮任务 · 查看坐标、思考与复盘",
+                    icon: "doc.text.magnifyingglass",
+                    hue: .sky
+                ) { RowArrow() }
+            }
+            .buttonStyle(RowButton())
+            .accessibilityIdentifier("settings.logs")
+        }
+        .sheet(isPresented: $showExperiences) {
+            ExperienceBookPage { showExperiences = false }
+        }
+        .sheet(isPresented: $showLogs) {
+            ExecutionLogPage { showLogs = false }
+        }
     }
 }
 

@@ -205,6 +205,12 @@ final class FlightDriver:@unchecked Sendable {
             case let .drag(x,y,a,b,t):
                 let from=spot(CGPoint(x:x,y:y)),to=spot(CGPoint(x:a,y:b))
                 p=rr_device_swipe(d,from.x,from.y,to.x,to.y,UInt32(t*1000))
+            case let .longPress(x,y,t):
+                let at=spot(CGPoint(x:x,y:y))
+                p=rr_device_swipe(d,at.x,at.y,at.x,at.y,UInt32(t*1000))
+            case let .pinch(x,y,scale,degrees,t):
+                let at=spot(CGPoint(x:x,y:y))
+                p=rr_device_pinch(d,at.x,at.y,scale,degrees,UInt32(t*1000))
             case let .text(text):p=rr_device_type(d,text)
             case let .paste(text):p=rr_device_paste(d,text)
             case .enter:p=rr_device_type(d,"\n")
@@ -212,6 +218,8 @@ final class FlightDriver:@unchecked Sendable {
             case .home:p=rr_device_button(d,"home")
             case .spotlight:p=rr_device_button(d,"spotlight")
             case .switcher:p=rr_device_button(d,"appswitcher")
+            case .volumeUp:p=rr_device_button(d,"volume-up")
+            case .volumeDown:p=rr_device_button(d,"volume-down")
             }
             return TapReceipt.consume(p){rr_string_free($0)} == .accepted ? .sent : .uncertain
         }

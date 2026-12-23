@@ -91,7 +91,7 @@ import Foundation
         let step = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !step.isEmpty else { return }
         let clean = step.hasSuffix("…") ? String(step.dropLast()) : step
-        let isThinkingNoise = clean.contains("思考中") || clean.contains("画面变动")
+        let isThinkingNoise = clean.contains("思考中") || clean.contains("画面变动") || clean.contains("理解任务")
         let idx = ensureAssistantEntry()
         if !isThinkingNoise {
             if entries[idx].steps.last != clean {

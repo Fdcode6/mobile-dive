@@ -68,8 +68,9 @@ struct Connection: Codable {
     }
 }
 enum Gesture:Codable, Equatable {
-    case tap(Double,Double), drag(Double,Double,Double,Double,Double), text(String), paste(String), enter, erase
-    case home, spotlight, switcher, open(String)
+    case tap(Double,Double), drag(Double,Double,Double,Double,Double), longPress(Double,Double,Double), pinch(Double,Double,Double,Double,Double)
+    case text(String), paste(String), enter, erase
+    case home, spotlight, switcher, volumeUp, volumeDown, open(String)
     var navigation:Bool {
         switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
     }
@@ -81,10 +82,14 @@ enum Gesture:Codable, Equatable {
         switch self {
         case let .tap(x,y):return good(x,y)
         case let .drag(x,y,u,v,d):return good(x,y) && good(u,v) && (0.15...0.65).contains(d) && (x != u || y != v)
+        case let .longPress(x,y,d):return good(x,y) && d.isFinite && (0.4...3.0).contains(d)
+        case let .pinch(x,y,scale,degrees,d):
+            return good(x,y) && scale.isFinite && degrees.isFinite && d.isFinite
+                && (0.25...4.0).contains(scale) && (-180...180).contains(degrees) && (0.15...2.0).contains(d)
         case .text(let s):return !LaunchName.reserved(s) && (1...128).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0)}
         case .paste(let s):return !LaunchName.reserved(s) && (1...4000).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"}
         case .open(let name):return LaunchName.valid(name)
-        case .home,.spotlight,.switcher,.enter,.erase:return true
+        case .home,.spotlight,.switcher,.volumeUp,.volumeDown,.enter,.erase:return true
         }
     }
 }

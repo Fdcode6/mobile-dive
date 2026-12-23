@@ -449,7 +449,7 @@ import Foundation
             guard let self else { return }
             ignored = false
             onWorking?(true)
-            onStepNote?("快捷执行中…")
+            onStepNote?(setup.provider == .doubao ? "正在理解任务…" : "Working…")
             defer { onWorking?(false) }
             await serve(words, gate: gate)
             if !Task.isCancelled, !ignored { workedAt = now }
@@ -482,6 +482,10 @@ import Foundation
             return chinese ? "已帮你打开\(app)。" : "Opened \(app)."
         case .home:
             return chinese ? "已回到主屏幕。" : "Returned to the Home Screen."
+        case .volumeUp:
+            return chinese ? "已调大音量。" : "Turned the volume up."
+        case .volumeDown:
+            return chinese ? "已调小音量。" : "Turned the volume down."
         case .drag(let x1, let y1, let x2, let y2, _):
             if x1 < 0.05 && x2 > 0.4 {
                 return chinese ? "已返回上一页。" : "Went back."
@@ -531,9 +535,31 @@ import Foundation
         let step: Step
         let ok: Bool
         let note: String
+        var actionDetail: String = ""
+        var thought: String? = nil
+        var replyText: String? = nil
         var tapPoint: CGPoint? = nil
         var typedText: String? = nil
         var openedApp: String? = nil
+    }
+
+    private func currentScreenInfo() -> (formFactor: DeviceFormFactor, sizeText: String) {
+        let folds = capture?.pose?.folds == true
+        let width: Double
+        let height: Double
+        if let frame = capture?.latestFrame {
+            width = Double(frame.width)
+            height = Double(frame.height)
+        } else if let shown {
+            width = shown.size.0
+            height = shown.size.1
+        } else {
+            width = 0
+            height = 0
+        }
+        let formFactor = DeviceFormFactor.detect(folds: folds, size: (width, height))
+        let sizeText = (width > 0 && height > 0) ? "\(Int(width))×\(Int(height))\(width > height ? " 横屏" : " 竖屏")" : ""
+        return (formFactor, sizeText)
     }
 
     private func serve(_ words: String, gate: Gate) async {
@@ -542,29 +568,156 @@ import Foundation
         let maxSteps = 28
         var guardState = OperationGuard(maxSteps: maxSteps)
 
+        let screenInfo = currentScreenInfo()
+        let formFactor = screenInfo.formFactor
+        let retrievedExperiences = chinese ? ExperienceStore.shared.retrieve(for: words, formFactor: formFactor, limit: 3) : []
+        let experiencesBlock = ExperienceStore.formattedBlock(retrievedExperiences)
+        let logRunID: UUID? = chinese
+            ? ExecutionLogStore.shared.startRun(
+                command: words,
+                modelName: "\(hands.name)\(setup.fast && hands.supportsDoubaoFast ? " · 高速" : "")",
+                formFactor: formFactor,
+                screenSizeText: screenInfo.sizeText,
+                retrievedExperiences: retrievedExperiences.map(\.compactLine)
+            )
+            : nil
+
+        let memoryBlock = UserMemory.formattedBlock()
+        let preopenHint = ahead?.app
+        // 与内置“收到，马上处理”语音确认和预开 App 并行跑极速纯文本规划师（2.0 Mini Fast ~0.4s），几乎零额外体感延迟。
+        let plannerTask: Task<TaskPlan?, Never>? = (chinese && TaskPlanner.shouldPlan(words))
+            ? Task { [setup, key, http] in
+                await TaskPlanner.plan(
+                    words: words,
+                    userMemory: memoryBlock,
+                    preopenedApp: preopenHint,
+                    experiencesBlock: experiencesBlock,
+                    formFactor: formFactor,
+                    setup: setup,
+                    apiKey: key,
+                    session: http
+                )
+            }
+            : nil
+        defer { plannerTask?.cancel() }
+
         var preopenedApp: String? = nil
         if let ahead, await ahead.done.value { preopenedApp = ahead.app }
+        let taskPlan = await plannerTask?.value
+        guard active, !Task.isCancelled else {
+            if let logRunID {
+                ExecutionLogStore.shared.finishRun(runID: logRunID, status: .cancelled, finalReply: "任务在规划阶段被中断")
+            }
+            return
+        }
+        if let taskPlan {
+            counters["planned", default: 0] += 1
+            timings.append(String(format: "plan %.2fs: %@", taskPlan.elapsedSeconds, taskPlan.criteriaSummary))
+            onStepNote?("验收标准：\(taskPlan.criteriaSummary)")
+            if let logRunID {
+                ExecutionLogStore.shared.updatePlan(runID: logRunID, brief: taskPlan.brief, elapsed: taskPlan.elapsedSeconds)
+            }
+        }
+
         let requestText: String
         if chinese {
             var blocks = [String]()
-            if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
+            if let memoryBlock { blocks.append(memoryBlock) }
+            if let experiencesBlock { blocks.append(experiencesBlock) }
             let preopenLine = preopenedApp.map { "\n（你在用户说话时已经预先打开了 \($0)。）" } ?? ""
             blocks.append("用户指令：" + words + preopenLine)
+            if let taskPlan {
+                blocks.append("【任务简报与交付验收单】\n" + taskPlan.brief)
+            }
             requestText = blocks.joined(separator: "\n\n")
         } else {
             let opened = preopenedApp.map { "\n(You already opened \($0) while they were talking.)" } ?? ""
             var blocks = [String]()
-            if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
+            if let memoryBlock { blocks.append(memoryBlock) }
             blocks.append("The owner says: " + words + opened)
             requestText = blocks.joined(separator: "\n\n")
         }
         let request: [String: Any] = ["role": "user", "content": requestText]
         var before = 0.0
         var kept = false, finished = false
+        var logFinalized = false
+        var loggedSteps = [ExecutionLogStep]()
+        var allSteers = [String]()
+        var hadFriction = false
+        var lastSpokenReply = ""
+
+        func finalizeRun(succeeded: Bool, status: ExecutionLogRun.Status, finalReply: String, closeoutReason: String? = nil) {
+            guard !logFinalized else { return }
+            logFinalized = true
+            if let logRunID {
+                ExecutionLogStore.shared.finishRun(runID: logRunID, status: status, finalReply: finalReply, closeoutReason: closeoutReason)
+            }
+            guard chinese else { return }
+            if !retrievedExperiences.isEmpty {
+                ExperienceStore.shared.recordOutcome(ids: retrievedExperiences.map(\.id), succeeded: succeeded)
+            }
+            guard ExperienceStore.autoLearnEnabled else {
+                if let logRunID { ExecutionLogStore.shared.setReflectionNote(runID: logRunID, note: "自动学习已关闭，跳过复盘") }
+                return
+            }
+            let trajectory = ExperienceReflector.TaskTrajectory(
+                command: words,
+                steers: allSteers,
+                formFactor: formFactor,
+                succeeded: succeeded,
+                hadFriction: hadFriction,
+                closeoutReason: closeoutReason,
+                finalReply: finalReply,
+                steps: loggedSteps
+            )
+            guard ExperienceReflector.shouldReflect(trajectory) else {
+                if let logRunID { ExecutionLogStore.shared.setReflectionNote(runID: logRunID, note: "过程顺利无摩擦，无需新增经验") }
+                return
+            }
+            let existingSnapshot = retrievedExperiences
+            let setupCopy = setup
+            let keyCopy = key
+            let sessionCopy = http
+            if let logRunID {
+                ExecutionLogStore.shared.setReflectionNote(runID: logRunID, note: "后台复盘提炼中…")
+            }
+            Task {
+                let draft = await ExperienceReflector.reflect(
+                    trajectory: trajectory,
+                    existing: existingSnapshot,
+                    setup: setupCopy,
+                    apiKey: keyCopy,
+                    session: sessionCopy
+                )
+                await MainActor.run {
+                    guard let draft else {
+                        if let logRunID {
+                            ExecutionLogStore.shared.setReflectionNote(runID: logRunID, note: "复盘判定无需新增可复用经验")
+                        }
+                        return
+                    }
+                    let result = ExperienceStore.shared.upsert(
+                        scope: draft.scope,
+                        formFactor: draft.formFactor,
+                        trigger: draft.trigger,
+                        lesson: draft.lesson,
+                        source: draft.source
+                    )
+                    if let logRunID {
+                        let verb = result.merged ? "已更新经验" : "已沉淀新经验"
+                        ExecutionLogStore.shared.setReflectionNote(runID: logRunID, note: "\(verb)：\(result.item.compactLine)")
+                    }
+                }
+            }
+        }
+
         defer {
             // A request the owner talked over is closed, so it isn't taken up again.
             if kept, !finished {
                 history.append(["role": "assistant", "content": chinese ? "用户发出了新指令，我已中断当前步骤。" : "I stopped there, because the owner said something new."])
+            }
+            if !logFinalized, let logRunID {
+                ExecutionLogStore.shared.finishRun(runID: logRunID, status: .cancelled, finalReply: lastSpokenReply.isEmpty ? "任务已被中断或停止" : lastSpokenReply)
             }
         }
         func keep() { if !kept { kept = true; history.append(request) } }
@@ -576,6 +729,7 @@ import Foundation
         var boostConsumedTurn = -1
         var boostActive = false
         var activeGoal = words
+        var activeCriteria = taskPlan?.criteriaSummary ?? ""
 
         for turn in 0..<maxSteps {
             guard active, !Task.isCancelled else { return }
@@ -583,10 +737,15 @@ import Foundation
             if !pendingSteers.isEmpty {
                 let steers = pendingSteers
                 pendingSteers.removeAll()
+                allSteers.append(contentsOf: steers)
                 let joined = steers.joined(separator: "；")
+                if let logRunID { ExecutionLogStore.shared.appendSteer(runID: logRunID, text: joined) }
                 keep()
                 history.append(["role": "user", "content": chinese ? "【用户中途补充指令】\(joined)" : "User follow-up while working: \(joined)"])
                 activeGoal = "\(words)（补充：\(joined)）"
+                if !activeCriteria.isEmpty {
+                    activeCriteria += "；补充：\(joined)"
+                }
                 guardState.resetStuckForSteer()
                 pendingWarnings = []
                 pendingMissedTap = nil
@@ -608,6 +767,7 @@ import Foundation
                 turn: turn,
                 maxSteps: maxSteps,
                 goal: activeGoal,
+                criteria: activeCriteria,
                 warnings: pendingWarnings,
                 missedTap: pendingMissedTap,
                 chinese: chinese
@@ -685,22 +845,49 @@ import Foundation
             if steps.isEmpty {
                 // Plain words are an answer too. Ensure every completed task gives a clear spoken reply.
                 let replyText = said.isEmpty ? (chinese ? VoicePacks.pick(.done).text : "Done.") : said
+                lastSpokenReply = replyText
                 history.append(["role": "assistant", "content": replyText])
                 if !talked { tell(replyText) }
                 finished = true
+                finalizeRun(succeeded: true, status: .succeeded, finalReply: replyText)
                 return
             }
             history.append(["role": "assistant", "content": said, "tool_calls": steps.map {
                 ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments.isEmpty ? "{}" : $0.arguments]] as [String: Any]
             }])
+            var primaryLogStepID: UUID? = nil
             for outcome in outcomes {
-                if outcome.step.name == "reply" { talked = true }
+                if outcome.step.name == "reply" {
+                    talked = true
+                    if let r = outcome.replyText { lastSpokenReply = r }
+                }
+                if !outcome.ok { hadFriction = true }
+                let logStep = ExecutionLogStep(
+                    index: loggedSteps.count + 1,
+                    action: outcome.step.name,
+                    detail: outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail,
+                    thought: outcome.thought,
+                    ok: outcome.ok,
+                    toolNote: outcome.note.isEmpty ? nil : outcome.note,
+                    boosted: boostActive
+                )
+                loggedSteps.append(logStep)
+                if let logRunID {
+                    ExecutionLogStore.shared.appendStep(runID: logRunID, step: logStep)
+                }
+                if OperationGuard.screenActionNames.contains(outcome.step.name) || primaryLogStepID == nil {
+                    primaryLogStepID = logStep.id
+                }
                 let prefix = chinese ? (outcome.ok ? "成功。" : "失败。") : (outcome.ok ? "ok. " : "failed. ")
                 history.append(["role": "tool", "tool_call_id": outcome.step.id, "content": prefix + outcome.note])
             }
             if history.count > 160 { trim() }
             // An answer ends the request. A word on the way, sent with other steps, doesn't.
-            if over, moved == 0 { finished = true; return }
+            if over, moved == 0 {
+                finished = true
+                finalizeRun(succeeded: !ignored, status: ignored ? .cancelled : .succeeded, finalReply: lastSpokenReply)
+                return
+            }
             if moved > 0 {
                 onStep?(outcomes.allSatisfy(\.ok) ? .success : .failed)
                 // The model needs about a second, and a screen that is still moving
@@ -722,6 +909,18 @@ import Foundation
                     screenChanged: screenChanged,
                     afterOutline: seen
                 )
+                if !screenChanged || !report.warnings.isEmpty || report.shouldCloseout || report.missedTap != nil {
+                    hadFriction = true
+                }
+                if let stepID = primaryLogStepID {
+                    if let idx = loggedSteps.lastIndex(where: { $0.id == stepID }) {
+                        loggedSteps[idx].screenChanged = screenChanged
+                        loggedSteps[idx].warnings.append(contentsOf: report.warnings)
+                    }
+                    if let logRunID {
+                        ExecutionLogStore.shared.updateStepFeedback(runID: logRunID, stepID: stepID, screenChanged: screenChanged, warnings: report.warnings)
+                    }
+                }
                 pendingWarnings = report.warnings
                 pendingMissedTap = report.missedTap
                 if report.shouldCloseout {
@@ -737,20 +936,22 @@ import Foundation
         // 收尾回合：达到步数上限或守卫安全网叫停，强制输出已查到的中文结果摘要
         guard active, !Task.isCancelled else { return }
         finished = true
-        await closeout(
+        let finalReason = closeoutReason ?? "已达到单次任务步数上限（\(maxSteps) 步）"
+        let closeoutReply = await closeout(
             words: words,
-            reason: closeoutReason ?? "已达到单次任务步数上限（\(maxSteps) 步）",
+            reason: finalReason,
             chinese: chinese
         )
+        finalizeRun(succeeded: false, status: .closeout, finalReply: closeoutReply, closeoutReason: finalReason)
     }
 
     /// 任务到达上限或守卫叫停后的纯文字收尾：禁止再点按屏幕，把已经看到的内容汇总汇报给用户。
-    private func closeout(words: String, reason: String, chinese: Bool) async {
+    private func closeout(words: String, reason: String, chinese: Bool) async -> String {
         onStepNote?("正在整理已有结果…")
-        let fallback = chinese ? "任务暂未完全完成（\(reason)），已停止继续操作。" : "Stopped after reaching the limit (\(reason))."
+        let fallback = chinese ? "本轮任务暂未完全完成（\(reason)），已停止继续操作。" : "Stopped after reaching the limit (\(reason))."
         let prompt = chinese
-            ? "【任务收尾】\(reason)，现已停止继续操作手机。请直接用简洁中文回复用户：1) 说明目前已经完成或已经在屏幕上看到的具体信息；2) 简要说明卡在哪一步或哪些部分未能完成。不要尝试调用任何工具。"
-            : "Task stopped (\(reason)). Reply concisely in plain text with what you have already found or completed, and what remains unfinished. Do not call tools."
+            ? "【本轮任务收尾】本轮指令为「\(words)」。因\(reason)，现已停止继续操作手机。请只针对本轮任务用简洁中文回复用户（不要复述之前已完成的历史任务）：1) 说明本轮已经完成或已看到的信息；2) 简要说明卡在哪一步。不要尝试调用任何工具。"
+            : "Task stopped (\(reason)) for request '\(words)'. Reply concisely in plain text about this current request only (do not repeat earlier finished tasks). Do not call tools."
         var message: [String: Any] = ["role": "user", "content": prompt]
         if let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) {
             let side = setup.tuning.side ?? 1024
@@ -774,6 +975,7 @@ import Foundation
         history.append(["role": "assistant", "content": spokenReply])
         if history.count > 160 { trim() }
         tell(spokenReply)
+        return spokenReply
     }
     /// Old requests go first, and a result never without its step.
     private func trim() {
@@ -795,75 +997,100 @@ import Foundation
     }
 
     private func carryOut(_ step: Step, words: String, first: Bool, moved: inout Double, jumped: inout Bool, patience: inout Double, over: inout Bool) async -> Outcome {
-        let known = ["tap", "scroll", "type_text", "open_app", "press", "drag", "wait", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
+        let known = ["tap", "scroll", "type_text", "open_app", "press", "drag", "long_press", "pinch", "wait", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
-        func outcome(_ ok: Bool, _ note: String = "", tap: CGPoint? = nil, typed: String? = nil, opened: String? = nil) -> Outcome {
-            Outcome(step: step, ok: ok, note: note, tapPoint: tap, typedText: typed, openedApp: opened)
+        let thoughtNote = PhoneMove.thought(from: step.arguments)
+        func outcome(_ ok: Bool, _ note: String = "", detail: String = "", replyText: String? = nil, tap: CGPoint? = nil, typed: String? = nil, opened: String? = nil) -> Outcome {
+            Outcome(step: step, ok: ok, note: note, actionDetail: detail.isEmpty ? step.name : detail, thought: thoughtNote, replyText: replyText, tapPoint: tap, typedText: typed, openedApp: opened)
         }
         let parsedArgs = (try? JSONSerialization.jsonObject(with: Data((step.arguments.isEmpty ? "{}" : step.arguments).utf8))) as? [String: Any]
         let typedArg = (parsedArgs?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let openedArg = (parsedArgs?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        #if DEBUG
+        if let thoughtNote {
+            timings.append("thought \(step.name): \(thoughtNote)")
+        }
+        #endif
+        func stepLabel(_ base: String) -> String {
+            guard let thoughtNote, !thoughtNote.isEmpty else { return base }
+            return "\(base) · \(thoughtNote)"
+        }
         switch PhoneMove.read(step.name, step.arguments.isEmpty ? "{}" : step.arguments, size: hands.pixels ? shown?.size ?? (1000, 1000) : (1000, 1000), allowPaste: setup.provider == .doubao) {
         case .refused(let why):
             if step.name == "type_text" {
                 let tag = why.contains("valid") ? "json" : why.contains("no text") ? "empty" : why.contains("control") ? "ctrl" : "other"
                 counters["type-refused-" + tag, default: 0] += 1
             }
-            return outcome(false, why)
-        case .ignore: over = true; ignored = true; return outcome(true)
+            return outcome(false, why, detail: "参数无效(\(step.name))")
+        case .ignore: over = true; ignored = true; return outcome(true, detail: "忽略杂音")
         case .reply(let text):
+            if let thoughtNote { onStepNote?("核验交付 · \(thoughtNote)") }
             tell(text)
             over = true
-            return outcome(true, setup.provider == .doubao ? "已传达给用户。" : "The owner got it.")
+            return outcome(true, setup.provider == .doubao ? "已传达给用户。" : "The owner got it.", detail: "核验交付", replyText: text)
         case .confirm(let question):
-            onStepNote?("等你确认…")
+            onStepNote?(stepLabel("等你确认"))
             let allowed = await consent(question)
             if setup.provider == .doubao {
-                return outcome(true, allowed ? "用户已同意继续。" : "用户拒绝了此操作，请立即停止并勿执行。")
+                return outcome(true, allowed ? "用户已同意继续。" : "用户拒绝了此操作，请立即停止并勿执行。", detail: "等待确认(\(allowed ? "同意" : "拒绝"))")
             }
-            return outcome(true, allowed ? "The owner allows it." : "The owner says no. Don't do it.")
+            return outcome(true, allowed ? "The owner allows it." : "The owner says no. Don't do it.", detail: "confirm")
         case .hangUp(let quoted):
-            if PhoneMove.farewell(quoted, heard: words), line.mayHangUp() { over = true; onHangup?(); return outcome(true) }
-            return outcome(false, setup.provider == .doubao ? "用户并未要求结束通话。" : "The owner didn't ask to end the call.")
+            if PhoneMove.farewell(quoted, heard: words), line.mayHangUp() { over = true; onHangup?(); return outcome(true, detail: "结束通话") }
+            return outcome(false, setup.provider == .doubao ? "用户并未要求结束通话。" : "The owner didn't ask to end the call.", detail: "拒绝挂断")
         case .look(let seconds):
-            onStepNote?("等待页面加载…")
-            patience = seconds; return outcome(true)
+            let waitDetail = String(format: "等待加载 %.1fs", seconds)
+            onStepNote?(stepLabel("等待加载"))
+            patience = seconds; return outcome(true, detail: waitDetail)
         case .tap(let x, let y):
             #if DEBUG
             timings.append("tap \(step.arguments)")
             #endif
-            onStepNote?(String(format: "点击 %.0f,%.0f", x * 1000, y * 1000))
+            let targetTag = (parsedArgs?["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let tapBase = String(format: "点击 %.0f,%.0f", x * 1000, y * 1000)
+            let tapDetail = targetTag.isEmpty ? tapBase : "\(tapBase) [\(targetTag)]"
+            onStepNote?(stepLabel(tapBase))
             if let blocked = OperationGuard.systemOverlayBlockReason(
                 x: x, y: y, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
             ) {
                 counters["overlay-blocked", default: 0] += 1
-                return outcome(false, blocked)
+                return outcome(false, blocked, detail: tapDetail)
             }
-            if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why) }
+            if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why, detail: tapDetail) }
             moved = now
-            return await deliver([.tap(x, y)]) ? outcome(true, tap: CGPoint(x: x, y: y)) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.")
+            return await deliver([.tap(x, y)]) ? outcome(true, detail: tapDetail, tap: CGPoint(x: x, y: y)) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.", detail: tapDetail)
         case .taps(let points):
-            onStepNote?("连点 \(points.count) 次…")
+            let tapsDetail = "连点 \(points.count) 次"
+            onStepNote?(stepLabel(tapsDetail))
             for (index, point) in points.enumerated() {
                 if let blocked = OperationGuard.systemOverlayBlockReason(
                     x: point.x, y: point.y, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
                 ) {
                     counters["overlay-blocked", default: 0] += 1
-                    return outcome(false, index == 0 ? blocked : "仅完成了前 \(index) 次点击。" + blocked)
+                    return outcome(false, index == 0 ? blocked : "仅完成了前 \(index) 次点击。" + blocked, detail: tapsDetail)
                 }
                 if let why = outdated(point.x, point.y, first: first && index == 0) {
                     counters["moved", default: 0] += 1
-                    return outcome(false, index == 0 ? why : "Only the first \(index) taps were done. " + why)
+                    return outcome(false, index == 0 ? why : "Only the first \(index) taps were done. " + why, detail: tapsDetail)
                 }
                 moved = now
-                guard await deliver([.tap(point.x, point.y)]) else { return outcome(false, "Only the first \(index) taps arrived.") }
+                guard await deliver([.tap(point.x, point.y)]) else { return outcome(false, "Only the first \(index) taps arrived.", detail: tapsDetail) }
             }
-            return outcome(true, tap: points.last)
+            return outcome(true, detail: tapsDetail, tap: points.last)
         case .gestures(let gestures):
             var at = now
             let pasted = gestures.contains { if case .paste = $0 { return true }; return false }
-            if step.name == "open_app" { onStepNote?("打开 App…") }
-            else if pasted { onStepNote?("粘贴文字…") }
+            let actionDetail: String
+            if step.name == "open_app" {
+                let targetApp = (openedArg?.isEmpty == false) ? "打开 \(openedArg!)" : "打开 App"
+                actionDetail = targetApp
+                onStepNote?(stepLabel(targetApp))
+            }
+            else if pasted {
+                let preview = (typedArg ?? "").prefix(18)
+                actionDetail = preview.isEmpty ? "粘贴文字" : "粘贴「\(preview)」"
+                onStepNote?(stepLabel("粘贴文字"))
+            }
             else if step.name == "scroll" {
                 let dir = (parsedArgs?["direction"] as? String ?? "").lowercased()
                 let amt = (parsedArgs?["amount"] as? String ?? "").lowercased()
@@ -882,10 +1109,67 @@ import Foundation
                 case "little": amtWord = "微调"
                 default: amtWord = "滑大半屏"
                 }
-                onStepNote?(dirWord.isEmpty ? "滑动屏幕…" : "\(dirWord)\(amtWord)…")
+                let base = dirWord.isEmpty ? "滑动屏幕" : "\(dirWord)\(amtWord)"
+                if let g = gestures.first, case let .drag(x1, y1, x2, y2, _) = g {
+                    actionDetail = String(format: "%@ (%.0f,%.0f→%.0f,%.0f)", base, x1 * 1000, y1 * 1000, x2 * 1000, y2 * 1000)
+                } else {
+                    actionDetail = base
+                }
+                onStepNote?(stepLabel(base))
             }
-            else if step.name == "drag" { onStepNote?("拖动中…") }
-            else { onStepNote?("执行操作…") }
+            else if step.name == "drag" {
+                if let g = gestures.first, case let .drag(x1, y1, x2, y2, _) = g {
+                    let dragCoords = String(format: "拖动 %.0f,%.0f→%.0f,%.0f", x1 * 1000, y1 * 1000, x2 * 1000, y2 * 1000)
+                    actionDetail = dragCoords
+                    onStepNote?(stepLabel(dragCoords))
+                } else {
+                    actionDetail = "拖动"
+                    onStepNote?(stepLabel("拖动"))
+                }
+            }
+            else if step.name == "long_press" {
+                if let g = gestures.first, case let .longPress(lx, ly, lt) = g {
+                    let targetTag = (parsedArgs?["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let lpBase = String(format: "长按 %.0f,%.0f (%.1fs)", lx * 1000, ly * 1000, lt)
+                    actionDetail = targetTag.isEmpty ? lpBase : "\(lpBase) [\(targetTag)]"
+                    onStepNote?(stepLabel(lpBase))
+                } else {
+                    actionDetail = "长按"
+                    onStepNote?(stepLabel("长按"))
+                }
+            }
+            else if step.name == "pinch" {
+                if let g = gestures.first, case let .pinch(px, py, scale, deg, _) = g {
+                    let zoomWord = scale >= 1 ? String(format: "双指放大 %.1fx", scale) : String(format: "双指缩小 %.2fx", scale)
+                    let degWord = abs(deg) >= 1 ? String(format: " 旋转%.0f°", deg) : ""
+                    actionDetail = String(format: "%@%@ (%.0f,%.0f)", zoomWord, degWord, px * 1000, py * 1000)
+                    onStepNote?(stepLabel(zoomWord))
+                } else {
+                    actionDetail = "双指缩放"
+                    onStepNote?(stepLabel("双指缩放"))
+                }
+            }
+            else if step.name == "press" {
+                let btn = (parsedArgs?["button"] as? String ?? "").lowercased()
+                let btnLabel: String
+                switch btn {
+                case "home": btnLabel = "按键 回桌面(home)"
+                case "back": btnLabel = "按键 返回(back)"
+                case "search": btnLabel = "按键 聚焦搜索(search)"
+                case "app_switcher": btnLabel = "按键 多任务(switcher)"
+                case "volume_up": btnLabel = "按键 音量+(volume_up)"
+                case "volume_down": btnLabel = "按键 音量-(volume_down)"
+                case "return": btnLabel = "按键 回车(return)"
+                case "delete": btnLabel = "按键 删除(delete)"
+                default: btnLabel = "按键 \(btn)"
+                }
+                actionDetail = btnLabel
+                onStepNote?(stepLabel(btnLabel))
+            }
+            else {
+                actionDetail = "执行操作(\(step.name))"
+                onStepNote?(stepLabel("执行操作"))
+            }
             if gestures.contains(where: \.navigation) || pasted { jumped = true }
             let ok = await deliver(gestures) { at = $0 }
             moved = at
@@ -894,17 +1178,17 @@ import Foundation
             }
             if !ok {
                 if setup.provider == .doubao {
-                    return outcome(false, step.name == "open_app" ? "未找到该名称的 App，请尝试用搜索或换用桌面显示名。" : "手势未能送达屏幕。")
+                    return outcome(false, step.name == "open_app" ? "未找到该名称的 App，请尝试用搜索或换用桌面显示名。" : "手势未能送达屏幕。", detail: actionDetail)
                 }
-                return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : "It didn't arrive.")
+                return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : "It didn't arrive.", detail: actionDetail)
             }
             if pasted {
                 let note = setup.provider == .doubao
                     ? "已粘贴文字。请先看新画面：若弹出「允许粘贴」系统框，直接点「允许粘贴」；确认文字已出现在输入框后再点发送或按回车。"
                     : "Pasted. Look at the new screen first: if an '允许粘贴' / 'Allow Paste' dialog appeared, tap the '允许粘贴' / 'Allow Paste' button; then verify the text appeared in the field before pressing Return or tapping Send."
-                return outcome(true, note, typed: typedArg)
+                return outcome(true, note, detail: actionDetail, typed: typedArg)
             }
-            return outcome(true, typed: step.name == "type_text" ? typedArg : nil, opened: step.name == "open_app" ? openedArg : nil)
+            return outcome(true, detail: actionDetail, typed: step.name == "type_text" ? typedArg : nil, opened: step.name == "open_app" ? openedArg : nil)
         }
     }
 
@@ -988,6 +1272,7 @@ import Foundation
         turn: Int = 0,
         maxSteps: Int = 28,
         goal: String = "",
+        criteria: String = "",
         warnings: [String] = [],
         missedTap: CGPoint? = nil,
         chinese: Bool = false
@@ -1007,6 +1292,10 @@ import Foundation
             let goalShort = trimmedGoal.count > 42 ? String(trimmedGoal.prefix(41)) + "…" : trimmedGoal
             let goalSuffix = goalShort.isEmpty ? "" : " · 目标：\(goalShort)"
             lines.append("【当前状态】第 \(turn + 1)/\(maxSteps) 步 · \(Self.runtimeClock())\(goalSuffix)")
+            let trimmedCriteria = criteria.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedCriteria.isEmpty {
+                lines.append("【验收条件】\(trimmedCriteria)")
+            }
             if let missedTap {
                 let mx = Int((missedTap.x * 1000).rounded())
                 let my = Int((missedTap.y * 1000).rounded())
