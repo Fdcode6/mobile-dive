@@ -14,7 +14,7 @@ enum Brain: String, CaseIterable, Sendable {
     var routed: Bool { self == .mix || self == .doubao }
     var isDoubao: Bool { self == .doubao }
     /// What the app calls it in a sentence or on a button.
-    var name: String { routed ? "Mobile Dive" : "Skydive" }
+    var name: String { "小白助手" }
     var account: String {
         switch self {
         case .skydive: "ChatGPT"

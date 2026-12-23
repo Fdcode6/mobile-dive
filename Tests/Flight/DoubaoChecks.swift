@@ -3,7 +3,7 @@ import Foundation
 enum RouterVault { static func read() -> String? { nil } }
 
 @main enum DoubaoChecks {
-    static func main() throws {
+    @MainActor static func main() throws {
         // 1. Gzip roundtrip
         let sample = Data("你好，豆包流式语音识别 2.0！".utf8)
         let compressed = try DoubaoGzip.compress(sample)
@@ -148,6 +148,29 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("ascii mode still refuses CJK")
         }
 
-        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands and setup checks")
+        // 12. ChatHistory single-timeline persistence, steps, delete, trim, export, clear
+        let hist = ChatHistory(persist: false)
+        hist.updateUserDraft("打开")
+        precondition(hist.entries.count == 1 && hist.entries[0].isDraft && hist.entries[0].text == "打开")
+        hist.commitUser("打开京东问客服")
+        precondition(hist.entries.count == 1 && !hist.entries[0].isDraft && hist.entries[0].text == "打开京东问客服")
+        hist.appendStep("第 1 步思考中…")
+        hist.appendStep("打开 App…")
+        hist.appendStep("点击 125,910")
+        hist.commitAssistant("已点开客服页面")
+        precondition(hist.entries.count == 2 && hist.entries[1].steps == ["打开 App", "点击 125,910"] && hist.entries[1].text == "已点开客服页面")
+        let exported = hist.exportText()
+        precondition(exported.contains("我：打开京东问客服") && exported.contains("打开 App → 点击 125,910") && exported.contains("已点开客服页面"))
+        let firstID = hist.entries[0].id
+        hist.deleteEntry(firstID)
+        precondition(hist.entries.count == 1)
+        for i in 0..<25 { hist.commitUser("消息 \(i)") }
+        precondition(hist.entries.count == 26)
+        hist.keepRecent(20)
+        precondition(hist.entries.count == 20 && hist.entries.last?.text == "消息 24")
+        hist.clearAll()
+        precondition(hist.entries.isEmpty)
+
+        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory and setup checks")
     }
 }

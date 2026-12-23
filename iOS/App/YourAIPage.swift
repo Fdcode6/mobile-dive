@@ -4,11 +4,12 @@ import SwiftUI
 struct YourAIPage: View {
     let brain: Brain
     let use: (Brain) -> Void
+    var embedded: Bool = false
     let close: () -> Void
     @State private var doubao = RouterSetup.doubaoSaved
 
     var body: some View {
-        FlightPage(title: "AI 模型", id: "ai.done", close: close) {
+        FlightPage(title: "AI 模型", id: "ai.done", embedded: embedded, close: close) {
             DoubaoSections(setup: $doubao)
         }
         .onAppear { if brain != .doubao { use(.doubao) } }

@@ -25,6 +25,10 @@ struct SettingsPage: View {
     let brain: Brain
     let use: (Brain) -> Void
     let go: (SettingsStep) -> Void
+    var clearHistory: (() -> Void)? = nil
+    var historyCount: Int = 0
+    var historyExport: String? = nil
+    var embedded: Bool = false
     let signOut: () -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var scene
@@ -35,7 +39,7 @@ struct SettingsPage: View {
     private var unknown: Bool { alerts == nil || alerts == .notDetermined }
 
     var body: some View {
-        FlightPage(title: "设置", close: close) {
+        FlightPage(title: "设置", embedded: embedded, close: close) {
             SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied)
             FlightSection {
                 Status(title: "本机配对", icon: "iphone", hue: .sky, state: paired ? "已配对" : "去配对", good: paired,
@@ -62,7 +66,7 @@ struct SettingsPage: View {
                     footer: "检查时会启用临时本地 VPN，可能会短暂断开你的其他 VPN，不会共享屏幕或发起通话。") {
                     Step(title: "检查连接", note: "验证当前 iPhone 是否可以被控制", icon: "antenna.radiowaves.left.and.right",
                         hue: .sky, id: "check") { go(.check) }
-                    Step(title: "单次点击测试", note: "验证 Mobile Dive 能否准确点击目标", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
+                    Step(title: "单次点击测试", note: "验证小白助手能否准确点击目标", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
                     Step(title: "重新配对", note: "如果系统不再信任当前配对，可重新配对", icon: "link", hue: .mint, id: "settings.repair") { go(.pair) }
                     Step(title: "设置向导", note: "从头重新走一遍配置步骤", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
                 }
@@ -71,8 +75,8 @@ struct SettingsPage: View {
                     Step(title: "设置向导", note: "从头重新走一遍配置步骤", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
                 }
             }
-            SettingsAccount(paired: paired, signedIn: signedIn, forget: { go(.forget) }, signOut: signOut)
-            Text("Mobile Dive \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
+            SettingsAccount(paired: paired, signedIn: signedIn, historyCount: historyCount, historyExport: historyExport, clearHistory: clearHistory, forget: { go(.forget) }, signOut: signOut)
+            Text("小白助手 \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)
         }
         .sheet(isPresented: $choosing, onDismiss: { doubao = .doubaoSaved }) {
@@ -197,21 +201,44 @@ private struct Step: View {
 private struct SettingsAccount: View {
     let paired: Bool
     let signedIn: Bool
+    let historyCount: Int
+    let historyExport: String?
+    let clearHistory: (() -> Void)?
     let forget: () -> Void
     let signOut: () -> Void
+    @State private var clearing = false
     @State private var leaving = false
     @State private var removing = false
     var body: some View {
-        if signedIn || paired {
-            FlightSection(title: "账号与配对管理",
-                footer: "豆包视觉与语音均直连你的火山引擎账号，配对信息仅保存在本机。") {
+        if signedIn || paired || historyCount > 0 {
+            FlightSection(title: "数据与账号管理",
+                footer: "对话记录与配对信息仅保存在本机，豆包视觉与语音均直连你的火山引擎账号。") {
+                if historyCount > 0, let historyExport, !historyExport.isEmpty {
+                    ShareLink(item: historyExport) {
+                        FlightRow(title: "导出聊天记录", note: "以纯文本分享或保存全部 \(historyCount) 条对话", icon: "square.and.arrow.up", hue: .sky) { RowArrow() }
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("flight.exportHistorySettings")
+                }
+                if historyCount > 0, let clearHistory {
+                    Button { clearing = true } label: {
+                        FlightRow(title: "清空历史对话记录", note: "当前共保存 \(historyCount) 条记录", icon: "trash", hue: .rose)
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("flight.clearHistorySettings")
+                    .alert("确定清空全部 \(historyCount) 条对话记录？", isPresented: $clearing) {
+                        Button("清空全部记录", role: .destructive, action: clearHistory)
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("仅删除本机保存的历史对话，不影响配对和火山引擎密钥。")
+                    }
+                }
                 if signedIn {
                     Button { leaving = true } label: {
                         FlightRow(title: "清除火山引擎密钥", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
                     }
                     .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")
-                    .confirmationDialog("确定清除当前保存的火山引擎密钥？", isPresented: $leaving, titleVisibility: .visible) {
+                    .alert("确定清除当前保存的火山引擎密钥？", isPresented: $leaving) {
                         Button("清除密钥", role: .destructive, action: signOut)
+                        Button("取消", role: .cancel) {}
                     }
                 }
                 if paired {
@@ -219,8 +246,9 @@ private struct SettingsAccount: View {
                         FlightRow(title: "移除本机配对", icon: "trash.fill", hue: .rose)
                     }
                     .buttonStyle(RowButton()).accessibilityIdentifier("flight.forget")
-                    .confirmationDialog("确定移除配对和本地 VPN？", isPresented: $removing, titleVisibility: .visible) {
+                    .alert("确定移除配对和本地 VPN？", isPresented: $removing) {
                         Button("移除配对", role: .destructive, action: forget)
+                        Button("取消", role: .cancel) {}
                     } message: {
                         Text("重新配对前，应用将无法控制此 iPhone。")
                     }

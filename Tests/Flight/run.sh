@@ -30,7 +30,7 @@ echo "Flight UI logs and screenshots in $d"
 # account client, WebRTC, developer services or the native input library.
 mkdir "$d/App" "$d/Checks"
 cp Tests/Flight/Check.swift "$d/Checks/"
-cp iOS/App/{App,AppLang,Brain,RouterSetup,RouterModels,YourAIPage,DoubaoPage,TapReceipt,LiveView,Page,SettingsPage,HelpPage,BetterVoice,StartAction,FlightGuide,FlightOpening,FlightFault,FaultView,FlightStyle,FlightSupport,OwnerAsk,ScreenPose,StartGate}.swift Tests/Flight/LiveDouble.swift "$d/App/"
+cp iOS/App/{App,AppLang,Brain,ChatHistory,RouterSetup,RouterModels,YourAIPage,DoubaoPage,TapReceipt,LiveView,Page,SettingsPage,HelpPage,BetterVoice,StartAction,FlightGuide,FlightOpening,FlightFault,FaultView,FlightStyle,FlightSupport,OwnerAsk,ScreenPose,StartGate}.swift Tests/Flight/LiveDouble.swift "$d/App/"
 cp -R iOS/App/zh-Hans.lproj "$d/App/"
 cp iOS/App/{Voice*.swift,*.metal} "$d/App/"
 sed -n '/^enum SoloPhase /p' iOS/App/Consent.swift > "$d/App/Phase.swift"

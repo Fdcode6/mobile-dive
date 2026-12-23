@@ -46,14 +46,13 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Mobile Dive
+        CFBundleDisplayName: 小白助手
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
-        UIUserInterfaceStyle: Light
         UILaunchScreen:
           UIColorName: LaunchInk
           UIImageName: LaunchMark
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSLocalNetworkUsageDescription: Pair this iPhone for on-device control while you share your screen with Skydive.
@@ -89,7 +88,7 @@ targets:
     info:
       path: RouteInfo.plist
       properties:
-        CFBundleDisplayName: Mobile Dive Local
+        CFBundleDisplayName: 小白助手本地通道
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         NSExtension:
@@ -113,7 +112,7 @@ targets:
     info:
       path: LiveInfo.plist
       properties:
-        CFBundleDisplayName: Mobile Dive Live
+        CFBundleDisplayName: 小白助手灵动岛
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         NSExtension:

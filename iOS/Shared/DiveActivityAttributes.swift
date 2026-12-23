@@ -37,7 +37,7 @@ enum DiveControlSignal {
 
 /// 灵动岛展开面板里的「暂停 / 继续」按钮（不拉起主 App，后台直接生效）。
 struct TogglePauseDiveIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "暂停或继续 Mobile Dive"
+    static var title: LocalizedStringResource = "暂停或继续小白助手"
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult {
@@ -48,7 +48,7 @@ struct TogglePauseDiveIntent: LiveActivityIntent {
 
 /// 灵动岛展开面板里的「结束共享」按钮（不拉起主 App，直接结束通话）。
 struct StopDiveIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "结束 Mobile Dive 共享"
+    static var title: LocalizedStringResource = "结束小白助手共享"
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult {

@@ -13,7 +13,7 @@ import Foundation
     private var state = DiveActivityAttributes.ContentState(
         mode: .listening,
         compactLabel: "聆听",
-        detailState: "正在聆听 · Mobile Dive",
+        detailState: "正在聆听 · 小白助手",
         heard: "等待开口…",
         reply: "准备就绪"
     )
@@ -33,7 +33,7 @@ import Foundation
         state = DiveActivityAttributes.ContentState(
             mode: .listening,
             compactLabel: "聆听",
-            detailState: "正在聆听 · Mobile Dive",
+            detailState: "正在聆听 · 小白助手",
             heard: "等待开口…",
             reply: "准备就绪"
         )
@@ -72,7 +72,7 @@ import Foundation
             state.mode = .working
             if state.compactLabel == "聆听" || state.compactLabel == "暂停" {
                 state.compactLabel = "思考"
-                state.detailState = "处理中 · Mobile Dive"
+                state.detailState = "处理中 · 小白助手"
             }
         } else {
             state.mode = .listening

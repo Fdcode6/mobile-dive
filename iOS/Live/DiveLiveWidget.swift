@@ -103,7 +103,7 @@ struct DiveLiveActivityWidget: Widget {
                 }
                 .padding(.leading, 2)
             } compactTrailing: {
-                Text(context.state.mode == .paused ? "待机" : "MD")
+                Text(context.state.mode == .paused ? "待机" : "小白")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
@@ -121,8 +121,8 @@ struct DiveLiveActivityWidget: Widget {
 
     static func tint(for mode: DiveActivityAttributes.ContentState.Mode) -> Color {
         switch mode {
-        case .listening: .teal
-        case .working: Color(red: 0.35, green: 0.68, blue: 1.0)
+        case .listening: Color(red: 0.02, green: 0.714, blue: 0.486)
+        case .working: Color(red: 0.23, green: 0.51, blue: 0.96)
         case .paused: .orange
         }
     }

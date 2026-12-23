@@ -59,9 +59,12 @@ enum RouterProbe {
 
 @MainActor final class FlightLive: ObservableObject {
     let account = OfflineAccount()
+    let history = ChatHistory(persist: false)
     @Published var phase: SoloPhase = .idle
     @Published var userPaused = false
-    @Published var brain = Brain.skydive
+    @Published var working = false
+    @Published var liveStep = ""
+    @Published var brain = Brain.doubao
     func use(_ next: Brain) { brain = next }
     func togglePause() { userPaused.toggle() }
     func connect(key: String) async -> String? { "OpenRouter didn’t accept that key." }

@@ -11,11 +11,14 @@ import AVFAudio
     private lazy var notices = SessionNotices.local(desk) { [weak self] words in self?.speak(words) }
     private lazy var voice = SpokenReply(microphone)
     private let island = LiveIsland()
+    let history = ChatHistory()
     private func speak(_ words:String){if phase == .live {session?.noteSpoken(words);voice.say(words)}}
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
     @Published private(set) var phase=SoloPhase.idle
     @Published private(set) var userPaused=false
+    @Published private(set) var liveStep=""
+    @Published private(set) var working=false
     private var pausedAt=0.0
     /// What went wrong, with its steps. The report has the same facts as text.
     @Published private(set) var fault:FlightFault?
@@ -139,6 +142,7 @@ import AVFAudio
         guard phase == .live else {return false}
         if userPaused { resumeListening() }
         guard session?.say(words)==true else {return false}
+        history.commitUser(words)
         askedAt=now
         voice.stop()
         goBack()
@@ -149,7 +153,7 @@ import AVFAudio
     }
     func pause(){
         guard phase == .live, !userPaused else { return }
-        userPaused=true; pausedAt=now
+        userPaused=true; pausedAt=now; working=false; liveStep=""
         voice.stop()
         island.setPaused(true)
         session?.fence()
@@ -159,7 +163,7 @@ import AVFAudio
     }
     func resumeListening(){
         guard phase == .live, userPaused else { return }
-        userPaused=false; pausedAt=0; askedAt=now
+        userPaused=false; pausedAt=0; askedAt=now; liveStep=""
         island.setPaused(false)
         session?.setPaused(false)
         session?.arm()
@@ -629,6 +633,7 @@ import AVFAudio
         service.onAnswer={ [weak self] value in
             guard let self,self.ticket==id else {return}
             self.lastAnswer=value
+            self.history.commitAssistant(value)
             self.island.updateReply(value)
             self.notices.answer(value)
         }
@@ -636,14 +641,22 @@ import AVFAudio
             guard let self,self.ticket==id else {return}
             // 用户一开口就立刻打断当前 AI 播报，专心听完再执行。
             if self.voice.talking { self.voice.stop() }
+            if isFinal { self.history.commitUser(words) } else { self.history.updateUserDraft(words) }
             self.island.updateHeard(words,final:isFinal)
         }
         service.onWorking={ [weak self] busy in
             guard let self,self.ticket==id else {return}
+            self.working=busy
+            if !busy {
+                self.liveStep=""
+                self.history.finishAssistantTurn()
+            }
             self.island.setWorking(busy)
         }
         service.onStepNote={ [weak self] note in
             guard let self,self.ticket==id else {return}
+            self.liveStep=note
+            self.history.appendStep(note)
             self.island.setStepNote(note)
         }
         service.onCue={ [weak self] words in
@@ -943,7 +956,8 @@ import AVFAudio
             let message = code=="quiet" ? L("The call ended after 30 minutes of standby.") : reason?.message
             notices.finish(message)
         }
-        userPaused=false;pausedAt=0
+        userPaused=false;pausedAt=0;working=false;liveStep=""
+        history.finalizeSession()
         voice.finish()
         island.stop()
         ticket=UUID()
