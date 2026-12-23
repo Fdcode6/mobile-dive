@@ -541,7 +541,6 @@ import Foundation
         let chinese = setup.provider == .doubao
         let maxSteps = 28
         var guardState = OperationGuard(maxSteps: maxSteps)
-        var knowledge = AppKnowledge.Session(maxGuides: 2)
 
         var preopenedApp: String? = nil
         if let ahead, await ahead.done.value { preopenedApp = ahead.app }
@@ -549,7 +548,6 @@ import Foundation
         if chinese {
             var blocks = [String]()
             if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
-            if let guide = knowledge.matchInitial(task: words, preopenedApp: preopenedApp) { blocks.append(guide) }
             let preopenLine = preopenedApp.map { "\n（你在用户说话时已经预先打开了 \($0)。）" } ?? ""
             blocks.append("用户指令：" + words + preopenLine)
             requestText = blocks.joined(separator: "\n\n")
@@ -557,7 +555,6 @@ import Foundation
             let opened = preopenedApp.map { "\n(You already opened \($0) while they were talking.)" } ?? ""
             var blocks = [String]()
             if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
-            if let guide = knowledge.matchInitial(task: words, preopenedApp: preopenedApp) { blocks.append(guide) }
             blocks.append("The owner says: " + words + opened)
             requestText = blocks.joined(separator: "\n\n")
         }
@@ -631,19 +628,8 @@ import Foundation
                     outcomes.append(Outcome(step: step, ok: false, note: chinese ? "暂未执行，请先查看最新屏幕画面。" : "Not done yet. Look at the new screen first."))
                     return true
                 }
-                var result = await carryOut(step, words: words, first: index == 0, moved: &moved, jumped: &jumped, patience: &patience, over: &over)
+                let result = await carryOut(step, words: words, first: index == 0, moved: &moved, jumped: &jumped, patience: &patience, over: &over)
                 guard !Task.isCancelled else { return false }
-                if result.ok, let openedName = result.openedApp, let extraGuide = knowledge.matchOpenedApp(openedName) {
-                    let sep = result.note.isEmpty ? "" : "\n"
-                    result = Outcome(
-                        step: result.step,
-                        ok: result.ok,
-                        note: result.note + sep + extraGuide,
-                        tapPoint: result.tapPoint,
-                        typedText: result.typedText,
-                        openedApp: result.openedApp
-                    )
-                }
                 outcomes.append(result)
                 return true
             }
@@ -891,9 +877,10 @@ import Foundation
                 }
                 let amtWord: String
                 switch amt {
+                case "fast": amtWord = "快速大滑"
                 case "page": amtWord = "翻整页"
                 case "little": amtWord = "微调"
-                default: amtWord = "翻半屏"
+                default: amtWord = "滑大半屏"
                 }
                 onStepNote?(dirWord.isEmpty ? "滑动屏幕…" : "\(dirWord)\(amtWord)…")
             }

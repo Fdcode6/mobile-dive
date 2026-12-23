@@ -239,14 +239,7 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(guard2.progressCheck(turn: 13)?.contains("中途自查") == true, "midway progress check fires at step 14")
         precondition(guard2.progressCheck(turn: 13) == nil, "midway progress check fires only once")
 
-        // 14. AppKnowledge & UserMemory dynamic matching
-        var kb = AppKnowledge.Session(maxGuides: 2)
-        let mailGuide = kb.matchInitial(task: "帮我看看QQ邮箱最新10封邮件标题")
-        precondition(mailGuide?.contains("[QQ邮箱]") == true && mailGuide?.contains("[QQ]") == false, "QQ邮箱 strong match excludes weak QQ")
-        let jdMid = kb.matchOpenedApp("京东")
-        precondition(jdMid?.contains("[京东]") == true, "mid-task open_app injects JD guide")
-        precondition(kb.matchOpenedApp("京东") == nil, "same app not injected twice")
-        precondition(kb.matchOpenedApp("淘宝") == nil, "respects maxGuides=2 cap")
+        // 14. UserMemory formatting & clipping
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
@@ -332,17 +325,27 @@ enum RouterVault { static func read() -> String? { nil } }
         draftHist.discardUserDraft()
         precondition(draftHist.entries.isEmpty, "discardUserDraft removes stale draft bubble")
 
-        // 20. Calibrated human-like scroll durations & distances (no 0.16s overshoot)
+        // 20. Calibrated 4-tier smart scroll (little / half ~70% / page ~100% / fast flick)
+        guard case .gestures(let hf) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half"}"#),
+              hf.count == 1, case let .drag(_, h1, _, h2, halfDur) = hf[0] else {
+            preconditionFailure("scroll half")
+        }
+        precondition(abs(h1 - h2) >= 0.60 && halfDur >= 0.42, "default half scroll covers ~70%+ smoothly")
         guard case .gestures(let pg) = PhoneMove.read("scroll", #"{"direction":"down","amount":"page"}"#),
               pg.count == 1, case let .drag(_, p1, _, p2, pageDur) = pg[0] else {
             preconditionFailure("scroll page")
         }
-        precondition(abs(p1 - p2) >= 0.60 && pageDur >= 0.50, "page scroll is long and controlled (low inertia)")
+        precondition(abs(p1 - p2) >= 0.70 && pageDur >= 0.38, "page scroll advances ~1 full screen")
+        guard case .gestures(let fs) = PhoneMove.read("scroll", #"{"direction":"down","amount":"fast"}"#),
+              fs.count == 1, case let .drag(_, f1, _, f2, fastDur) = fs[0] else {
+            preconditionFailure("scroll fast")
+        }
+        precondition(abs(f1 - f2) >= 0.75 && fastDur <= 0.18, "fast scroll uses brisk flick for 2-3 screens")
         guard case .gestures(let lt) = PhoneMove.read("scroll", #"{"direction":"down","amount":"little"}"#),
               lt.count == 1, case let .drag(_, l1, _, l2, litDur) = lt[0] else {
             preconditionFailure("scroll little")
         }
-        precondition(abs(l1 - l2) >= 0.20 && litDur >= 0.28, "little scroll moves meaningfully (~22%)")
+        precondition(abs(l1 - l2) >= 0.20 && litDur >= 0.28, "little scroll nudges gently")
 
         // 21. Performance regression guard: 1,000 matchAnywhere calls on a 40-char sentence must finish in < 150ms (was >10s!)
         let perfSentence = "已经为你打开小红书并进入评论区，目前看到前十条热门评论都在讨论手办相关案例，请查收"

@@ -43,7 +43,7 @@ enum PhoneMove: Equatable {
             guard !rest.contains(nil) else { return .refused("Every x and y must be on the picture.") }
             return .taps([CGPoint(x: x, y: y)] + rest.compactMap { $0 })
         case "scroll":
-            // 仿人手受控拖动：拉大距离的同时放慢松手速度，避免 0.16s 猛甩引发 iOS 惯性飞过 3~5 屏，也避免 little 只挪几十像素。
+            // 4 档仿人手智能滑动：该轻则轻、默认稳滑大半屏（~75%）、满屏翻页、大力快滑冲 2~3 屏。
             let direction = text("direction")
             let horizontal = direction == "left" || direction == "right"
             let far: Double
@@ -53,16 +53,19 @@ enum PhoneMove: Equatable {
                 far = horizontal ? 0.25 : 0.22
                 duration = horizontal ? 0.22 : 0.30
             case "page":
-                far = horizontal ? 0.72 : 0.65
-                duration = horizontal ? 0.26 : 0.54
-            default:
-                far = horizontal ? 0.50 : 0.46
+                far = horizontal ? 0.74 : 0.74
                 duration = horizontal ? 0.24 : 0.42
+            case "fast":
+                far = horizontal ? 0.78 : 0.78
+                duration = horizontal ? 0.16 : 0.16
+            default: // "half"（默认：稳滑大半屏 ~70%~75%，信息密度高又不易漏行）
+                far = horizontal ? 0.56 : 0.62
+                duration = horizontal ? 0.24 : 0.46
             }
             // The finger moves the other way: to see what is further down, it moves up.
             let y = part("y") ?? 0.5, x = part("x") ?? 0.5
             func line(_ centre: Double, _ forward: Bool) -> (Double, Double) {
-                let half = far / 2, middle = min(max(centre, 0.12 + half), 0.90 - half)
+                let half = far / 2, middle = min(max(centre, 0.10 + half), 0.90 - half)
                 return forward ? (middle + half, middle - half) : (middle - half, middle + half)
             }
             switch direction {
@@ -266,14 +269,15 @@ enum PhoneMove: Equatable {
             【核心执行】
             1. 端到端闭环：直接把机主需求执行到彻底完成；缺省细节做合理选择，完成后调用 reply 收尾。
             2. 连续操作直至达标：打开 App、清障、翻找、填写等中间步骤持续调用操作工具；仅在真正达成目标、看够所需条数，或需要机主解锁/面容/付款/做决定时调用 reply。
-            3. 随手清障：遇到开屏广告、红包、升级或好评弹窗时，直接点击「跳过 / × / 关闭 / 稍后再说」清除后继续原任务。
+            3. 随手清障与跳广告：遇到开屏广告、红包、升级或好评弹窗时，直接点击「跳过 / × / 关闭 / 稍后再说」清除；汇报列表内容（如收件箱、信息流）时自动跳过标有「广告 / 推广」的条目。
             4. 批量提速：同一静态页面上确定连点的多个按钮（如计算器、拨号键）一次顺序发出；会跳转页面的操作放最后。
 
-            【高效推进与滚动验收】
+            【高效推进与智能滚动】
             1. 收到新图先确认上一步是否生效，再接着执行下一步。
-            2. 区分两类滚动场景：
-               - 找特定条目/设置：长列表和设置页优先点击搜索框；若需滚动查找，直接用 scroll(down, amount="page") 或 "half"，同方向滚 2 次仍未出现就立刻改用搜索或切换入口。
-               - 回到顶部 / 底部 / 按条数浏览（如“滚到最顶部”“看前 10 条评论”）：严禁只滚 1 次就宣称已到顶或已看完！要“回到最顶部”时优先走捷径：若顶部标题栏收起先 scroll(up, amount="half") 1 下露出标题，再直接 tap 目标列表正上方的最顶边安全区（约 y=18；单栏 App 点左上偏中 x≈180~240，分栏 App 点目标栏顶部，位置在返回按钮正上方且严禁点黑色灵动岛胶囊，里面的「^」不是回顶按钮）一键弹回最顶；只有点完未弹回顶部时，才改用 scroll(up, amount="page") 持续上翻。必须看到列表顶端搜索框/顶部筛选栏、或再滚一次画面不再变化才算真正到顶。
+            2. 按需选对滑动幅度（别每次都轻轻磨，也别该看细时猛甩过头）：
+               - 常规阅读/浏览（评论区、邮件、正文）：优先用 `half`（默认稳滑大半屏 ~75%，一页看得多又不漏行）或 `page`（满屏推进）；仅需对齐被截断的按钮/单行时用 `little`；需要快速大幅赶路（翻很久以前的记录、冲向底部/顶部）时用 `fast`（用力快滑 2~3 屏）。
+               - 找特定条目/设置：系统设置与长列表优先下拉露出顶部搜索框直搜；若滚动找 2 次仍未见到，立刻改用搜索或切换入口。
+               - 回到顶部 / 底部 / 按条数浏览（如“滚到最顶部”“看前 10 条评论”）：严禁只滚 1 次就宣称已到顶或已看完！要“回到最顶部”时优先走捷径：若顶部标题栏收起先 `scroll(up, amount="half")` 1 下露出标题，再直接 `tap` 目标列表正上方的最顶边安全区（约 `y=18`；单栏 App 点左上偏中 `x≈180~240`，分栏 App 点目标栏顶部，位置在返回按钮正上方且严禁点黑色灵动岛胶囊，里面的「^」不是回顶按钮）一键弹回最顶；若点完未弹回，离顶很远就用 `fast` 大滑、接近顶部改用 `page`/`half`，直到看到顶部搜索框/顶部栏或再滑一次画面不再变化才算真正到顶。
             3. 方向约定：scroll(down) 看更下方内容，scroll(up) 看更上方内容；页面加载中调用 wait。
 
             【iOS 常用手势（按画面实际位置定位）】
@@ -339,7 +343,7 @@ enum PhoneMove: Equatable {
                  needs: ["target", "y", "x"]),
             tool("scroll", scrollDesc,
                  ["direction": choice(["down", "up", "left", "right"]),
-                  "amount": choice(["little", "half", "page"], chinese ? "little=微调约1/4屏（对齐被截断内容）；half=稳步翻半屏（细读长正文）；page=稳步翻近一整屏且不甩飞（浏览列表/多条评论首选）" : nil),
+                  "amount": choice(["little", "half", "page", "fast"], chinese ? "little=轻轻微调约1/4屏；half=默认稳滑大半屏(~75%，阅读首选、少滑省步)；page=稳步翻整页(~100%)；fast=大力快速猛滑2~3屏(快速赶路/翻长列表)" : nil),
                   "x": number(chinese ? "目标列表所在的横坐标（分栏界面必填），" + across : "where the list is horizontally, " + across),
                   "y": number(chinese ? "目标列表所在的纵坐标，" + down : "where the list is, if it doesn't fill the screen, " + down)],
                  needs: ["direction", "amount"]),
