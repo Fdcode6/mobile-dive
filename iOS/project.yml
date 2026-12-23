@@ -8,8 +8,11 @@ packages:
 settings:
   base:
     CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: LGDY87T9R4
     SWIFT_VERSION: '5.0'
     SWIFT_STRICT_CONCURRENCY: minimal
+    # Xcode 27.1 的显式模块映射会重复列出桥接头依赖（复用 input/PiPVoiceKeyboardMVP 方案）
+    SWIFT_ENABLE_EXPLICIT_MODULES: NO
     TARGETED_DEVICE_FAMILY: '1'
     ENABLE_DEBUG_DYLIB: NO
     SUPPORTS_MACCATALYST: NO
@@ -25,7 +28,7 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.pallavag.skydive.live
+        PRODUCT_BUNDLE_IDENTIFIER: com.fight.mobiledive
         CODE_SIGN_ENTITLEMENTS: Flight.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT"
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
@@ -59,6 +62,10 @@ targets:
         UIBackgroundModes: [audio, screen-capture]
         NSBonjourServices: ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"]
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*"]
+        VolcArkAPIKey: "$(VOLC_ARK_API_KEY)"
+        VolcSpeechAPIKey: "$(VOLC_SPEECH_API_KEY)"
+        VolcSpeechAppID: "$(VOLC_SPEECH_APP_ID)"
+        VolcSpeechSpeaker: "$(VOLC_SPEECH_SPEAKER)"
     dependencies:
       - target: MobileDiveRoute
         embed: true
@@ -87,7 +94,8 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.pallavag.skydive.live.route
+        PRODUCT_BUNDLE_IDENTIFIER: com.fight.mobiledive.route
+        CODE_SIGN_ENTITLEMENTS: Flight.entitlements
         CODE_SIGN_ENTITLEMENTS: Flight.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT"
         APPLICATION_EXTENSION_API_ONLY: YES

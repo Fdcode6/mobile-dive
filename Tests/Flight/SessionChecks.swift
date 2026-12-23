@@ -363,7 +363,7 @@ final class TestSession {
     var counters=[String:Int]()
     var onStep:((SessionStep)->Void)?
     var scrolling=false
-    var ended=false,active=true,alive=true,checking=false,pending=false
+    var ended=false,active=true,alive=true,checking=false,pending=false,userPaused=false
     var frame:CGImage?
     var lastFrameAt=1e9,lastContext=0.0,arriving=0.0,tapped=0.0,changed=0.0
     var movedAt=0.0,switchedAt=0.0,sent=[(captured:Double,at:Double)](),settled=0,confirmed=0

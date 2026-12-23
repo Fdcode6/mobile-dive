@@ -126,8 +126,14 @@ extension SessionNotices {
 @MainActor final class NoticeDesk: NSObject, UNUserNotificationCenterDelegate {
     static let reply = "mobile-dive-reply"
     private static let consent = "mobile-dive-consent", asking = "mobile-dive-ask"
+    private static let controlsActive = "mobile-dive-controls-active"
+    private static let controlsPaused = "mobile-dive-controls-paused"
+    private static let controlID = "mobile-dive-controls"
     var onChoice: ((UUID, Bool) -> Void)?
     var onReply: ((String) -> Void)?
+    var onPause: (() -> Void)?
+    var onResume: (() -> Void)?
+    var onStop: (() -> Void)?
     /// A question went out, and no notification can show it.
     var onUnseen: (() -> Void)?
     private let center = UNUserNotificationCenter.current()
@@ -135,13 +141,25 @@ extension SessionNotices {
     override init() {
         super.init()
         center.delegate = self
-        let answer = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [.authenticationRequired],
-            textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
+        registerCategories()
+    }
+    private func registerCategories() {
+        let answer = UNTextInputNotificationAction(identifier: "reply", title: L("Reply"), options: [.authenticationRequired],
+            textInputButtonTitle: L("Send"), textInputPlaceholder: L("Your answer"))
+        let stop = UNNotificationAction(identifier: "stop", title: L("End sharing"), options: [.destructive])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.reply, actions: [answer], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.consent, actions: [
-                UNNotificationAction(identifier: "allow", title: "Allow", options: [.authenticationRequired]),
-                UNNotificationAction(identifier: "deny", title: "Don’t Allow", options: [.destructive]),
+                UNNotificationAction(identifier: "allow", title: L("Allow"), options: [.authenticationRequired]),
+                UNNotificationAction(identifier: "deny", title: L("Don’t Allow"), options: [.destructive]),
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.controlsActive, actions: [
+                UNNotificationAction(identifier: "pause", title: L("Pause"), options: []),
+                stop,
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.controlsPaused, actions: [
+                UNNotificationAction(identifier: "resume", title: L("Resume"), options: []),
+                stop,
             ], intentIdentifiers: []),
         ])
     }
@@ -164,6 +182,25 @@ extension SessionNotices {
         center.removeDeliveredNotifications(withIdentifiers: [Self.asking])
         center.removePendingNotificationRequests(withIdentifiers: [Self.asking])
     }
+    /// Quiet persistent Notification Center controls: Pause/Resume and End sharing.
+    func showControls(paused: Bool) async {
+        registerCategories()
+        guard await visible() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = paused ? L("Paused") : L("I’m listening")
+        content.body = paused
+            ? L("Screen share is still on. Tap Resume when ready.")
+            : L("Pull down actions to pause or end sharing.")
+        content.categoryIdentifier = paused ? Self.controlsPaused : Self.controlsActive
+        content.threadIdentifier = "mobile-dive-live"
+        content.interruptionLevel = .passive
+        let request = UNNotificationRequest(identifier: Self.controlID, content: content, trigger: nil)
+        _ = try? await center.add(request)
+    }
+    func withdrawControls() {
+        center.removeDeliveredNotifications(withIdentifiers: [Self.controlID])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.controlID])
+    }
     func asked() { Task { if await !visible() { onUnseen?() } } }
 
     /// iOS ends the app if this is finished anywhere but the main thread. An
@@ -179,6 +216,9 @@ extension SessionNotices {
                 case "allow": if let id { self.onChoice?(id, true) }
                 case "deny": if let id { self.onChoice?(id, false) }
                 case "reply": if let words { self.onReply?(words) }
+                case "pause": self.onPause?()
+                case "resume": self.onResume?()
+                case "stop": self.onStop?()
                 default: break
                 }
             }

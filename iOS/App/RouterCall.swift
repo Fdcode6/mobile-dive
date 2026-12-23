@@ -20,6 +20,10 @@ import Foundation
     var perform: ((Gesture) async throws -> Bool)?
     var onConnected: (() async throws -> Void)?
     var onAnswer: ((String) -> Void)?
+    var onCue: ((String) -> Void)?
+    var onHeard: ((String, Bool) -> Void)?
+    var onWorking: ((Bool) -> Void)?
+    var onStepNote: ((String) -> Void)?
     var onAsk: ((OwnerAsk) async -> Bool)?
     var onAsked: ((OwnerAsk) -> Void)?
     var onStep: ((SessionStep) -> Void)?
@@ -29,9 +33,13 @@ import Foundation
     var onTrouble: ((String) -> Void)?
 
     private var key = ""
+    private var doubao: DoubaoConfig?
     private var capture: PhoneCapture?
-    private var ears: RouterEars?
+    private var ears: (any StreamingEars)?
     private var active = false
+    private var closed = false
+    private var paused = false
+    private var pauseWaiters = [CheckedContinuation<Void, Never>]()
     private var now: Double { LinkBox.clock }
     var alive: Bool { active && valid?() == true }
     private let http: URLSession = {
@@ -69,17 +77,39 @@ import Foundation
     // MARK: Line
 
     func connect(account: GlideAccount, capture: PhoneCapture, earlier: String?) async throws {
-        guard let key = RouterVault.read() else { throw GlideError.account("Connect OpenRouter first.") }
-        self.key = key
+        if setup.provider == .doubao {
+            guard let config = DoubaoVault.read(), config.hasArk else { throw GlideError.account("请先配置火山方舟 API Key。") }
+            self.doubao = config
+            self.key = config.arkKey
+        } else {
+            guard let key = RouterVault.read() else { throw GlideError.account("Connect OpenRouter first.") }
+            self.key = key
+        }
         self.capture = capture
         history.removeAll { $0["role"] as? String == "system" }
         var greeted = false, failures = 0
         // Only listening needs a lasting line. If it drops, the work goes on.
-        while true {
-            let ears = RouterEars(key: key, model: setup.ears)
+        while !closed && (active || !greeted) {
+            if paused {
+                await waitWhilePaused()
+                guard active, !closed else { return }
+                continue
+            }
+            let ears: any StreamingEars
+            if setup.provider == .doubao, let doubao {
+                guard doubao.hasSpeech else { throw GlideError.account("请先配置豆包语音 API Key。") }
+                ears = DoubaoEars(config: doubao)
+            } else {
+                ears = RouterEars(key: key, model: setup.ears)
+            }
             self.ears = ears
             do {
                 try await ears.open()
+                guard !closed, !paused, (!greeted || active) else {
+                    ears.close()
+                    if self.ears === ears { self.ears = nil }
+                    continue
+                }
                 failures = 0
                 microphone.send = { [weak ears] in ears?.send($0) }
                 if !greeted {
@@ -93,28 +123,48 @@ import Foundation
                         }
                     }
                     try await onConnected?()
+                } else {
+                    microphone.enabled = !paused
                 }
                 while let words = try await ears.next() {
-                    guard active else { return }
-                    listen(words)
+                    guard active, !closed else { return }
+                    if !paused { listen(words) }
                 }
             } catch {
                 ears.close()
-                if !active, greeted { return }
+                if self.ears === ears { self.ears = nil }
+                if closed || (!active && greeted) { return }
+                if paused, active { failures = 0; continue }
                 if error is CancellationError || error is GlideError { throw error }
                 failures += 1
                 errors += 1
                 if let fault = error as? FlightFault {
                     if !greeted || failures > 4 { mayRejoin = ears.mayRetry; throw fault }
-                } else if !greeted, failures > 1 { throw FlightFault.service("Couldn’t reach OpenRouter.", by: "OpenRouter") }
-                onTrouble?("ears \(failures)")
+                } else if !greeted, failures > 1 {
+                    let by = setup.provider.label
+                    throw FlightFault.service(setup.provider == .doubao ? "无法连接到火山引擎语音服务。" : "Couldn’t reach OpenRouter.", by: by)
+                }
+                onTrouble?("ears \(failures) \((error as NSError).code)")
                 try await Task.sleep(for: .milliseconds(200 * failures * failures))
             }
         }
     }
 
+    private func waitWhilePaused() async {
+        guard paused, active else { return }
+        await withCheckedContinuation { pauseWaiters.append($0) }
+    }
+    private func wakePauseWaiters() {
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
     func close() {
+        closed = true
         active = false
+        paused = false
+        wakePauseWaiters()
         microphone.stop()
         pump?.cancel(); pump = nil
         work?.cancel(); work = nil
@@ -133,14 +183,39 @@ import Foundation
     // MARK: From FlightLive
 
     func arm() {
-        guard alive else { return }
+        guard alive, !paused else { return }
         microphone.enabled = true
+    }
+    func setPaused(_ value: Bool) {
+        guard value != paused else { return }
+        paused = value
+        if paused {
+            microphone.enabled = false
+            microphone.send = nil
+            work?.cancel(); work = nil
+            early?.gate.shut(); early = nil
+            ahead?.done.cancel(); ahead = nil
+            quick = ""
+            let current = ears
+            ears = nil
+            current?.close()
+        } else {
+            workedAt = now
+            wakePauseWaiters()
+            if alive, ears != nil { microphone.enabled = true }
+        }
     }
     func changeView(_ revision: UInt64, after time: Double) { view = revision }
     func fence() {}
+    func noteSpoken(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let duration = DoubaoEcho.containsCJK(clean) ? Double(clean.count) * 0.30 : 0.5 * Double(Self.words(clean).count)
+        spoken.append((clean, now + 5 + duration))
+    }
     func say(_ text: String) -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard active, !words.isEmpty, words.utf8.count <= 4000 else { return false }
+        guard active, !paused, !words.isEmpty, words.utf8.count <= 4000 else { return false }
         quietAt = now
         begin(words, gate: Gate(open: true))
         return true
@@ -152,13 +227,15 @@ import Foundation
 
     // MARK: Listening
 
-    private func listen(_ heard: RouterEars.Words) {
+    private func listen(_ heard: EarsWords) {
+        guard !paused else { return }
         let words = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard words.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         if echoes(words) {
             if heard.final { counters["echo", default: 0] += 1; early?.gate.shut(); early = nil }
             return
         }
+        onHeard?(words, heard.final)
         if heard.final {
             defer { ahead = nil }
             counters["heard", default: 0] += 1
@@ -191,12 +268,10 @@ import Foundation
         }
     }
     /// Replies are read out loud, and the shared microphone hears them too.
-    private var spoken = [(words: Set<String>, until: Double)]()
+    private var spoken = [(text: String, until: Double)]()
     private func echoes(_ heard: String) -> Bool {
         spoken.removeAll { $0.until < now }
-        let words = Self.words(heard)
-        guard words.count >= 2 else { return false }
-        return spoken.contains { reply in words.filter(reply.words.contains).count * 4 >= words.count * 3 }
+        return spoken.contains { DoubaoEcho.matches(heard: heard, spoken: $0.text) }
     }
     private static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
@@ -212,6 +287,9 @@ import Foundation
             guard !Task.isCancelled else { return }
             guard let self else { return }
             ignored = false
+            onWorking?(true)
+            onStepNote?("快捷执行中…")
+            defer { onWorking?(false) }
             await serve(words, gate: gate)
             if !Task.isCancelled, !ignored { workedAt = now }
             if !Task.isCancelled { work = nil }
@@ -239,6 +317,9 @@ import Foundation
         work = Task { [weak self] in
             await before?.value
             guard let self, !Task.isCancelled else { return }
+            onWorking?(true)
+            onStepNote?("快捷执行中…")
+            defer { onWorking?(false) }
             let ok = await deliver([gesture])
             timings.append(String(format: "instant %@ %.2fs after the voice, took %.2fs", ok ? "done" : "failed", started - quietAt, now - started))
             if ok {
@@ -275,7 +356,7 @@ import Foundation
             guard active, !Task.isCancelled else { return }
             // After one start-over the screen has to rest, or a long animation
             // would cost a request for every frame.
-            if turn > 0 || now - changedAt < 0.13 { await settle(since: changedAt - 0.001, least: 0, most: restarts > 0 ? 1.5 : 0.5, rest: restarts > 0 ? 0.22 : 0.12) }
+            if turn > 0 || now - changedAt < 0.13 { await settle(since: changedAt - 0.001, least: 0, most: restarts > 0 ? 1.2 : 0.35, rest: restarts > 0 ? 0.20 : 0.10) }
             guard let picture = await picture(after: actedAt) else { try? await Task.sleep(for: .milliseconds(100)); continue }
             let asked = now
             var steps = [Step](), outcomes = [Outcome](), text = "", first = 0.0
@@ -298,6 +379,7 @@ import Foundation
                 return true
             }
             do {
+                onStepNote?(restarts > 0 ? "画面变动，重看…" : "第 \(turn + 1) 步思考中…")
                 for try await piece in try ask(history + (kept ? [] : [request]) + [picture], watch: restarts == 0) {
                     if let words = piece.text { text += words }
                     for call in piece.calls {
@@ -379,10 +461,7 @@ import Foundation
     }
     private func tell(_ words: String) {
         line.said(words, question: words.hasSuffix("?"))
-        if SpeechChoice.aloud {
-            let said = Self.words(words)
-            spoken.append((Set(said), now + 5 + 0.5 * Double(said.count)))
-        }
+        if SpeechChoice.aloud { noteSpoken(words) }
         onAnswer?(String(words.prefix(2048)))
     }
 
@@ -390,27 +469,37 @@ import Foundation
         let known = ["tap", "scroll", "type_text", "open_app", "press", "drag", "wait", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
         func outcome(_ ok: Bool, _ note: String = "") -> Outcome { Outcome(step: step, ok: ok, note: note) }
-        switch PhoneMove.read(step.name, step.arguments.isEmpty ? "{}" : step.arguments, size: hands.pixels ? shown?.size ?? (1000, 1000) : (1000, 1000)) {
-        case .refused(let why): return outcome(false, why)
+        switch PhoneMove.read(step.name, step.arguments.isEmpty ? "{}" : step.arguments, size: hands.pixels ? shown?.size ?? (1000, 1000) : (1000, 1000), allowPaste: setup.provider == .doubao) {
+        case .refused(let why):
+            if step.name == "type_text" {
+                let tag = why.contains("valid") ? "json" : why.contains("no text") ? "empty" : why.contains("control") ? "ctrl" : "other"
+                counters["type-refused-" + tag, default: 0] += 1
+            }
+            return outcome(false, why)
         case .ignore: over = true; ignored = true; return outcome(true)
         case .reply(let text):
             tell(text)
             over = true
             return outcome(true, "The owner got it.")
         case .confirm(let question):
+            onStepNote?("等你确认…")
             return outcome(true, await consent(question) ? "The owner allows it." : "The owner says no. Don't do it.")
         case .hangUp(let quoted):
             if PhoneMove.farewell(quoted, heard: words), line.mayHangUp() { over = true; onHangup?(); return outcome(true) }
             return outcome(false, "The owner didn't ask to end the call.")
-        case .look(let seconds): patience = seconds; return outcome(true)
+        case .look(let seconds):
+            onStepNote?("等待页面加载…")
+            patience = seconds; return outcome(true)
         case .tap(let x, let y):
             #if DEBUG
             timings.append("tap \(step.arguments)")
             #endif
+            onStepNote?(String(format: "点击 %.0f,%.0f", x * 1000, y * 1000))
             if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why) }
             moved = now
             return await deliver([.tap(x, y)]) ? outcome(true) : outcome(false, "The tap didn't arrive.")
         case .taps(let points):
+            onStepNote?("连点 \(points.count) 次…")
             for (index, point) in points.enumerated() {
                 if let why = outdated(point.x, point.y, first: first && index == 0) {
                     counters["moved", default: 0] += 1
@@ -422,10 +511,25 @@ import Foundation
             return outcome(true)
         case .gestures(let gestures):
             var at = now
-            if gestures.contains(where: \.navigation) { jumped = true }
+            let pasted = gestures.contains { if case .paste = $0 { return true }; return false }
+            if step.name == "open_app" { onStepNote?("打开 App…") }
+            else if pasted { onStepNote?("粘贴文字…") }
+            else if step.name == "scroll" { onStepNote?("滑动屏幕…") }
+            else if step.name == "drag" { onStepNote?("拖动中…") }
+            else { onStepNote?("执行操作…") }
+            if gestures.contains(where: \.navigation) || pasted { jumped = true }
             let ok = await deliver(gestures) { at = $0 }
             moved = at
-            return ok ? outcome(true) : outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : "It didn't arrive.")
+            if pasted {
+                counters[ok ? "paste-ok" : "paste-fail", default: 0] += 1
+            }
+            if !ok {
+                return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : "It didn't arrive.")
+            }
+            if pasted {
+                return outcome(true, "Pasted. Look at the new screen first: if an '允许粘贴' / 'Allow Paste' dialog appeared, tap the '允许粘贴' / 'Allow Paste' button; then verify the text appeared in the field before pressing Return or tapping Send.")
+            }
+            return outcome(true)
         }
     }
 
@@ -437,7 +541,10 @@ import Foundation
                 while alive, clear?() == false, now < limit, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(60)) }
             }
             each(now)
-            guard gesture.valid, alive, !Task.isCancelled, let perform else { return false }
+            guard gesture.valid, alive, !paused, !Task.isCancelled, let perform else {
+                counters["guard-\(!gesture.valid ? "invalid" : !alive ? "dead" : paused ? "paused" : Task.isCancelled ? "cancel" : "noperf")", default: 0] += 1
+                return false
+            }
             guard (try? await perform(gesture)) == true else { counters["undelivered", default: 0] += 1; return false }
         }
         return true
@@ -524,13 +631,14 @@ import Foundation
     /// With `watch`, a screen that moves on ends this with `Moved`, so a new
     /// picture can go out at once instead of an answer to an old one.
     private func ask(_ messages: [[String: Any]], watch: Bool) throws -> AsyncThrowingStream<Piece, Error> {
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 20)
+        var request = URLRequest(url: setup.provider.chatURL, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Mobile Dive", forHTTPHeaderField: "X-Title")
+        if setup.provider == .openRouter { request.setValue("Mobile Dive", forHTTPHeaderField: "X-Title") }
         request.networkServiceType = .responsiveData
         request.httpBody = try JSONSerialization.data(withJSONObject: setup.body(messages, hands: hands, folds: capture?.pose?.folds == true))
+        let provider = setup.provider
         let looked = seen, started = now, sent = request
         return AsyncThrowingStream { feed in
             var chosen = false
@@ -544,12 +652,12 @@ import Foundation
                         for try await byte in bytes { reply.append(byte); if reply.count > 600 { break } }
                         self?.timings.append("HTTP \(status) " + String(decoding: reply, as: UTF8.self))
                         #endif
-                        throw Refusal(status: status)
+                        throw Refusal(status: status, provider: provider)
                     }
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data: "), line != "data: [DONE]",
                               let event = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8))) as? [String: Any] else { continue }
-                        if let error = event["error"] as? [String: Any] { throw Refusal(status: error["code"] as? Int ?? 500) }
+                        if let error = event["error"] as? [String: Any] { throw Refusal(status: error["code"] as? Int ?? 500, provider: provider) }
                         if let cost = (event["usage"] as? [String: Any])?["cost"] as? Double { self?.spent += cost }
                         let delta = ((event["choices"] as? [[String: Any]])?.first?["delta"]) as? [String: Any]
                         var piece = Piece(text: delta?["content"] as? String)
@@ -565,8 +673,8 @@ import Foundation
             }
             let guardian = Task { @MainActor [weak self] in
                 while watch, !chosen, !Task.isCancelled, let self {
-                    if changedAt > started - 0.05, now - changedAt >= 0.09, ScreenPatch.differs(looked, seen) { feed.finish(throwing: Moved()); return }
-                    try? await Task.sleep(for: .milliseconds(25))
+                    if changedAt > started - 0.05, now - changedAt >= 0.14, ScreenPatch.majorChange(looked, seen) { feed.finish(throwing: Moved()); return }
+                    try? await Task.sleep(for: .milliseconds(35))
                 }
             }
             feed.onTermination = { _ in reader.cancel(); guardian.cancel() }
@@ -594,19 +702,31 @@ import Foundation
 
     struct Refusal: Error {
         let status: Int
+        var provider: RouterSetup.Provider = .openRouter
         var fault: FlightFault {
+            if provider == .doubao {
+                switch status {
+                case 400: return .service("火山方舟拒绝了当前模型参数，请检查高级设置。", by: "火山方舟")
+                case 401: return .account("火山方舟 API Key 无效，请在设置中重新填写。", at: "火山引擎")
+                case 404: return .service("该豆包模型尚未在方舟控制台开通（ModelNotOpen）。", by: "火山方舟")
+                case 402, 429: return .service("火山方舟额度不足或触发限流，请稍后再试。", by: "火山方舟")
+                case 403: return .service("当前火山方舟 API Key 无权访问该模型。", by: "火山方舟")
+                default: return FlightFault.service("火山方舟请求失败。", by: "火山方舟").traced("HTTP \(status)")
+                }
+            }
             switch status {
-            case 400: .service("The model turned down its settings. Look under Your AI, Advanced.", by: "OpenRouter")
-            case 401: .account("OpenRouter didn’t accept the saved key. Connect it again.", at: "OpenRouter")
-            case 404: .service("No service on OpenRouter runs this model with these settings.", by: "OpenRouter")
-            case 402: .service("Your OpenRouter credit has run out.", by: "OpenRouter")
-            case 403: .service("This OpenRouter key isn’t allowed to use the model.", by: "OpenRouter")
-            default: FlightFault.service("OpenRouter couldn’t do that step.", by: "OpenRouter").traced("HTTP \(status)")
+            case 400: return .service("The model turned down its settings. Look under Your AI, Advanced.", by: "OpenRouter")
+            case 401: return .account("OpenRouter didn’t accept the saved key. Connect it again.", at: "OpenRouter")
+            case 404: return .service("No service on OpenRouter runs this model with these settings.", by: "OpenRouter")
+            case 402: return .service("Your OpenRouter credit has run out.", by: "OpenRouter")
+            case 403: return .service("This OpenRouter key isn’t allowed to use the model.", by: "OpenRouter")
+            default: return FlightFault.service("OpenRouter couldn’t do that step.", by: "OpenRouter").traced("HTTP \(status)")
             }
         }
     }
     /// Opens the connection before the first request needs it.
     private func warm() {
+        guard setup.provider == .openRouter else { return }
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/key")!, timeoutInterval: 8)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         let http = http
@@ -644,10 +764,19 @@ final class Meter: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
 }
 
-/// Streaming speech recognition: words while the owner talks, and a sentence
-/// about half a second after they stop.
-final class RouterEars: @unchecked Sendable {
-    struct Words: Sendable { let text: String; let final: Bool; let finished: Double }
+struct EarsWords: Sendable { let text: String; let final: Bool; let finished: Double }
+
+protocol StreamingEars: AnyObject, Sendable {
+    var mayRetry: Bool { get }
+    func open() async throws
+    func send(_ sound: Data)
+    func next() async throws -> EarsWords?
+    func close()
+}
+
+/// Streaming speech recognition via OpenRouter (ElevenLabs Scribe).
+final class RouterEars: StreamingEars, @unchecked Sendable {
+    typealias Words = EarsWords
     private static let settings = "&audio_format=pcm_16000&commit_strategy=vad&vad_silence_threshold_secs=0.45&min_silence_duration_ms=100&filter_background_audio=true"
     private let socket: URLSessionWebSocketTask
     private let session = URLSession(configuration: .ephemeral)
@@ -672,13 +801,13 @@ final class RouterEars: @unchecked Sendable {
         socket.send(.string("{\"message_type\":\"input_audio_chunk\",\"commit\":false,\"sample_rate\":16000,\"audio_base_64\":\"" + sound.base64EncodedString() + "\"}")) { _ in }
     }
     /// Nil when the line was closed on purpose.
-    func next() async throws -> Words? {
+    func next() async throws -> EarsWords? {
         while true {
             let event = try await receive()
             let text = event["text"] as? String ?? ""
             switch event["message_type"] as? String {
-            case "partial_transcript": return Words(text: text, final: false, finished: event["turn_probability"] as? Double ?? 0)
-            case "committed_transcript", "committed_transcript_with_timestamps": return Words(text: text, final: true, finished: 1)
+            case "partial_transcript": return EarsWords(text: text, final: false, finished: event["turn_probability"] as? Double ?? 0)
+            case "committed_transcript", "committed_transcript_with_timestamps": return EarsWords(text: text, final: true, finished: 1)
             case "session_time_limit_exceeded": throw URLError(.networkConnectionLost)
             default: continue
             }
@@ -708,6 +837,132 @@ final class RouterEars: @unchecked Sendable {
         }
     }
     func close() {
+        socket.cancel(with: .normalClosure, reason: nil)
+        session.invalidateAndCancel()
+    }
+}
+
+/// 豆包流式语音识别 2.0（火山引擎 OpenSpeech v3 二进制协议，X-Api-Key 鉴权）。
+final class DoubaoEars: StreamingEars, @unchecked Sendable {
+    private let socket: URLSessionWebSocketTask
+    private let session = URLSession(configuration: .ephemeral)
+    private let lock = NSLock()
+    private let requestID = UUID().uuidString
+    private var sequence: Int32 = 1
+    private var started = false
+    private var closed = false
+    private var pendingAudio = [Data]()
+    private var pendingBytes = 0
+    private var queued = [EarsWords]()
+    private var tracker = DoubaoUtteranceTracker()
+    private(set) var mayRetry = true
+
+    init(config: DoubaoConfig) {
+        var request = URLRequest(url: DoubaoASRProtocol.defaultEndpoint, timeoutInterval: 20)
+        request.setValue(config.speechKey, forHTTPHeaderField: "X-Api-Key")
+        request.setValue(config.asrResourceID.isEmpty ? DoubaoASRProtocol.defaultResourceID : config.asrResourceID,
+                         forHTTPHeaderField: "X-Api-Resource-Id")
+        request.setValue(requestID, forHTTPHeaderField: "X-Api-Request-Id")
+        socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 1 << 20
+    }
+
+    func open() async throws {
+        socket.resume()
+        let startFrame = try DoubaoASRProtocol.makeStartFrame(requestID: requestID, sequence: 1)
+        do {
+            try await socket.send(.data(startFrame))
+        } catch {
+            throw classify(error)
+        }
+        let buffered = lock.withLock { () -> [Data] in
+            started = true
+            let out = pendingAudio
+            pendingAudio.removeAll()
+            pendingBytes = 0
+            return out
+        }
+        for chunk in buffered { send(chunk) }
+    }
+
+    func send(_ sound: Data) {
+        guard !sound.isEmpty else { return }
+        let frame: Data? = lock.withLock {
+            guard !closed else { return nil }
+            guard started else {
+                // 最多缓存建连前 5 秒音频（16kHz 16-bit mono = 32KB/s）。
+                guard pendingBytes + sound.count <= 160_000 else { return nil }
+                pendingAudio.append(sound)
+                pendingBytes += sound.count
+                return nil
+            }
+            sequence += 1
+            return try? DoubaoASRProtocol.makeAudioFrame(audio: sound, sequence: sequence, isFinal: false)
+        }
+        guard let frame else { return }
+        socket.send(.data(frame)) { _ in }
+    }
+
+    func next() async throws -> EarsWords? {
+        while true {
+            if let buffered = lock.withLock({ queued.isEmpty ? nil : queued.removeFirst() }) {
+                return buffered
+            }
+            let data: Data
+            do {
+                try Task.checkCancellation()
+                switch try await socket.receive() {
+                case .data(let bytes): data = bytes
+                case .string(let text): data = Data(text.utf8)
+                @unknown default: continue
+                }
+            } catch {
+                if error is CancellationError { throw error }
+                if lock.withLock({ closed }) { return nil }
+                throw classify(error)
+            }
+            guard let transcript = try DoubaoASRProtocol.parseServerFrame(data) else { continue }
+            let events = lock.withLock { tracker.ingest(transcript) }
+            if !events.isEmpty {
+                lock.withLock {
+                    queued.append(contentsOf: events.map { EarsWords(text: $0.text, final: $0.isFinal, finished: $0.isFinal ? 1 : 0) })
+                }
+            }
+            if transcript.isLastPackage {
+                if let buffered = lock.withLock({ queued.isEmpty ? nil : queued.removeFirst() }) {
+                    return buffered
+                }
+                return nil
+            }
+        }
+    }
+
+    private func classify(_ error: Error) -> Error {
+        if let protocolError = error as? DoubaoProtocolError {
+            return FlightFault.service(protocolError.localizedDescription, by: "豆包语音")
+        }
+        switch (socket.response as? HTTPURLResponse)?.statusCode {
+        case 401: mayRetry = false; return GlideError.account("豆包语音 API Key 无效，请在设置中重新填写。")
+        case 402: mayRetry = false; return FlightFault.service("豆包语音额度不足，请先充值或检查资源包。", by: "豆包语音")
+        case 403: mayRetry = false; return FlightFault.service("当前豆包语音 API Key 无权使用流式语音识别 2.0。", by: "豆包语音")
+        case 429: return FlightFault.service("豆包语音服务繁忙，请稍后再试。", by: "豆包语音")
+        default: return error
+        }
+    }
+
+    func close() {
+        let shouldFinish = lock.withLock { () -> Int32? in
+            guard !closed else { return nil }
+            closed = true
+            pendingAudio.removeAll()
+            pendingBytes = 0
+            guard started else { return nil }
+            sequence += 1
+            return sequence
+        }
+        if let seq = shouldFinish, let finalFrame = try? DoubaoASRProtocol.makeAudioFrame(audio: Data(), sequence: seq, isFinal: true) {
+            socket.send(.data(finalFrame)) { _ in }
+        }
         socket.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
     }

@@ -10,10 +10,13 @@ import AVFAudio
     private let desk = NoticeDesk()
     private lazy var notices = SessionNotices.local(desk) { [weak self] words in self?.speak(words) }
     private lazy var voice = SpokenReply(microphone)
-    private func speak(_ words:String){if phase == .live {voice.say(words)}}
+    private let pip = LivePiP()
+    private func speak(_ words:String){if phase == .live {session?.noteSpoken(words);voice.say(words)}}
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
     @Published private(set) var phase=SoloPhase.idle
+    @Published private(set) var userPaused=false
+    private var pausedAt=0.0
     /// What went wrong, with its steps. The report has the same facts as text.
     @Published private(set) var fault:FlightFault?
     private(set) var report=""
@@ -76,19 +79,24 @@ import AVFAudio
     private var app:UIApplication {UIApplication.shared}
     /// Who runs the phone. Changed between calls only.
     @Published private(set) var brain=Brain.chosen
-    private var connected:Bool {brain.routed ? RouterVault.saved : account.signedIn}
+    private var connected:Bool {brain.isDoubao ? DoubaoVault.saved : brain.routed ? RouterVault.saved : account.signedIn}
     func use(_ next:Brain){
         guard phase == .idle,!signingIn,next != brain else {return}
         Brain.chosen=next;brain=next;signedIn=connected;lastAnswer=nil;dismissError()
     }
     private func dial()->any PhoneCall {
-        brain.routed ? RouterCall(setup:.saved) : PhoneSession()
+        if brain.isDoubao { return RouterCall(setup:.doubaoSaved) }
+        if brain.routed { return RouterCall(setup:.saved) }
+        return PhoneSession()
     }
     private var knownPhase="idle"
     init(){
         signedIn=connected
         desk.onChoice={ [weak self] id,yes in self?.choose(id,yes) }
         desk.onReply={ [weak self] words in self?.reply(words) }
+        desk.onPause={ [weak self] in self?.pause() }
+        desk.onResume={ [weak self] in self?.resumeListening() }
+        desk.onStop={ [weak self] in self?.stop() }
         voice.onSpoken={ [weak self] note in
             guard let self,self.spoken<12 else {return}
             self.spoken+=1
@@ -126,11 +134,35 @@ import AVFAudio
         desk.withdraw()
     }
     @discardableResult func reply(_ words:String)->Bool {
-        guard phase == .live,session?.say(words)==true else {return false}
+        guard phase == .live else {return false}
+        if userPaused { resumeListening() }
+        guard session?.say(words)==true else {return false}
         askedAt=now
         voice.stop()
         goBack()
         return true
+    }
+    func togglePause(){
+        if userPaused { resumeListening() } else { pause() }
+    }
+    func pause(){
+        guard phase == .live, !userPaused else { return }
+        userPaused=true; pausedAt=now
+        voice.stop()
+        pip.setPaused(true)
+        session?.fence()
+        session?.setPaused(true)
+        audit("paused")
+        Task { await self.desk.showControls(paused: true) }
+    }
+    func resumeListening(){
+        guard phase == .live, userPaused else { return }
+        userPaused=false; pausedAt=0; askedAt=now
+        pip.setPaused(false)
+        session?.setPaused(false)
+        session?.arm()
+        audit("live")
+        Task { await self.desk.showControls(paused: false) }
     }
     /// Back to where Skydive was working, once the owner has answered here.
     private func goBack(){
@@ -176,9 +208,25 @@ import AVFAudio
         use(.mix);signedIn=connected;dismissError()
         return nil
     }
+    /// Saves Volcengine Ark + Speech credentials and switches to Doubao mode.
+    func connect(doubao config:DoubaoConfig) async -> String? {
+        do {
+            guard try await DoubaoCatalog.accepts(config.arkKey) else {return "火山方舟未接受该 API Key。"}
+            guard phase == .idle,!signingIn else {return "请先结束当前通话。"}
+            try DoubaoVault.write(config)
+        }
+        catch {return (error as? GlideError)?.message ?? "无法连接火山方舟，请检查网络。"}
+        use(.doubao);signedIn=connected;dismissError()
+        return nil
+    }
     func signOut(){
         guard !signingIn,phase == .idle else {return}
-        do {if brain.routed {try RouterVault.clear()} else {try account.logout()};signedIn=false;lastAnswer=nil;dismissError()}
+        do {
+            if brain.isDoubao {try DoubaoVault.clear()}
+            else if brain.routed {try RouterVault.clear()}
+            else {try account.logout()}
+            signedIn=false;lastAnswer=nil;dismissError()
+        }
         catch {explain(.account("Unlock your phone and try again."))}
     }
 
@@ -515,9 +563,11 @@ import AVFAudio
     private func readable(_ e:Error)->FlightFault {
         if let fault=e as? FlightFault {return fault}
         if let problem=e as? FlightAssets.Problem {return problem.fault.traced("\(problem) · \(FlightAssets.source)")}
-        if let glide=e as? GlideError {return glide.account ? .account(glide.message,at:brain.account) : .service(glide.message,by:brain.routed ? "OpenRouter" : "Skydive")}
+        let serviceName = brain.isDoubao ? "火山引擎" : brain.routed ? "OpenRouter" : "Skydive"
+        let hostName = brain.isDoubao ? "火山引擎" : brain.routed ? "OpenRouter" : "OpenAI"
+        if let glide=e as? GlideError {return glide.account ? .account(glide.message,at:brain.account) : .service(glide.message,by:serviceName)}
         let code=e as NSError
-        return .service("Couldn’t reach \(brain.routed ? "OpenRouter" : "OpenAI").",by:brain.routed ? "OpenRouter" : "Skydive").traced("\(code.domain) \(code.code)")
+        return .service("Couldn’t reach \(hostName).",by:serviceName).traced("\(code.domain) \(code.code)")
     }
     private func check(_ id:UUID)throws {
         try Task.checkCancellation()
@@ -546,6 +596,7 @@ import AVFAudio
             guard let self,self.ticket==id,let service,let screen else {return}
             self.phase = .connecting;self.status="Tap outside the sharing panel to continue."
             self.voice.prepare()
+            self.pip.prepare()
             self.audit("sharing")
             self.call=Task{
                 do {
@@ -577,7 +628,26 @@ import AVFAudio
         service.onAnswer={ [weak self] value in
             guard let self,self.ticket==id else {return}
             self.lastAnswer=value
+            self.pip.updateReply(value)
             self.notices.answer(value)
+        }
+        service.onHeard={ [weak self] words,isFinal in
+            guard let self,self.ticket==id else {return}
+            // 用户一开口就立刻打断当前 AI 播报，专心听完再执行。
+            if self.voice.talking { self.voice.stop() }
+            self.pip.updateHeard(words,final:isFinal)
+        }
+        service.onWorking={ [weak self] busy in
+            guard let self,self.ticket==id else {return}
+            self.pip.setWorking(busy)
+        }
+        service.onStepNote={ [weak self] note in
+            guard let self,self.ticket==id else {return}
+            self.pip.setStepNote(note)
+        }
+        service.onCue={ [weak self] words in
+            guard let self,self.ticket==id else {return}
+            self.speak(words)
         }
         service.onStep={ [weak self] event in
             guard let self,self.ticket==id,!self.recovery.paused else {return}
@@ -595,7 +665,9 @@ import AVFAudio
         service.onAsk={ [weak self] request in
             guard let self,self.ticket==id,self.phase == .live else {return false}
             self.ask=request
-            self.speak("Is this OK? "+request.text)
+            self.pip.setStepNote("等你点允许确认…")
+            self.pip.updateReply(request.text)
+            self.speak(L("Allow this step?")+" "+request.text)
             if self.app.applicationState != .active,await !self.desk.show(request) {await self.comeForward()}
             return self.ticket==id
         }
@@ -637,7 +709,7 @@ import AVFAudio
             try self.check(id)
             self.revision &+= 1;self.changed=self.now
             next.changeView(self.revision,after:self.now-0.001)
-            next.arm()
+            if self.userPaused { next.setPaused(true) } else { next.arm() }
             self.lineUp=self.now
             self.link?.mark("rejoined")
         }
@@ -670,10 +742,14 @@ import AVFAudio
                capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
                 try check(id)
                 recovery.restored();recoveryCount=0
+                userPaused=false;pausedAt=0
                 pid=top;revision=1;changed=departed;lastContext=now;started=now;lineUp=now;askedAt=now;renewedAt=now
                 phase = .live;status=""
                 session.changeView(revision,after:departed)
                 session.arm()
+                self.pip.startIfNeeded()
+                if self.brain.isDoubao { self.speak("好了，请说") }
+                Task { await self.desk.showControls(paused: false) }
                 audit("live")
                 supervise(id)
                 return
@@ -776,11 +852,16 @@ import AVFAudio
     /// Nobody has asked for anything lately. Until then the local route, which
     /// ends without its app, is told once a minute that the call goes on.
     private func forgotten()->Bool {
-        if ask != nil || voice.talking {askedAt=now}
-        if QuietLimit.over(now-max(askedAt,session?.busyAt ?? 0),sound:level>0.2) {return true}
         if now-renewedAt>=60 {
             renewedAt=now
             Task {_=await tunnel?.progress()}
+        }
+        if userPaused {
+            return pausedAt>0 && now-pausedAt>=QuietLimit.pausedSeconds
+        }
+        if ask != nil || voice.talking {askedAt=now}
+        if QuietLimit.over(now-max(askedAt,session?.busyAt ?? 0),sound:level>0.2) {
+            pause()
         }
         return false
     }
@@ -798,11 +879,11 @@ import AVFAudio
         if now-lineUp>8 && app.applicationState != .active && (frames==0 || session?.voice.deliveredFrames==0) {
             finish(.noMedia,code:"no-media");return
         }
-        if now-lastAudit>3 {audit("live");lastAudit=now}
+        if now-lastAudit>3 {audit(userPaused ? "paused":"live");lastAudit=now}
     }
 
     private func deliver(_ command:Gesture,id:UUID) async throws ->Bool {
-        guard ticket==id else {return false}
+        guard ticket==id,!userPaused else {return false}
         // An app too busy to say it is in front holds up the taps. Leaving it is
         // safe wherever the phone is, and often the only way on.
         func open()->Bool {command.navigation ? mediaReady(id):ready(id)}
@@ -857,10 +938,12 @@ import AVFAudio
     private func finish(_ reason:FlightFault?,code:String){
         guard phase != .idle && phase != .stopping else {return}
         if !checking {
-            let message = code=="quiet" ? "The call ended after 2 minutes without a request." : reason?.message
+            let message = code=="quiet" ? L("The call ended after 30 minutes of standby.") : reason?.message
             notices.finish(message)
         }
+        userPaused=false;pausedAt=0
         voice.finish()
+        pip.stop()
         ticket=UUID()
         app.isIdleTimerDisabled=false
         phase = .stopping
@@ -875,7 +958,7 @@ import AVFAudio
         let next=follow,test=checking,install=preparing
         follow=nil
         status=next==nil ? "":"Trying again…"
-        ask=nil;desk.withdraw()
+        ask=nil;desk.withdraw();desk.withdrawControls()
         oldDriver?.stop()
         retiredReads.merge(oldDriver?.readFailures ?? [:],uniquingKeysWith:+)
         driver=nil;tunnel=nil;capture=nil;connector=nil

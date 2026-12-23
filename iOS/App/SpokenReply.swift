@@ -80,23 +80,43 @@ import NaturalLanguage
         turn = Task { [weak self] in
             guard let self else { return }
             let start = now, language = Self.language(of: words)
-            let sound = await BetterVoice.shared.sound(for: words, language: language)
-            guard !Task.isCancelled else { return }
-            let thought = now - start
-            if let sound { play(sound) } else {
-                let utterance = AVSpeechUtterance(string: words)
-                utterance.voice = voice(for: language)
-                synthesizer.speak(utterance)
+            var usedCloud = false
+            var thought = 0.0
+            if Brain.chosen.isDoubao && DoubaoVault.hasSpeech {
+                let firstChunk = Double.infinity
+                var firstLatency = firstChunk
+                voiced = text
+                usedCloud = await DoubaoTTS.stream(text: words) { [weak self] floats in
+                    guard let self, !Task.isCancelled else { return }
+                    if firstLatency == firstChunk { firstLatency = self.now - start }
+                    self.play(floats)
+                }
+                if firstLatency < firstChunk { thought = firstLatency }
+                guard !Task.isCancelled else { return }
+            }
+            let sound: [Float]?
+            if usedCloud {
+                sound = nil
+            } else {
+                sound = await BetterVoice.shared.sound(for: words, language: language)
+                guard !Task.isCancelled else { return }
+                thought = now - start
+                if let sound { play(sound) } else {
+                    let utterance = AVSpeechUtterance(string: words)
+                    utterance.voice = voice(for: language)
+                    synthesizer.speak(utterance)
+                }
             }
             voiced = text
             // Longer than any voice needs, in case one never says it is done.
             let limit = max(until, now + 3 + 0.3 * Double(text.count))
             repeat { do { try await Task.sleep(for: .milliseconds(80)) } catch { return } }
                 while now - start < thought + 0.5 || (speaking && now < limit)
-            // The room still echoes for a moment.
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            // The room still echoes for a moment after speaker playback ends.
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             voiced = ""
-            onSpoken?(String(format: "%.1f s · %@ voice after %d ms · %@ · microphone %@ · %@", now - start - thought, sound == nil ? "basic" : "better",
+            let voiceName = usedCloud ? "doubao-tts" : (sound == nil ? "basic" : "better")
+            onSpoken?(String(format: "%.1f s · %@ voice after %d ms · %@ · microphone %@ · %@", now - start - thought, voiceName,
                              Int(thought * 1000), inEar ? "headphones" : "speaker", open ? "open" : "paused", microphone.listening()))
         }
     }

@@ -317,8 +317,16 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                                           for stream: SCStream?) {
         Task { @MainActor [weak self] in
             guard let self, observing, stage != .ended else { return }
-            guard filter.style == .display else { end("Choose Share Entire Screen to control other apps."); return }
-            guard filter.isMicrophoneEnabled else { end("Turn on Microphone in the sharing panel and try again."); return }
+            // 在系统共享面板尚未关闭前，用户可能先误点单 App 或先点列表再开麦克风；
+            // 仍在 .picker 阶段时原地等待下一次更新，不提前结束后台会话。
+            guard filter.style == .display else {
+                if stage != .picker { end("Choose Share Entire Screen to control other apps.") }
+                return
+            }
+            guard filter.isMicrophoneEnabled else {
+                if stage != .picker { end("Turn on Microphone in the sharing panel and try again.") }
+                return
+            }
             guard stage == .picker else { return }
             stage = .starting
             await start(filter)

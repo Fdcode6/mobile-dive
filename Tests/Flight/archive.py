@@ -52,7 +52,7 @@ def verify(b,identifier):
     assert ent['application-identifier']==profile['Entitlements']['application-identifier']
     return dict(product=b.name,build=i['CFBundleVersion'],version=i['CFBundleShortVersionString'],
         developerProfile=bool(profile['Entitlements'].get('get-task-allow')),signature="valid", role="local route" if b==ext[0] else ("voice and control" if live else "visible target"))
-data=[verify(root,'io.github.pallavag.skydive.live'),verify(ext[0],'io.github.pallavag.skydive.live.route')]
+data=[verify(root,'com.fight.mobiledive'),verify(ext[0],'com.fight.mobiledive.route')]
 assert data[0]['build']==data[1]['build']
 live=int(data[0]['build'])>=3
 print(json.dumps({'products':data,'testBundleCount':0,'XCTest':False,'mic':live,'screenCapture':live,'mediaUpload':live},indent=2))

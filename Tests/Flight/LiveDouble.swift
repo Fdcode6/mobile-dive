@@ -43,6 +43,15 @@ enum SelfCheck {
 
 /// No key and no network here.
 enum RouterVault { static func read() -> String? { nil } }
+struct DoubaoConfig: Equatable {
+    var arkKey: String
+    var speechKey: String
+    var appID: String = "2693381090"
+    var speaker: String = "zh_female_vv_uranus_bigtts"
+    var hasArk: Bool { !arkKey.isEmpty }
+}
+enum DoubaoTTSProtocol { static let defaultSpeaker = "zh_female_vv_uranus_bigtts" }
+enum DoubaoVault { static func read() -> DoubaoConfig? { nil } }
 enum RouterProbe {
     enum Outcome { case hit(seconds: Double), turned(pixels: Bool), missed, failed(String) }
     static func run(_ setup: RouterSetup) async -> Outcome { .hit(seconds: 1.2) }
@@ -51,9 +60,12 @@ enum RouterProbe {
 @MainActor final class FlightLive: ObservableObject {
     let account = OfflineAccount()
     @Published var phase: SoloPhase = .idle
+    @Published var userPaused = false
     @Published var brain = Brain.skydive
     func use(_ next: Brain) { brain = next }
+    func togglePause() { userPaused.toggle() }
     func connect(key: String) async -> String? { "OpenRouter didn’t accept that key." }
+    func connect(doubao: DoubaoConfig) async -> String? { "火山方舟未接受该 API Key。" }
     @Published var signedIn = ProcessInfo.processInfo.arguments.contains("--test-signed-in")
     @Published var signingIn = false
     @Published var fault: FlightFault? = ProcessInfo.processInfo.arguments.contains("--test-error") ? .vpnLost : nil

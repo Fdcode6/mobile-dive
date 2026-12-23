@@ -43,10 +43,12 @@ class Feed {
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     var ask:Int?,voice=Voice(),level:Float=0,askedAt=0.0,renewedAt=0.0
-    /// The clock moves in steps, and says when the call was found forgotten.
+    var userPaused=false,pausedAt=0.0
+    func pause(){userPaused=true;pausedAt=now}
+    /// The clock moves in steps, and says when the call paused from quiet.
     func quiet(from start:Double,to end:Double,_ each:(Double)->Void={_ in})->Double? {
-        askedAt=start;renewedAt=start
-        for second in stride(from:start,through:end,by:1) {now=second;each(second);if forgotten() {return second-start}}
+        userPaused=false;pausedAt=0;askedAt=start;renewedAt=start
+        for second in stride(from:start,through:end,by:1) {now=second;each(second);if forgotten() || userPaused {return second-start}}
         return nil
     }
     func audit(_ s:String){precondition(s=="recovering")}
@@ -113,20 +115,34 @@ class Feed {
         let asked=phone.asked
         for _ in 0..<200 where phone.asked<asked+2 {try await Task.sleep(for:.milliseconds(25))}
         precondition(t.capture?.pose==inner && t.revision==4)
-        // Nothing asked for two minutes ends a call. Work, a question, an answer
-        // being read or the owner's voice keep it, and nothing else limits it.
+        // Nothing asked for two minutes pauses a call; 30 minutes paused ends it.
+        // Work, a question, an answer being read or the owner's voice keep it
+        // active, and the local route keeps renewing every minute.
         t.monitor?.cancel()
-        precondition(t.quiet(from:0,to:300)==120)
-        precondition(t.quiet(from:0,to:10_800){t.session?.busyAt=($0/100).rounded(.down)*100}==nil)
-        // One renewal in the first two minutes, then one a minute for three hours.
-        for _ in 0..<200 where t.tunnel!.renewals<181 {try await Task.sleep(for:.milliseconds(5))}
-        precondition(t.tunnel!.renewals==181)
+        precondition(t.quiet(from:0,to:300)==120 && t.userPaused)
+        // Drain the two renewals scheduled during the first 120 seconds.
+        for _ in 0..<200 where t.tunnel!.renewals<2 {try await Task.sleep(for:.milliseconds(5))}
+        // Paused standby keeps renewing the route and ends only after 30 minutes.
+        t.tunnel!.renewals=0;t.renewedAt=120
+        var expiredAt:Double?
+        for second in stride(from:120.0,through:2000.0,by:1) {
+            t.now=second
+            if t.forgotten() {expiredAt=second-120;break}
+        }
+        precondition(expiredAt==QuietLimit.pausedSeconds)
+        for _ in 0..<200 where t.tunnel!.renewals<30 {try await Task.sleep(for:.milliseconds(5))}
+        precondition(t.tunnel!.renewals==30)
+        t.tunnel!.renewals=0
+        precondition(t.quiet(from:0,to:10_800){t.session?.busyAt=($0/100).rounded(.down)*100}==nil && !t.userPaused)
+        // One renewal a minute for three hours.
+        for _ in 0..<200 where t.tunnel!.renewals<180 {try await Task.sleep(for:.milliseconds(5))}
+        precondition(t.tunnel!.renewals==180)
         t.session?.busyAt=0
-        precondition(t.quiet(from:20_000,to:20_400){t.ask=$0<20_080 ? 1:nil}==199)
-        precondition(t.quiet(from:20_000,to:20_400){t.voice.talking=$0<20_080}==199)
+        precondition(t.quiet(from:20_000,to:20_400){t.ask=$0<20_080 ? 1:nil}==199 && t.userPaused)
+        precondition(t.quiet(from:20_000,to:20_400){t.voice.talking=$0<20_080}==199 && t.userPaused)
         t.level=0.6
-        precondition(t.quiet(from:20_000,to:20_400)==130)
-        print("Passed the two-minute quiet limit")
+        precondition(t.quiet(from:20_000,to:20_400)==130 && t.userPaused)
+        print("Passed the two-minute auto-pause and 30-minute standby limit")
         print("Passed 12s of failed lookups with input live, two channel resets, driver replacement, view invalidation, silent recovery, app switches and a fold")
     }
 }

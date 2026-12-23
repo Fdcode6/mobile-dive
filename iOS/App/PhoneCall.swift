@@ -28,6 +28,10 @@ extension SoloAudio: VoiceInput {}
     var perform: ((Gesture) async throws -> Bool)? { get set }
     var onConnected: (() async throws -> Void)? { get set }
     var onAnswer: ((String) -> Void)? { get set }
+    var onCue: ((String) -> Void)? { get set }
+    var onHeard: ((String, Bool) -> Void)? { get set }
+    var onWorking: ((Bool) -> Void)? { get set }
+    var onStepNote: ((String) -> Void)? { get set }
     var onAsk: ((OwnerAsk) async -> Bool)? { get set }
     var onAsked: ((OwnerAsk) -> Void)? { get set }
     var onStep: ((SessionStep) -> Void)? { get set }
@@ -42,16 +46,25 @@ extension SoloAudio: VoiceInput {}
     func resume(after previous: any PhoneCall)
     /// Turns on the microphone, once another app is in front.
     func arm()
+    /// Pauses or resumes listening and actions without ending screen sharing.
+    func setPaused(_ paused: Bool)
     /// Another app or screen is in front since `time`.
     func changeView(_ revision: UInt64, after time: Double)
     /// Steps planned before now no longer count.
     func fence()
+    func noteSpoken(_ text: String)
     func say(_ text: String) -> Bool
     func answer(_ id: UUID, _ yes: Bool)
     func close()
 }
 extension PhoneCall {
     func resume(after previous: any PhoneCall) {}
+    func setPaused(_ paused: Bool) {}
+    func noteSpoken(_ text: String) {}
+    var onCue: ((String) -> Void)? { get { nil } set {} }
+    var onHeard: ((String, Bool) -> Void)? { get { nil } set {} }
+    var onWorking: ((Bool) -> Void)? { get { nil } set {} }
+    var onStepNote: ((String) -> Void)? { get { nil } set {} }
 }
 extension PhoneSession: PhoneCall {
     var voice: any VoiceInput { input }

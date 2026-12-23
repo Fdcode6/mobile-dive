@@ -7,6 +7,7 @@ import UIKit
 struct LiveView: View {
     @ObservedObject var model: FlightLive
     @ObservedObject var setup: FlightModel
+    @ObservedObject private var language = LanguageStore.shared
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -26,6 +27,7 @@ struct LiveView: View {
         case settings = "Settings"
         case help = "How it works"
         case router = "OpenRouter"
+        case doubao = "火山引擎"
         var id: String { rawValue }
     }
 
@@ -140,6 +142,12 @@ struct LiveView: View {
                         sheet = nil
                     }, paste: { key in
                         let trouble = await model.connect(key: key)
+                        if trouble == nil { sheet = nil }
+                        return trouble
+                    }, close: { sheet = nil })
+                case .doubao:
+                    DoubaoPage(save: { config in
+                        let trouble = await model.connect(doubao: config)
                         if trouble == nil { sheet = nil }
                         return trouble
                     }, close: { sheet = nil })
@@ -261,45 +269,48 @@ struct LiveView: View {
     }
 
     private var headline: String {
-        if setup.pairing || setup.busy { return setup.title }
-        if model.signingIn { return "Finish signing in" }
+        if setup.pairing || setup.busy { return L(setup.title) }
+        if model.signingIn { return L("Finish signing in") }
         switch model.phase {
         case .idle:
-            if interrupted, let fault = model.fault { return fault.title }
-            if !setup.paired { return setup.title.isEmpty ? "Your iPhone, by voice" : setup.title }
-            if model.checked { return "Controls verified" }
-            if shouldCheck { return "Check iPhone controls" }
-            if !model.signedIn { return "Connect your account" }
-            if micDenied { return "Microphone is off" }
-            return "Ready when you are"
-        case .waking, .connecting: return model.checking ? "Checking controls" : "Warming up"
-        case .sharing: return "Share your screen"
-        case .live: return model.ask == nil ? "I’m listening" : "Allow this step?"
-        case .testing: return "Checking controls"
-        case .stopping: return model.status.isEmpty ? "Ending session" : "Warming up"
+            if interrupted, let fault = model.fault { return L(fault.title) }
+            if !setup.paired { return setup.title.isEmpty ? L("Your iPhone, by voice") : L(setup.title) }
+            if model.checked { return L("Controls verified") }
+            if shouldCheck { return L("Check iPhone controls") }
+            if !model.signedIn { return L("Connect your account") }
+            if micDenied { return L("Microphone is off") }
+            return L("Ready when you are")
+        case .waking, .connecting: return L(model.checking ? "Checking controls" : "Warming up")
+        case .sharing: return L("Share your screen")
+        case .live: return L(model.ask != nil ? "Allow this step?" : model.userPaused ? "Paused" : "I’m listening")
+        case .testing: return L("Checking controls")
+        case .stopping: return L(model.status.isEmpty ? "Ending session" : "Warming up")
         }
     }
     private var detail: String {
-        if setup.pairing || setup.busy { return setup.info }
-        if model.signingIn { return "Return here after approving in Safari." }
-        if interrupted { return model.fault?.message ?? "" }
-        if !model.status.isEmpty && model.phase != .idle { return model.status }
+        if setup.pairing || setup.busy { return L(setup.info) }
+        if model.signingIn { return L("Return here after approving in Safari.") }
+        if interrupted { return model.fault.map { L($0.message) } ?? "" }
+        if !model.status.isEmpty && model.phase != .idle { return L(model.status) }
         switch model.phase {
         case .idle:
             if !setup.paired {
                 return setup.info.isEmpty
-                    ? "Join trusted Wi-Fi. Pair this iPhone to let Skydive tap, swipe and type." : setup.info
+                    ? L("Join trusted Wi-Fi. Pair this iPhone to let Skydive tap, swipe and type.") : L(setup.info)
             }
-            if shouldCheck { return "Check that iOS can open apps and handle taps before you sign in." }
-            if !model.signedIn { return "This iPhone is ready. Connect your account to use Skydive." }
-            if micDenied { return "Allow microphone access for Mobile Dive in Settings." }
-            if model.checked { return "Your iPhone is ready. The local VPN is off." }
-            return "Say what you need when the Home Screen appears."
-        case .sharing: return "Turn on Microphone, choose Share Entire Screen, then close the panel."
-        case .live: return "Use any app while I work. Come back here to reply or stop."
-        case .waking, .connecting: return "Keep Mobile Dive open."
-        case .testing: return "Keep this screen visible."
-        case .stopping: return "Closing the microphone and screen share."
+            if shouldCheck { return L("Check that iOS can open apps and handle taps before you sign in.") }
+            if !model.signedIn { return L("This iPhone is ready. Connect your account to use Skydive.") }
+            if micDenied { return L("Allow microphone access for Mobile Dive in Settings.") }
+            if model.checked { return L("Your iPhone is ready. The local VPN is off.") }
+            return L("Say what you need when the Home Screen appears.")
+        case .sharing: return L("Turn on Microphone, choose Share Entire Screen, then close the panel.")
+        case .live:
+            return model.userPaused
+                ? L("Screen share stays ready. Tap Resume when you need me.")
+                : L("Use any app while I work. Come back here to reply or stop.")
+        case .waking, .connecting: return L("Keep Mobile Dive open.")
+        case .testing: return L("Keep this screen visible.")
+        case .stopping: return L("Closing the microphone and screen share.")
         }
     }
     @ViewBuilder private var message: some View {
@@ -345,10 +356,10 @@ struct LiveView: View {
                     }
                 } else if live {
                     HStack(spacing: 7) {
-                        Circle().fill(FlightPalette.sea).frame(width: 7, height: 7)
+                        Circle().fill(model.userPaused ? Color.orange : FlightPalette.sea).frame(width: 7, height: 7)
                         Text(elapsed).font(.subheadline.weight(.semibold).monospacedDigit())
                     }.padding(.vertical, 7).padding(.horizontal, 12)
-                        .foregroundStyle(FlightPalette.sea).background(.white.opacity(0.85), in: Capsule())
+                        .foregroundStyle(model.userPaused ? Color.orange : FlightPalette.sea).background(.white.opacity(0.85), in: Capsule())
                 }
             }
         }
@@ -393,9 +404,28 @@ struct LiveView: View {
 
     @ViewBuilder private var action: some View {
         if live && model.ask == nil { answering }
-        if !idle {
+        if live {
+            HStack(spacing: 12) {
+                Button(action: model.togglePause) {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.userPaused ? "play.fill" : "pause.fill").accessibilityHidden(true)
+                        Text(L(model.userPaused ? "Resume" : "Pause"))
+                    }
+                }
+                .buttonStyle(FlightButton(model.userPaused ? .primary : .quiet))
+                .accessibilityIdentifier("flight.pause")
+                Button(action: model.stop) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "stop.fill").foregroundStyle(Color(red: 1, green: 0.49, blue: 0.55)).accessibilityHidden(true)
+                        Text(L("End sharing"))
+                    }
+                }
+                .buttonStyle(FlightButton(.primary))
+                .accessibilityIdentifier("flight.stop")
+            }
+        } else if !idle {
             primary(
-                live ? "Stop \(model.brain.name)" : "Cancel", icon: live ? "stop.fill" : "xmark", id: "stop", secondary: true
+                "Cancel", icon: "xmark", id: "stop", secondary: true
             ) {
                 if setup.pairing || setup.busy {
                     setup.stop()
@@ -434,7 +464,7 @@ struct LiveView: View {
                     live ? Color(red: 1, green: 0.49, blue: 0.55) : secondary ? FlightPalette.ink : .white
                 )
                 .accessibilityHidden(true)
-                Text(name)
+                Text(L(name))
             }
         }
         .buttonStyle(FlightButton(secondary && !live ? .quiet : .primary))
@@ -449,7 +479,8 @@ struct LiveView: View {
             } else if idle && !model.signedIn {
                 Text("Independent app. Sign-in may say Codex.")
             } else if idle && !micDenied {
-                Text(model.brain.routed ? "\(RouterSetup.saved.hands.maker) gets your screen and ElevenLabs your voice during a call."
+                Text(model.brain.isDoubao ? "豆包（火山方舟）查看屏幕，豆包语音处理识别与播报。"
+                    : model.brain.routed ? "\(RouterSetup.saved.hands.maker) gets your screen and ElevenLabs your voice during a call."
                     : "OpenAI sees your screen and hears you during a call.")
             }
         }.font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2).frame(maxWidth: 325)
@@ -475,7 +506,10 @@ struct LiveView: View {
             idle, !showTest, page == nil
         else { return }
         switch action {
-        case .signIn: if model.brain.routed { sheet = .router } else { model.signIn() }
+        case .signIn:
+            if model.brain.isDoubao { sheet = .doubao }
+            else if model.brain.routed { sheet = .router }
+            else { model.signIn() }
         case .router: model.signIn(.mix)
         case .pair: setup.pair()
         case .guide:

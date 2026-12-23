@@ -6,6 +6,7 @@ import UIKit
 struct FlightGuide: View {
     @ObservedObject var model: FlightLive
     @ObservedObject var device: FlightModel
+    @ObservedObject private var language = LanguageStore.shared
     let finish: () -> Void
     let test: () -> Void
     /// Opens the page about OpenRouter, the other account that works.
@@ -26,39 +27,38 @@ struct FlightGuide: View {
     private var complete: Bool { verified && model.signedIn }
     private var step: Int { !device.paired || device.pairing || repair ? 1 : (verified ? 3 : 2) }
     private var title: String {
-        if device.pairing || device.busy { return device.title }
-        if let fault { return fault.title }
-        if repair && !busy { return "Pair this iPhone again" }
-        if model.signingIn { return "Finish signing in" }
-        if let t = model.supportStep.title { return t }
-        if model.phase == .stopping { return model.status.isEmpty ? "Finishing up" : "Checking controls" }
-        if model.phase != .idle { return "Checking controls" }
-        if !device.paired { return device.title.isEmpty ? "Your iPhone, by voice" : device.title }
-        if verified { return "Controls verified" }
-        return "Check this iPhone"
+        if device.pairing || device.busy { return L(device.title) }
+        if let fault { return L(fault.title) }
+        if repair && !busy { return L("Pair this iPhone again") }
+        if model.signingIn { return L("Finish signing in") }
+        if let t = model.supportStep.title { return L(t) }
+        if model.phase == .stopping { return L(model.status.isEmpty ? "Finishing up" : "Checking controls") }
+        if model.phase != .idle { return L("Checking controls") }
+        if !device.paired { return device.title.isEmpty ? L("Your iPhone, by voice") : L(device.title) }
+        if verified { return L("Controls verified") }
+        return L("Check this iPhone")
     }
     private var subtitle: String {
-        if device.pairing || device.busy { return device.info }
-        if let fault { return fault.message }
+        if device.pairing || device.busy { return L(device.info) }
+        if let fault { return L(fault.message) }
         if repair && !busy {
-            return
-                "iOS didn’t accept the saved pairing. Pair again on Wi-Fi. Your ChatGPT sign-in stays in place."
+            return L("iOS didn’t accept the saved pairing. Pair again on Wi-Fi. Your ChatGPT sign-in stays in place.")
         }
-        if model.signingIn { return "Return here after approving in Safari." }
-        if offer { return "One small download lets Skydive tap, type and switch apps." }
-        if busy { return model.status.isEmpty ? "Keep Mobile Dive open." : model.status }
+        if model.signingIn { return L("Return here after approving in Safari.") }
+        if offer { return L("One small download lets Skydive tap, type and switch apps.") }
+        if busy { return model.status.isEmpty ? L("Keep Mobile Dive open.") : L(model.status) }
         if !device.paired {
             return device.info.isEmpty
-                ? "Ask Skydive to open apps, tap and type. Pair this iPhone on Wi-Fi to get started."
-                : device.info
+                ? L("Ask Skydive to open apps, tap and type. Pair this iPhone on Wi-Fi to get started.")
+                : L(device.info)
         }
         if complete {
-            return "Try a tap here, or finish setup and start talking to Skydive."
+            return L("Try a tap here, or finish setup and start talking to Skydive.")
         }
         if verified {
-            return model.brain.routed ? "Connect OpenRouter to use your own models." : "Connect ChatGPT to use Skydive."
+            return model.brain.isDoubao ? "配置火山引擎以启用豆包全链路。" : model.brain.routed ? L("Connect OpenRouter to use your own models.") : L("Connect ChatGPT to use Skydive.")
         }
-        return "You’re paired. Let’s make sure Skydive can control your iPhone."
+        return L("You’re paired. Let’s make sure Skydive can control your iPhone.")
     }
     private var note: String {
         if busy { return "" }
@@ -231,7 +231,10 @@ struct FlightGuide: View {
     }
     /// Either account is enough.
     @ViewBuilder private var accounts: some View {
-        if model.brain.routed {
+        if model.brain.isDoubao {
+            button("配置火山引擎", "connect") { model.signIn(.doubao) }
+            other("Use OpenRouter instead", action: router)
+        } else if model.brain.routed {
             button("Connect OpenRouter", "connect", action: router)
             other("Use ChatGPT instead") { model.signIn(.skydive) }
         } else {
@@ -254,7 +257,7 @@ struct FlightGuide: View {
     {
         Button(action: action) {
             HStack(spacing: 10) {
-                Text(label).font(.headline)
+                Text(L(label)).font(.headline)
                 if !secondary { Image(systemName: "arrow.right").font(.callout.bold()).accessibilityHidden(true) }
             }
         }.buttonStyle(FlightButton(secondary ? .quiet : .primary))

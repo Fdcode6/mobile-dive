@@ -58,12 +58,27 @@ struct RouterTuning: Codable, Equatable, Sendable {
 
 /// What listens, what acts and how eager both are.
 struct RouterSetup: Codable, Equatable, Sendable {
+    enum Provider: String, Codable, Sendable {
+        case openRouter, doubao
+        var chatURL: URL {
+            switch self {
+            case .openRouter: URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+            case .doubao: URL(string: "https://ark.cn-beijing.volces.com/api/v3/chat/completions")!
+            }
+        }
+        var label: String { self == .doubao ? "火山方舟" : "OpenRouter" }
+    }
     enum Ears: String, Codable, CaseIterable, Identifiable, Sendable {
         case scribe3 = "elevenlabs/scribe-v3-live", scribe2 = "elevenlabs/scribe-v2-realtime"
         var id: String { rawValue }
         var name: String { self == .scribe3 ? "Scribe v3 Live" : "Scribe v2 Realtime" }
         /// v3 also says how likely it is that the owner has finished.
         var foresees: Bool { self == .scribe3 }
+    }
+    private var vendor: Provider?
+    var provider: Provider {
+        get { vendor ?? .openRouter }
+        set { vendor = newValue == .openRouter ? nil : newValue }
     }
     var hands: RouterModel
     var ears = Ears.scribe3
@@ -72,18 +87,55 @@ struct RouterSetup: Codable, Equatable, Sendable {
     var eager = true
     /// Do "Open Maps" or "Go home" without a model.
     var instant = true
+    /// 豆包专用：是否默认走专属低延迟（Fast）极速接入点，默认开启。
+    private var fastTier: Bool?
+    var fast: Bool {
+        get { fastTier ?? true }
+        set { fastTier = newValue }
+    }
     /// Optional, so a setup saved by an earlier build still opens.
     private var tuned: RouterTuning?
     var tuning: RouterTuning {
         get { tuned ?? RouterTuning() }
         set { tuned = newValue == RouterTuning() ? nil : newValue }
     }
-    init(hands: RouterModel) { self.hands = hands }
+    init(hands: RouterModel, provider: Provider = .openRouter) {
+        self.hands = hands
+        self.vendor = provider == .openRouter ? nil : provider
+    }
     /// How many of the settings under Advanced its owner has changed.
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
     /// Everything in a request but its words, picture and tools.
     func options(for hands: RouterModel) -> [String: Any] {
+        if provider == .doubao {
+            let fastEndpoint = RouterModel.doubaoFastEndpoints[hands.id]
+            let useFast = fast && fastEndpoint != nil
+            var body: [String: Any] = [
+                "model": useFast ? fastEndpoint! : hands.id, "stream": true, "temperature": tuning.temperature ?? 0,
+                "max_tokens": 1200, "tool_choice": "auto",
+            ]
+            if useFast {
+                body["service_tier"] = "fast"
+            } else if fastEndpoint != nil {
+                body["service_tier"] = "default"
+            }
+            if let reasoning = RouterTuning.object(hands.reasoning), let effort = reasoning["effort"] as? String {
+                body["reasoning_effort"] = effort
+            }
+            if let thinking = tuning.thinking {
+                let effort = thinking == .off ? "none" : thinking.rawValue
+                body["reasoning_effort"] = effort
+                if [.medium, .high].contains(thinking) { body["max_tokens"] = 8000 }
+            }
+            for (key, value) in RouterTuning.object(hands.extra) ?? [:] where !["messages", "tools", "stream"].contains(key) {
+                body[key] = value
+            }
+            for (key, value) in RouterTuning.object(tuning.json) ?? [:] where !["messages", "tools", "stream"].contains(key) {
+                body[key] = value
+            }
+            return body
+        }
         var body: [String: Any] = [
             "model": hands.id, "stream": true, "temperature": tuning.temperature ?? 0, "max_tokens": 1200, "tool_choice": "auto",
             "provider": ["sort": "latency", "data_collection": "deny"], "usage": ["include": true],
@@ -106,7 +158,9 @@ struct RouterSetup: Codable, Equatable, Sendable {
     }
 
     private static let slot = "router-setup"
+    private static let doubaoSlot = "doubao-setup"
     @MainActor private static var kept: Self?
+    @MainActor private static var keptDoubao: Self?
     @MainActor static var saved: Self {
         get {
             if let kept { return kept }
@@ -124,13 +178,34 @@ struct RouterSetup: Codable, Equatable, Sendable {
             UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: slot)
         }
     }
+    @MainActor static var doubaoSaved: Self {
+        get {
+            if let keptDoubao { return keptDoubao }
+            let read = UserDefaults.standard.data(forKey: doubaoSlot).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }.map { setup in
+                var setup = setup
+                setup.provider = .doubao
+                if let known = RouterModel.doubaoTested.first(where: { $0.id == setup.hands.id }) { setup.hands = known }
+                return setup
+            } ?? Self(hands: Preset.balanced.doubaoModel, provider: .doubao)
+            keptDoubao = read
+            return read
+        }
+        set {
+            var copy = newValue
+            copy.provider = .doubao
+            keptDoubao = copy
+            UserDefaults.standard.set(try? JSONEncoder().encode(copy), forKey: doubaoSlot)
+        }
+    }
 
     /// Three places between fast and careful.
     enum Preset: Int, CaseIterable, Identifiable, Sendable {
         case fastest, balanced, careful
         var id: Int { rawValue }
     }
-    var preset: Preset? { Preset.allCases.first { $0.model.id == hands.id } }
+    var preset: Preset? {
+        Preset.allCases.first { (provider == .doubao ? $0.doubaoModel.id : $0.model.id) == hands.id }
+    }
 }
 
 /// The last call, in numbers only. Shown to its owner, kept on this phone.
@@ -201,5 +276,23 @@ enum RouterCatalog {
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/key")!, timeoutInterval: 10)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         return try await URLSession(configuration: .ephemeral).data(for: request)
+    }
+}
+
+/// 校验火山方舟 API Key 是否有效（最小请求，不传 Fast 档）。
+enum DoubaoCatalog {
+    static func accepts(_ arkKey: String, model: String = "doubao-seed-2-0-mini-260428") async throws -> Bool {
+        var request = URLRequest(url: RouterSetup.Provider.doubao.chatURL, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + arkKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model,
+            "messages": [["role": "user", "content": "OK"]],
+            "max_tokens": 4,
+            "reasoning_effort": "minimal",
+        ] as [String: Any])
+        let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        return (response as? HTTPURLResponse)?.statusCode == 200
     }
 }

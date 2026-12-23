@@ -47,6 +47,14 @@ enum ScreenPatch {
         for (a, b) in zip(old, new) where abs(Int(a) - Int(b)) > 10 { cells += 1 }
         return cells >= 3
     }
+    /// Only cancel an in-flight model request when a substantial part of the screen
+    /// changed (app switch, scroll, new modal), not on subtle animations or cursors.
+    static func majorChange(_ old: [UInt8], _ new: [UInt8]) -> Bool {
+        guard old.count == new.count else { return true }
+        var cells = 0
+        for (a, b) in zip(old, new) where abs(Int(a) - Int(b)) > 20 { cells += 1 }
+        return cells >= 180
+    }
 
     static func photo(_ image: CGImage, tall: Int = 1024, quality: Double = 0.75) -> (data: Data, width: Int, height: Int)? {
         let ratio = min(1, Double(tall) / Double(max(image.width, image.height)))

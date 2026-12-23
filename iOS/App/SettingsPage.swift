@@ -11,10 +11,17 @@ enum ActionButton {
 
 /// How answers sound. Kept on this phone.
 enum SpeechChoice {
-    static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking"
-    static var aloud: Bool { UserDefaults.standard.bool(forKey: speaks) }
-    /// The microphone stays open while Mobile Dive speaks.
+    static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking", captionsKey = "flight.captions"
+    static var aloud: Bool {
+        if let saved = UserDefaults.standard.object(forKey: speaks) as? Bool { return saved }
+        // 本机打包内置了豆包语音密钥时，默认开启 Vivi 2.0 语音播报。
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "VolcSpeechAPIKey") as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !raw.isEmpty && !raw.hasPrefix("$(")
+    }
+    /// The microphone stays open while Mobile Dive speaks so owners can barge in (hardened DoubaoEcho filters speaker echo).
     static var open: Bool { UserDefaults.standard.object(forKey: listens) as? Bool ?? true }
+    /// Compact Picture-in-Picture floating caption window showing live transcript & replies.
+    static var captions: Bool { UserDefaults.standard.object(forKey: captionsKey) as? Bool ?? true }
 }
 
 struct SettingsPage: View {
@@ -31,6 +38,7 @@ struct SettingsPage: View {
     @State private var alerts: UNAuthorizationStatus?
     @State private var choosing = false
     @State private var mix = RouterSetup.saved
+    @State private var doubao = RouterSetup.doubaoSaved
     /// iOS hasn't asked yet, or hasn't said.
     private var unknown: Bool { alerts == nil || alerts == .notDetermined }
 
@@ -41,7 +49,7 @@ struct SettingsPage: View {
                 Status(title: "This iPhone", icon: "iphone", hue: .sky, state: paired ? "Paired" : "Pair", good: paired,
                     id: "settings.pair") { go(.pair) }
                 Button { choosing = true } label: {
-                    FlightRow(title: "Your AI", note: "\(brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")", icon: "sparkles", hue: .lilac) { RowArrow() }
+                    FlightRow(title: "Your AI", note: "\(brain.isDoubao ? "豆包（\(doubao.hands.name) · \(doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准")）" : brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")", icon: "sparkles", hue: .lilac) { RowArrow() }
                 }
                 .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
                 Status(title: LocalizedStringKey(brain.account), icon: "person.fill", hue: .mint, state: signedIn ? "Connected" : "Connect", good: signedIn,
@@ -57,6 +65,7 @@ struct SettingsPage: View {
                     action: AppSettings.notifications)
             }
             SettingsVoice()
+            SettingsLanguage()
             FlightSection {
                 DisclosureGroup { Text(ActionButton.steps) } label: {
                     FlightRow(title: "Action button", note: "Start a call with one press", icon: "button.programmable", hue: .sky)
@@ -90,7 +99,7 @@ struct SettingsPage: View {
             Text("Mobile Dive \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)
         }
-        .sheet(isPresented: $choosing, onDismiss: { mix = .saved }) {
+        .sheet(isPresented: $choosing, onDismiss: { mix = .saved; doubao = .doubaoSaved }) {
             YourAIPage(brain: brain, use: use) { choosing = false }
         }
         .task(id: scene) {
@@ -160,22 +169,43 @@ private struct Status: View {
     }
 }
 
+private struct SettingsLanguage: View {
+    @ObservedObject private var language = LanguageStore.shared
+    var body: some View {
+        FlightSection(title: "Language") {
+            FlightRow(title: "Language", note: "\(language.current.label)", icon: "globe", hue: .sky) {
+                Picker("Language", selection: $language.current) {
+                    ForEach(AppLang.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(FlightPalette.action)
+                .accessibilityIdentifier("settings.language")
+            }
+        }
+    }
+}
+
 private struct SettingsVoice: View {
-    @AppStorage(SpeechChoice.speaks) private var speaks = false
+    @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
+    @AppStorage(SpeechChoice.captionsKey) private var captions = true
     var body: some View {
         FlightSection(title: "Voice") {
             SpeakSwitch()
             if speaks {
-                Switch(title: "Listen while speaking", note: "Talk over the answers any time", icon: "ear.fill", hue: .rose, on: $listens)
+                Switch(title: "Listen while speaking", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
             }
+            Switch(title: "悬浮字幕窗（画中画）", note: "实时显示你说的话和 AI 回复，可拖动到角落", icon: "pip", hue: .sky, on: $captions)
         }
     }
 }
 
 /// Turning it on gets the voice ready. Nobody has to decide about that.
 struct SpeakSwitch: View {
-    @AppStorage(SpeechChoice.speaks) private var speaks = false
+    @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     private let voice = BetterVoice.shared
     var body: some View {
         Switch(title: "Speak replies", note: speaks ? LocalizedStringKey(voice.note) : "Hear the answers",

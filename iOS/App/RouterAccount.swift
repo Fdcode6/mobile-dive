@@ -35,12 +35,93 @@ enum RouterVault {
     static var saved: Bool { read() != nil }
 }
 
+/// 火山引擎（方舟 Ark + 豆包语音 OpenSpeech）本地配置，保存在 Keychain，不离开本机。
+struct DoubaoConfig: Codable, Equatable, Sendable {
+    var arkKey: String
+    var speechKey: String
+    var appID: String = "2693381090"
+    var asrResourceID: String = DoubaoASRProtocol.defaultResourceID
+    var ttsResourceID: String = DoubaoTTSProtocol.defaultResourceID
+    var speaker: String = DoubaoTTSProtocol.defaultSpeaker
+
+    var hasArk: Bool { !arkKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasSpeech: Bool { !speechKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+}
+
+enum DoubaoVault {
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "MobileDive") + ".doubao",
+         kSecAttrAccount as String: "config"]
+    }
+    static func bundledDefault() -> DoubaoConfig? {
+        func value(_ key: String) -> String {
+            let raw = (Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.hasPrefix("$(") ? "" : raw
+        }
+        let ark = value("VolcArkAPIKey")
+        let speech = value("VolcSpeechAPIKey")
+        guard !ark.isEmpty || !speech.isEmpty else { return nil }
+        let appID = value("VolcSpeechAppID")
+        let speaker = value("VolcSpeechSpeaker")
+        return DoubaoConfig(
+            arkKey: ark,
+            speechKey: speech,
+            appID: appID.isEmpty ? "2693381090" : appID,
+            speaker: speaker.isEmpty ? DoubaoTTSProtocol.defaultSpeaker : speaker
+        )
+    }
+    static func read() -> DoubaoConfig? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        if SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data,
+           let saved = try? JSONDecoder().decode(DoubaoConfig.self, from: data),
+           saved.hasArk {
+            return saved
+        }
+        return bundledDefault()
+    }
+    static func write(_ config: DoubaoConfig) throws {
+        var clean = config
+        clean.arkKey = clean.arkKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.speechKey = clean.speechKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.appID = clean.appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.speaker = clean.speaker.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.asrResourceID.isEmpty { clean.asrResourceID = DoubaoASRProtocol.defaultResourceID }
+        if clean.ttsResourceID.isEmpty { clean.ttsResourceID = DoubaoTTSProtocol.defaultResourceID }
+        if clean.speaker.isEmpty { clean.speaker = DoubaoTTSProtocol.defaultSpeaker }
+        guard !clean.arkKey.isEmpty, clean.arkKey.utf8.count < 400 else {
+            throw GlideError.account("请填写有效的火山方舟 API Key。")
+        }
+        guard clean.speechKey.utf8.count < 400 else {
+            throw GlideError.account("豆包语音 API Key 过长，请检查。")
+        }
+        let payload = try JSONEncoder().encode(clean)
+        let fields: [String: Any] = [kSecValueData as String: payload,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil) }
+        guard status == errSecSuccess else { throw GlideError.account("请先解锁 iPhone 再保存密钥。") }
+    }
+    static func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw GlideError.account("无法清除火山引擎密钥，请解锁 iPhone 后重试。")
+        }
+    }
+    static var saved: Bool { read()?.hasArk == true }
+    static var hasSpeech: Bool { read()?.hasSpeech == true }
+}
+
 /// Sign in with OpenRouter. The owner approves it on OpenRouter's page and can
 /// set a spending limit there. The app gets a key, never a password.
 enum RouterLogin {
     static func address(callback: String, verifier: String) -> URL {
         let hash = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
         var url = URLComponents(string: "https://openrouter.ai/auth")!
         url.queryItems = [URLQueryItem(name: "callback_url", value: callback), URLQueryItem(name: "code_challenge", value: hash),
                           URLQueryItem(name: "code_challenge_method", value: "S256")]

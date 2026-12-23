@@ -20,6 +20,30 @@ extension RouterModel {
                     reasoning: #"{"enabled":false}"#, pace: 0.5, passed: 10, cents: 20),
     ]
     static let trials = 14
+
+    /// 火山方舟专属低延迟（Fast）推理接入点映射（均已在控制台开启低延迟推理，与账号其他接入点隔离）。
+    static let doubaoFastEndpoints: [String: String] = [
+        "doubao-seed-2-0-mini-260428": "ep-20261223125638-pgjmd",
+        "doubao-seed-2-1-lite-260915": "ep-20261223125723-ll6qs",
+        "doubao-seed-2-0-lite-260428": "ep-20261223125749-bsdsh",
+    ]
+    var supportsDoubaoFast: Bool { Self.doubaoFastEndpoints[id] != nil }
+
+    /// 火山方舟模型清单（2026-12-23 实测）。
+    /// 豆包 GUI 坐标统一使用 0–1000 归一化坐标（pixels = false）。
+    /// 前 3 个主力模型配有专属 Fast 极速接入点，可在设置中切换「高速 / 常规标准」。
+    static let doubaoTested = [
+        RouterModel(id: "doubao-seed-2-0-mini-260428", name: "Doubao-Seed 2.0 Mini (LTS)", maker: "火山方舟", pixels: false,
+                    reasoning: #"{"effort":"minimal"}"#, pace: 0.5, passed: nil, cents: 2),
+        RouterModel(id: "doubao-seed-2-1-lite-260915", name: "Doubao-Seed 2.1 Lite", maker: "火山方舟", pixels: false,
+                    reasoning: #"{"effort":"minimal"}"#, pace: 0.8, passed: nil, cents: 7),
+        RouterModel(id: "doubao-seed-2-0-lite-260428", name: "Doubao-Seed 2.0 Lite (GUI LTS)", maker: "火山方舟", pixels: false,
+                    reasoning: #"{"effort":"minimal"}"#, pace: 1.1, passed: nil, cents: 6),
+        RouterModel(id: "doubao-seed-2-2-turbo-261215", name: "Doubao-Seed 2.2 Turbo", maker: "火山方舟", pixels: false,
+                    reasoning: #"{"effort":"none"}"#, pace: 1.2, passed: nil, cents: 30),
+        RouterModel(id: "doubao-seed-2-1-turbo-260628", name: "Doubao-Seed 2.1 Turbo (GUI)", maker: "火山方舟", pixels: false,
+                    reasoning: #"{"effort":"minimal"}"#, pace: 1.7, passed: nil, cents: 30),
+    ]
 }
 extension RouterSetup.Preset {
     var model: RouterModel {
@@ -27,6 +51,13 @@ extension RouterSetup.Preset {
         case .fastest: RouterModel.tested[0]
         case .balanced: RouterModel.tested[1]
         case .careful: RouterModel.tested[2]
+        }
+    }
+    var doubaoModel: RouterModel {
+        switch self {
+        case .fastest: RouterModel.doubaoTested[0]
+        case .balanced: RouterModel.doubaoTested[2] // Doubao-Seed 2.0 Lite (GUI LTS) 默认推荐
+        case .careful: RouterModel.doubaoTested[1]
         }
     }
 }

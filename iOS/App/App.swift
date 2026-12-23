@@ -3,6 +3,7 @@ import SwiftUI
 @main struct FlightApp: App {
     @StateObject private var check = FlightModel()
     @StateObject private var live = FlightLive()
+    @ObservedObject private var language = LanguageStore.shared
     @ViewBuilder private var root: some View {
         #if DEBUG
         if let kind = SelfCheck.requested { SelfCheckView(kind: kind, model: check, live: live) }
@@ -14,6 +15,7 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             root
+                .environment(\.locale, language.locale)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) {
                     _ in live.foreground()
                 }
@@ -68,15 +70,15 @@ struct FlightView: View {
                     VStack(spacing: 12) {
                         Text(
                             model.title.isEmpty
-                                ? (model.paired ? "Ready for a tap" : "Pair this iPhone") : model.title
+                                ? L(model.paired ? "Ready for a tap" : "Pair this iPhone") : L(model.title)
                         )
                         .font(.title.bold()).tracking(-0.75)
                         .accessibilityAddTraits(.isHeader)
                         Text(
                             model.info.isEmpty
-                                ? (model.paired
+                                ? L(model.paired
                                     ? "Keep your hands off the blue target. Mobile Dive will tap it for you."
-                                    : "Pair this iPhone to try one tap here.") : model.info
+                                    : "Pair this iPhone to try one tap here.") : L(model.info)
                         )
                         .font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
