@@ -376,12 +376,13 @@ remote_sha="$(ssh "$OTA_SSH_HOST" "sha256sum '$remote_dir/xiaobai-assistant-adho
 [[ "$remote_sha" == "$ipa_sha256" ]] || fail "服务器 IPA SHA-256 校验不一致"
 
 # 7. 公网 HTTPS 复核
-for check_url in "${release_url}/" "${manifest_url}" "${ipa_url}"; do
+index_url="${release_url}/index.html"
+for check_url in "${index_url}" "${manifest_url}" "${ipa_url}"; do
     code="$(curl -s -o /dev/null -w '%{http_code}' -I "$check_url")"
-    [[ "$code" == "200" ]] || fail "公网验收失败（HTTP $code）：$check_url"
+    [[ "${code}" == "200" ]] || fail "公网验收失败（HTTP ${code}）：${check_url}"
 done
 remote_len="$(curl -sI "$ipa_url" | awk 'BEGIN{IGNORECASE=1}/^content-length:/{gsub(/\r/,"",$2); print $2; exit}')"
-[[ "$remote_len" == "$ipa_size" ]] || fail "公网 IPA 大小不匹配（本地 $ipa_size vs 远端 $remote_len）"
+[[ "${remote_len}" == "${ipa_size}" ]] || fail "公网 IPA 大小不匹配（本地 ${ipa_size} vs 远端 ${remote_len}）"
 
 cat <<EOF
 
@@ -393,6 +394,6 @@ Git：${short_commit} ${commit_subject}
 SHA-256：${ipa_sha256}
 已核验授权设备：${device_count} 台（3 个组件签名均通过，有效期至 ${expiration_date}）
 固定安装链接（Safari 打开）：
-${release_url}/
+${index_url}
 ========================================
 EOF
