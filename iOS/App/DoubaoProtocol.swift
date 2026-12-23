@@ -36,15 +36,26 @@ struct DoubaoTranscript: Equatable, Sendable {
     let utterances: [Utterance]
 }
 
-/// 将 `bigmodel_async` 累积返回的 `utterances` 转换为逐句的 partial / final 文本，
-/// 避免同一个 WebSocket 长连接里重复触发已经处理过的旧句子。
+/// 将 `bigmodel_async` 累积返回的 `utterances` 转换为逐句的 partial / final 文本。
+/// 采用「单调序号游标 + 起始时间戳水位」严格去重：即便云端 `enable_nonstream` 二次精修微调了历史旧句的
+/// 标点或 `end_time`，也绝对不会重放已经执行过的旧指令。
 struct DoubaoUtteranceTracker: Sendable {
-    private var committedKeys = Set<String>()
+    private var committedCount = 0
+    private var maxCommittedEndMs = -1
+    private var committedStartTimes = Set<Int>()
+    private var fallbackCommitted = Set<String>()
     private var lastPartial = ""
 
     mutating func reset() {
-        committedKeys.removeAll()
+        committedCount = 0
+        maxCommittedEndMs = -1
+        committedStartTimes.removeAll()
+        fallbackCommitted.removeAll()
         lastPartial = ""
+    }
+
+    private static func normalizedKey(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     /// 返回按顺序产生的新事件（通常 0~1 条）。
@@ -53,9 +64,9 @@ struct DoubaoUtteranceTracker: Sendable {
             let trimmed = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return [] }
             if transcript.isDefinite || transcript.isLastPackage {
-                let key = "fallback:\(trimmed)"
+                let key = "fallback:\(Self.normalizedKey(trimmed))"
                 lastPartial = ""
-                if committedKeys.insert(key).inserted {
+                if !key.isEmpty && fallbackCommitted.insert(key).inserted {
                     return [(trimmed, true)]
                 }
                 return []
@@ -73,11 +84,28 @@ struct DoubaoUtteranceTracker: Sendable {
             let trimmed = utt.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             if utt.definite {
-                let key = "\(utt.startMilliseconds ?? index)-\(utt.endMilliseconds ?? index)-\(trimmed)"
-                if committedKeys.insert(key).inserted {
-                    events.append((trimmed, true))
+                // 1. 游标之前已提交的旧槽位：无论云端二次精修如何改标点/微调时间戳，一律永不重放。
+                if index < committedCount { continue }
+                // 2. 起始时间戳落在已提交水位之前的旧句（防止云端合并/拆分旧槽位导致索引漂移重放）。
+                if let startMs = utt.startMilliseconds {
+                    if committedStartTimes.contains(startMs) { continue }
+                    if maxCommittedEndMs >= 0 && startMs < maxCommittedEndMs - 150 { continue }
                 }
+                committedCount = max(committedCount, index + 1)
+                if let startMs = utt.startMilliseconds {
+                    committedStartTimes.insert(startMs)
+                    let endMs = utt.endMilliseconds ?? startMs
+                    if endMs > maxCommittedEndMs { maxCommittedEndMs = endMs }
+                } else if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
+                    maxCommittedEndMs = endMs
+                }
+                events.append((trimmed, true))
             } else {
+                // 仅收集尚未定稿的新尾部草稿，跳过落在已提交水位之前的过期非定稿片段。
+                if index < committedCount { continue }
+                if let startMs = utt.startMilliseconds, maxCommittedEndMs >= 0, startMs < maxCommittedEndMs - 150 {
+                    continue
+                }
                 pendingParts.append(trimmed)
             }
         }
@@ -104,9 +132,31 @@ enum DoubaoASRProtocol {
     static func makeStartFrame(
         requestID: String,
         sequence: Int32 = 1,
-        endWindowMs: Int = 300,
-        forceToSpeechMs: Int = 500
+        endWindowMs: Int = 600,
+        forceToSpeechMs: Int = 550,
+        hotwords: [String] = []
     ) throws -> Data {
+        var requestBody: [String: Any] = [
+            "model_name": "bigmodel",
+            "enable_nonstream": true,
+            "enable_itn": true,
+            "enable_punc": true,
+            "enable_accelerate_text": true,
+            "show_utterances": true,
+            "result_type": "full",
+            "end_window_size": endWindowMs,
+            "force_to_speech_time": forceToSpeechMs,
+        ]
+        let cleanHotwords = hotwords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !cleanHotwords.isEmpty {
+            let contextObj: [String: Any] = [
+                "hotwords": cleanHotwords.prefix(12).map { ["word": $0] },
+            ]
+            if let contextData = try? JSONSerialization.data(withJSONObject: contextObj),
+               let contextStr = String(data: contextData, encoding: .utf8) {
+                requestBody["corpus"] = ["context": contextStr]
+            }
+        }
         let payload: [String: Any] = [
             "user": [
                 "uid": "mobile-dive-\(requestID)",
@@ -120,17 +170,7 @@ enum DoubaoASRProtocol {
                 "bits": 16,
                 "channel": 1,
             ],
-            "request": [
-                "model_name": "bigmodel",
-                "enable_nonstream": true,
-                "enable_itn": true,
-                "enable_punc": true,
-                "enable_accelerate_text": true,
-                "show_utterances": true,
-                "result_type": "full",
-                "end_window_size": endWindowMs,
-                "force_to_speech_time": forceToSpeechMs,
-            ],
+            "request": requestBody,
         ]
         let json = try JSONSerialization.data(withJSONObject: payload, options: [])
         return try makeFrame(

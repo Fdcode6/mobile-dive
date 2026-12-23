@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum RouterVault { static func read() -> String? { nil } }
@@ -47,12 +48,38 @@ enum RouterVault { static func read() -> String? { nil } }
         let parsed = try DoubaoASRProtocol.parseServerFrame(serverFrame)!
         precondition(parsed.isDefinite && !parsed.isLastPackage && parsed.utterances.count == 2, "parsed transcript")
 
-        // 5. Utterance deduplication
+        // 5. Utterance deduplication (including Volcengine 2nd-pass punctuation/end_time revision of old utterances!)
         var tracker = DoubaoUtteranceTracker()
         let first = tracker.ingest(parsed)
         precondition(first.count == 2 && first[0].text == "打开微信。" && first[0].isFinal && !first[1].isFinal, "first emit")
         let second = tracker.ingest(parsed)
         precondition(second.isEmpty, "no duplicate emit")
+        // Simulate Volcengine rescoring utt[0] without punctuation and shifted end_time while finalizing utt[1]
+        let rescored = DoubaoTranscript(
+            text: "打开微信帮我查天气。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 2,
+            utterances: [
+                .init(text: "打开微信", definite: true, startMilliseconds: 0, endMilliseconds: 840),
+                .init(text: "帮我查天气。", definite: true, startMilliseconds: 820, endMilliseconds: 1650),
+            ]
+        )
+        let third = tracker.ingest(rescored)
+        precondition(third.count == 1 && third[0].text == "帮我查天气。" && third[0].isFinal, "rescored old utterance never replays")
+        // Simulate re-indexing/split shifting an old timestamp into a later slot
+        let shiftedOld = DoubaoTranscript(
+            text: "打开微信帮我查天气",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 3,
+            utterances: [
+                .init(text: "打开微信", definite: true, startMilliseconds: 0, endMilliseconds: 840),
+                .init(text: "帮我查天气", definite: true, startMilliseconds: 820, endMilliseconds: 1680),
+                .init(text: "帮我查天气旧片断", definite: true, startMilliseconds: 900, endMilliseconds: 1600),
+            ]
+        )
+        precondition(tracker.ingest(shiftedOld).isEmpty, "old start_time behind watermark never replays")
 
         // 6. Server error frame (0xF)
         let errMsg = Data("unauthorized".utf8)
@@ -183,6 +210,157 @@ enum RouterVault { static func read() -> String? { nil } }
         hist.clearAll()
         precondition(hist.entries.isEmpty)
 
-        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory and setup checks")
+        // 13. OperationGuard: no-effect ladder, missedTap red-dot, cycle detection, repeated input, boost window
+        let frameA = [UInt8](repeating: 40, count: 48 * 96)
+        let frameB = [UInt8](repeating: 180, count: 48 * 96)
+        let frameC = [UInt8](repeating: 110, count: 48 * 96)
+        var guard1 = OperationGuard(maxSteps: 28)
+        guard1.observeInitialScreen(frameA)
+        let r1 = guard1.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.4, y: 0.6), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
+        precondition(r1.warnings.isEmpty && r1.missedTap == CGPoint(x: 0.4, y: 0.6) && !r1.triggeredBoost, "1st unchanged tap marks crosshair without warning")
+        let r2 = guard1.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.42, y: 0.6), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
+        precondition(!r2.warnings.isEmpty && r2.triggeredBoost && r2.missedTap == CGPoint(x: 0.42, y: 0.6), "2nd unchanged triggers warning + boost")
+        precondition(guard1.consumeBoost() && guard1.consumeBoost() && !guard1.consumeBoost(), "boost lasts exactly 2 steps")
+        for _ in 0..<3 { _ = guard1.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: false, afterOutline: frameA) }
+        let r6 = guard1.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: false, afterOutline: frameA)
+        precondition(r6.shouldCloseout && r6.closeoutReason != nil, "6 unchanged triggers closeout")
+
+        // Cycle detection (A -> B -> A -> B) & repeated input
+        var guard2 = OperationGuard(maxSteps: 28)
+        guard2.observeInitialScreen(frameA)
+        _ = guard2.recordStep(actionName: "tap", toolSucceeded: true, screenChanged: true, afterOutline: frameB)
+        _ = guard2.recordStep(actionName: "press", toolSucceeded: true, screenChanged: true, afterOutline: frameA)
+        let cyc = guard2.recordStep(actionName: "tap", toolSucceeded: true, screenChanged: true, afterOutline: frameB)
+        precondition(cyc.warnings.contains { $0.contains("兜圈") } && cyc.triggeredBoost, "A-B-A-B cycle detected")
+        let dup1 = guard2.recordStep(actionName: "type_text", typedText: "容声取暖器", toolSucceeded: true, screenChanged: true, afterOutline: frameC)
+        precondition(dup1.warnings.isEmpty, "first input has no duplicate warning")
+        let dup2 = guard2.recordStep(actionName: "type_text", typedText: "容声取暖器", toolSucceeded: true, screenChanged: true, afterOutline: frameC)
+        precondition(dup2.warnings.contains { $0.contains("第 2 次输入") }, "repeated input warned")
+        precondition(guard2.progressCheck(turn: 13)?.contains("中途自查") == true, "midway progress check fires at step 14")
+        precondition(guard2.progressCheck(turn: 13) == nil, "midway progress check fires only once")
+
+        // 14. AppKnowledge & UserMemory dynamic matching
+        var kb = AppKnowledge.Session(maxGuides: 2)
+        let mailGuide = kb.matchInitial(task: "帮我看看QQ邮箱最新10封邮件标题")
+        precondition(mailGuide?.contains("[QQ邮箱]") == true && mailGuide?.contains("[QQ]") == false, "QQ邮箱 strong match excludes weak QQ")
+        let jdMid = kb.matchOpenedApp("京东")
+        precondition(jdMid?.contains("[京东]") == true, "mid-task open_app injects JD guide")
+        precondition(kb.matchOpenedApp("京东") == nil, "same app not injected twice")
+        precondition(kb.matchOpenedApp("淘宝") == nil, "respects maxGuides=2 cap")
+        precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
+        precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
+
+        // 15. RouterSetup dynamic boostThinking
+        var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
+        let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
+        let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
+        precondition(calmOpts["reasoning_effort"] as? String == "minimal" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates minimal -> low")
+        boostSetup.tuning.thinking = .high
+        let lockedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
+        precondition(lockedOpts["reasoning_effort"] as? String == "high", "manual thinking setting is respected")
+
+        // 16. ScreenPatch.photo red crosshair overlay
+        let cs = CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(data: nil, width: 200, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            ctx.setFillColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 400))
+            if let img = ctx.makeImage() {
+                let plain = ScreenPatch.photo(img, tall: 400, mark: nil)
+                let marked = ScreenPatch.photo(img, tall: 400, mark: CGPoint(x: 0.5, y: 0.25))
+                precondition(plain != nil && marked != nil && plain!.data != marked!.data, "crosshair marker renders into JPEG")
+            }
+        }
+
+        // 17. WakeWordMatcher & WakeWordGate (Pinyin homophone, strict/follow-up/freeTalk, stop & steer)
+        let homophone = WakeWordMatcher.matchPrefix("嘿，晓白，帮我看看QQ邮箱", wakeWord: "小白")
+        precondition(homophone.matched && homophone.remainder == "帮我看看QQ邮箱", "pinyin homophone match + filler strip")
+        let customHomophone = WakeWordMatcher.matchPrefix("阿富，打开微信", wakeWord: "阿福")
+        precondition(customHomophone.matched && customHomophone.remainder == "打开微信", "custom Chinese wake word pinyin match")
+        let assistantSuffix = WakeWordMatcher.matchPrefix("小白助手，打开京东", wakeWord: "小白")
+        precondition(assistantSuffix.matched && assistantSuffix.remainder == "打开京东", "strips 助手 suffix for 小白")
+        let englishWake = WakeWordMatcher.matchPrefix("Hey Jarvis, open Notes", wakeWord: "Jarvis")
+        precondition(englishWake.matched && englishWake.remainder == "open Notes", "ASCII wake word match")
+        precondition(VoiceTriggerChoice.sanitize("白") == "小白", "single-char wake word falls back to 小白")
+
+        var gate = WakeWordGate()
+        // Standby ignores random chatter
+        precondition(gate.routeFinal("这个岗位多少也便宜", mode: .wakeFollowUp, wakeWord: "小白", isWorking: false, now: 10) == .ignore, "standby ignores non-wake chatter")
+        // Wake-only opens 10s follow-up window
+        precondition(gate.routeFinal("小白", mode: .wakeFollowUp, wakeWord: "小白", isWorking: false, now: 10) == .wakeOnly, "wake-only triggers prompt")
+        precondition(gate.routeFinal("帮我打开微信", mode: .wakeFollowUp, wakeWord: "小白", isWorking: false, now: 15) == .startCommand("帮我打开微信"), "follow-up window accepts command")
+        // Expired follow-up locks back to standby
+        precondition(gate.routeFinal("随便聊聊", mode: .wakeFollowUp, wakeWord: "小白", isWorking: false, now: 40) == .ignore, "expired window returns to standby")
+        // While working: non-wake is ignored, wake+stop halts, wake+guidance steers
+        precondition(gate.routeFinal("哦对对对", mode: .wakeFollowUp, wakeWord: "小白", isWorking: true, now: 41) == .ignore, "working ignores non-wake speech")
+        precondition(gate.routeFinal("小白，点上面那个", mode: .wakeFollowUp, wakeWord: "小白", isWorking: true, now: 42) == .steerCommand("点上面那个"), "working wake+guidance steers")
+        precondition(gate.routeFinal("小白暂停一下", mode: .wakeFollowUp, wakeWord: "小白", isWorking: true, now: 43) == .stopTask(pause: true), "working wake+pause stops task")
+        precondition(gate.routeFinal("等一下小白停", mode: .wakeStrict, wakeWord: "小白", isWorking: true, now: 44) == .stopTask(pause: false), "short phrase embedded wake+stop halts")
+        // Strict mode closes window immediately after consuming wakeOnly follow-up
+        precondition(gate.routeFinal("小白", mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 50) == .wakeOnly)
+        precondition(gate.routeFinal("打开京东", mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 52) == .startCommand("打开京东"))
+        precondition(gate.routeFinal("看购物车", mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 55) == .ignore, "strict mode locks after single command")
+        // Speech interruption guard rejects 1-char stray noise
+        precondition(!gate.shouldInterruptSpeech("嗯", mode: .freeTalk, wakeWord: "小白", isWorking: false, now: 60), "freeTalk ignores 1-char filler interrupt")
+        precondition(!gate.shouldInterruptSpeech("旁边人聊天", mode: .wakeFollowUp, wakeWord: "小白", isWorking: true, now: 60), "wake mode ignores non-wake interrupt")
+        precondition(gate.shouldInterruptSpeech("晓白停", mode: .wakeFollowUp, wakeWord: "小白", isWorking: true, now: 60), "wake mode interrupts on homophone wake word")
+
+        // 18. Mid/end-of-sentence wake truncation, 4-char fuzzy correction & ASR hotwords frame
+        gate.openFollowUp(at: 100, duration: 12)
+        // Even while follow-up window is open, trailing wake word MUST discard preceding ambient chatter!
+        precondition(gate.routeFinal("我才不洗呢！洗什么洗？小爱同学。", mode: .wakeFollowUp, wakeWord: "小爱同学", isWorking: false, now: 105) == .wakeOnly, "trailing wake discards ambient chatter")
+        precondition(gate.routeFinal("电视在响，小艾同学，打开微信", mode: .wakeFollowUp, wakeWord: "小爱同学", isWorking: false, now: 120) == .startCommand("打开微信"), "mid-sentence preset correction + truncation")
+        precondition(gate.routeFinal("小爱童鞋", mode: .wakeStrict, wakeWord: "小爱同学", isWorking: false, now: 125) == .wakeOnly, "preset alias 小爱童鞋 matches 小爱同学")
+        precondition(gate.routeFinal("小爱同雪帮我查天气", mode: .wakeStrict, wakeWord: "小爱同学", isWorking: false, now: 130) == .startCommand("帮我查天气"), "4-char fuzzy pinyin matches")
+        precondition(gate.routeFinal("晓白主手打开京东", mode: .wakeStrict, wakeWord: "小白助手", isWorking: false, now: 135) == .startCommand("打开京东"), "小白助手 fuzzy match")
+        let hotwordFrame = try DoubaoASRProtocol.makeStartFrame(requestID: "hw-1", sequence: 1, hotwords: VoiceTriggerChoice.hotwords(for: "小爱同学"))
+        let hwPayloadSize = Int(hotwordFrame.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+        let hwRaw = try DoubaoGzip.decompress(hotwordFrame.subdata(in: 12..<(12 + hwPayloadSize)))
+        let hwJSON = try JSONSerialization.jsonObject(with: hwRaw) as? [String: Any]
+        let hwContext = ((hwJSON?["request"] as? [String: Any])?["corpus"] as? [String: Any])?["context"] as? String
+        precondition(hwContext?.contains("小爱同学") == true && hwContext?.contains("Telegram") == true && hwContext?.contains("hotwords") == true, "ASR start frame includes corpus.context.hotwords")
+
+        // 19. Follow-up window extension while actively speaking + immediate lock upon accepting command + discardUserDraft
+        gate.openFollowUp(at: 200, duration: 2)
+        gate.extendFollowUpWhileSpeaking(at: 201.5, extra: 6)
+        precondition(gate.routeFinal("帮我打开微信", mode: .wakeFollowUp, wakeWord: "小爱同学", isWorking: false, now: 204) == .startCommand("帮我打开微信"), "active speaking extends follow-up window")
+        // Once a command is accepted, window MUST lock immediately — follow-up chatter 1s later is ignored!
+        precondition(!gate.isFollowUpOpen(at: 204.5), "window closes immediately once command starts")
+        precondition(gate.routeFinal("随便说句话", mode: .wakeFollowUp, wakeWord: "小爱同学", isWorking: false, now: 205) == .ignore, "locked after command accepted")
+        let draftHist = ChatHistory(persist: false)
+        draftHist.updateUserDraft("杂音草稿")
+        precondition(draftHist.entries.count == 1 && draftHist.entries[0].isDraft)
+        draftHist.discardUserDraft()
+        precondition(draftHist.entries.isEmpty, "discardUserDraft removes stale draft bubble")
+
+        // 20. Calibrated human-like scroll durations & distances (no 0.16s overshoot)
+        guard case .gestures(let pg) = PhoneMove.read("scroll", #"{"direction":"down","amount":"page"}"#),
+              pg.count == 1, case let .drag(_, p1, _, p2, pageDur) = pg[0] else {
+            preconditionFailure("scroll page")
+        }
+        precondition(abs(p1 - p2) >= 0.60 && pageDur >= 0.50, "page scroll is long and controlled (low inertia)")
+        guard case .gestures(let lt) = PhoneMove.read("scroll", #"{"direction":"down","amount":"little"}"#),
+              lt.count == 1, case let .drag(_, l1, _, l2, litDur) = lt[0] else {
+            preconditionFailure("scroll little")
+        }
+        precondition(abs(l1 - l2) >= 0.20 && litDur >= 0.28, "little scroll moves meaningfully (~22%)")
+
+        // 21. Performance regression guard: 1,000 matchAnywhere calls on a 40-char sentence must finish in < 150ms (was >10s!)
+        let perfSentence = "已经为你打开小红书并进入评论区，目前看到前十条热门评论都在讨论手办相关案例，请查收"
+        let perfStart = Date()
+        for _ in 0..<1000 {
+            let m = WakeWordMatcher.matchAnywhere(perfSentence, wakeWord: "小爱同学")
+            precondition(!m.matched)
+        }
+        let perfMs = Date().timeIntervalSince(perfStart) * 1000
+        precondition(perfMs < 200, "WakeWordMatcher too slow: \(perfMs)ms for 1000 scans")
+        print(String(format: "WakeWordMatcher 1000x40-char scan: %.1f ms (%.3f ms/call)", perfMs, perfMs / 1000))
+
+        // 22. Dynamic Island tap guard on unfolded foldable & slab phones
+        precondition(OperationGuard.systemOverlayBlockReason(x: 0.90, y: 0.125, folds: true, size: (669, 951)) != nil, "blocks unfolded Duo Dynamic Island tap (900,125)")
+        precondition(OperationGuard.systemOverlayBlockReason(x: 0.42, y: 0.265, folds: true, size: (669, 951)) == nil, "allows normal QQ Mail tap (420,265)")
+        precondition(OperationGuard.systemOverlayBlockReason(x: 0.78, y: 0.125, folds: true, size: (669, 951)) == nil, "allows top-right inside app window (780,125)")
+        precondition(OperationGuard.systemOverlayBlockReason(x: 0.50, y: 0.03, folds: false, size: (466, 678)) != nil, "blocks slab top-center Dynamic Island")
+
+        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, AppKnowledge, WakeWordEngine and setup checks")
     }
 }

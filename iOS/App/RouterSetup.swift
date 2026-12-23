@@ -107,7 +107,8 @@ struct RouterSetup: Codable, Equatable, Sendable {
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
     /// Everything in a request but its words, picture and tools.
-    func options(for hands: RouterModel) -> [String: Any] {
+    /// `boostThinking`: 守卫检测到卡壳或连续失败时，临时抬升思考深度（minimal -> low）以破局。
+    func options(for hands: RouterModel, boostThinking: Bool = false) -> [String: Any] {
         if provider == .doubao {
             let fastEndpoint = RouterModel.doubaoFastEndpoints[hands.id]
             let useFast = fast && fastEndpoint != nil
@@ -127,6 +128,13 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 let effort = thinking == .off ? "none" : thinking.rawValue
                 body["reasoning_effort"] = effort
                 if [.medium, .high].contains(thinking) { body["max_tokens"] = 8000 }
+            } else if boostThinking {
+                // 用户未手动锁死思考档位时，卡壳破局窗口临时从 minimal 抬升至 low
+                let current = body["reasoning_effort"] as? String ?? "minimal"
+                if current == "none" || current == "minimal" {
+                    body["reasoning_effort"] = "low"
+                    body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
+                }
             }
             for (key, value) in RouterTuning.object(hands.extra) ?? [:] where !["messages", "tools", "stream"].contains(key) {
                 body[key] = value
@@ -152,6 +160,9 @@ struct RouterSetup: Codable, Equatable, Sendable {
             body["reasoning"] = ["effort": thinking == .off ? "none" : thinking.rawValue]
             // Thoughts count toward the length of an answer.
             if [.medium, .high].contains(thinking) { body["max_tokens"] = 8000 }
+        } else if boostThinking {
+            body["reasoning"] = ["effort": "low"]
+            body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
         }
         add(tuning.json)
         return body

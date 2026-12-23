@@ -21,6 +21,8 @@ import Foundation
     var onConnected: (() async throws -> Void)?
     var onAnswer: ((String) -> Void)?
     var onCue: ((String) -> Void)?
+    var onChime: ((VoiceChimeKind) -> Void)?
+    var onInterruptSpeech: (() -> Void)?
     var onHeard: ((String, Bool) -> Void)?
     var onWorking: ((Bool) -> Void)?
     var onStepNote: ((String) -> Void)?
@@ -64,6 +66,14 @@ import Foundation
     private(set) var history = [[String: Any]]()
     private var work: Task<Void, Never>?
     private var workedAt = 0.0, ignored = false, strikes = 0
+    /// 唤醒词触发状态机与任务内温和插话缓冲。
+    private var wakeGate = WakeWordGate()
+    private var pendingSteers = [String]()
+    /// 单独喊唤醒词后 350ms 无后续字则立刻秒答，不等云端 600ms 断句，大幅提升灵敏度。
+    private var fastWakeTask: Task<Void, Never>?
+    private var fastWakePlain = ""
+    /// 2 秒内防止同一个唤醒词同时被快速通道和云端 final 重复触发两次播报。
+    private var lastWakeAt = 0.0
     /// Speech that wasn't meant for it doesn't count.
     var busyAt: Double { work == nil ? workedAt : now }
     /// A request that started before the owner's pause was long enough to be sure.
@@ -168,6 +178,8 @@ import Foundation
         microphone.stop()
         pump?.cancel(); pump = nil
         work?.cancel(); work = nil
+        fastWakeTask?.cancel(); fastWakeTask = nil
+        fastWakePlain = ""
         early?.gate.shut(); early = nil
         ears?.close(); ears = nil
         capture = nil
@@ -185,6 +197,12 @@ import Foundation
     func arm() {
         guard alive, !paused else { return }
         microphone.enabled = true
+        // 推荐模式下，刚启动连接好时自动打开首轮 12 秒倾听窗（开场播报完直接说首条指令即可）。
+        if VoiceTriggerChoice.mode == .wakeFollowUp {
+            wakeGate.openFollowUp(at: now, duration: VoiceTriggerChoice.followUpSeconds + 2.5)
+        } else {
+            wakeGate.closeFollowUp()
+        }
     }
     func setPaused(_ value: Bool) {
         guard value != paused else { return }
@@ -193,9 +211,13 @@ import Foundation
             microphone.enabled = false
             microphone.send = nil
             work?.cancel(); work = nil
+            pendingSteers.removeAll()
+            fastWakeTask?.cancel(); fastWakeTask = nil
+            fastWakePlain = ""
             early?.gate.shut(); early = nil
             ahead?.done.cancel(); ahead = nil
             quick = ""
+            wakeGate.closeFollowUp()
             let current = ears
             ears = nil
             current?.close()
@@ -203,6 +225,9 @@ import Foundation
             workedAt = now
             wakePauseWaiters()
             if alive, ears != nil { microphone.enabled = true }
+            if VoiceTriggerChoice.mode == .wakeFollowUp {
+                wakeGate.openFollowUp(at: now, duration: VoiceTriggerChoice.followUpSeconds)
+            }
         }
     }
     func changeView(_ revision: UInt64, after time: Double) { view = revision }
@@ -231,41 +256,177 @@ import Foundation
         guard !paused else { return }
         let words = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard words.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        if echoes(words) {
+        let mode = VoiceTriggerChoice.mode
+        let wakeWord = VoiceTriggerChoice.wakeWord
+        let isWorking = work != nil && early == nil
+        // 每条语音包只做一次唤醒词扫描，结果透传给回声、打断与路由，零重复计算。
+        let hit = WakeWordMatcher.matchAnywhere(words, wakeWord: wakeWord)
+        if !hit.matched && echoes(words) {
             if heard.final { counters["echo", default: 0] += 1; early?.gate.shut(); early = nil }
             return
         }
-        onHeard?(words, heard.final)
-        if heard.final {
-            defer { ahead = nil }
+
+        if !heard.final {
+            fastWakeTask?.cancel(); fastWakeTask = nil
+            // 仅在满足唤醒/追问条件且非单字杂音时打断正在播放的语音，避免外放漏音误掐播报。
+            if wakeGate.shouldInterruptSpeech(words, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit) {
+                onInterruptSpeech?()
+            }
+            // 若用户只喊了唤醒词且停顿 350ms，立刻本地秒答，不等云端 final 帧。
+            if mode != .freeTalk, hit.matched, WakeWordMatcher.isWakeOnlyRemainder(hit.remainder) {
+                let capturedPlain = Self.plain(words)
+                if fastWakePlain != capturedPlain && now - lastWakeAt >= 2.0 {
+                    fastWakeTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard let self, !Task.isCancelled, !self.paused, self.active else { return }
+                        self.fastWakePlain = capturedPlain
+                        self.handleWakeOnly(wasWorking: self.work != nil && self.early == nil)
+                    }
+                }
+                return
+            }
+            // 若用户在追问窗开启期间已经开始说话，自动续期追问窗，防止说完定稿前窗口过期卡在「识别中...」。
+            if !isWorking && wakeGate.isFollowUpOpen(at: now) {
+                wakeGate.extendFollowUpWhileSpeaking(at: now)
+            }
+            let canShowDraft = mode == .freeTalk || (hit.matched && !hit.remainder.isEmpty) || (!hit.matched && !isWorking && wakeGate.isFollowUpOpen(at: now))
+            if canShowDraft {
+                onHeard?(hit.matched ? hit.remainder : words, false)
+            }
+            // 仅在允许抢跑的条件下做预开 App / 提前推理（干活中不抢跑，避免误打断当前任务）。
+            guard !isWorking else { return }
+            let candidate: String?
+            switch mode {
+            case .freeTalk:
+                candidate = hit.matched ? hit.remainder : words
+            case .wakeFollowUp, .wakeStrict:
+                if hit.matched {
+                    candidate = hit.remainder.isEmpty ? nil : hit.remainder
+                } else if wakeGate.isFollowUpOpen(at: now) {
+                    candidate = words
+                } else {
+                    candidate = nil
+                }
+            }
+            guard let cleanDraft = candidate, !cleanDraft.isEmpty, !WakeWordMatcher.isTrivialNoise(cleanDraft) else { return }
+            if work == nil || early != nil, Self.plain(early?.words ?? "") != Self.plain(cleanDraft) {
+                if let early { early.gate.shut(); self.early = nil; work?.cancel(); work = nil }
+                if ahead == nil, work == nil, setup.eager, let app = PhoneMove.opening(cleanDraft) { open(ahead: app) }
+                guard setup.eager, heard.finished >= 0.55, quick != Self.plain(cleanDraft) else { return }
+                quietAt = microphone.lastLoud
+                if instantly(cleanDraft) { quick = Self.plain(cleanDraft); return }
+                let gate = Gate(open: false)
+                early = (cleanDraft, gate)
+                begin(cleanDraft, gate: gate, keep: true)
+            }
+            return
+        }
+
+        // 已定稿（final）语音：交由唤醒词指令状态机统一裁决。
+        fastWakeTask?.cancel(); fastWakeTask = nil
+        let alreadyFastWoke = !fastWakePlain.isEmpty && fastWakePlain == Self.plain(words)
+        fastWakePlain = ""
+        defer { ahead = nil }
+        let decision = wakeGate.routeFinal(words, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit)
+        switch decision {
+        case .ignore:
+            counters["ignored-standby", default: 0] += 1
+            early?.gate.shut(); early = nil
+            // 清理任何可能残留的「识别中...」草稿气泡。
+            onHeard?("", true)
+            return
+
+        case .wakeOnly:
+            if alreadyFastWoke { return }
+            handleWakeOnly(wasWorking: isWorking)
+            return
+
+        case .stopTask:
+            counters["stopped-by-voice", default: 0] += 1
+            onInterruptSpeech?()
+            work?.cancel(); work = nil
+            pendingSteers.removeAll()
+            early?.gate.shut(); early = nil
+            ahead?.done.cancel()
+            quick = ""
+            onChime?(.stop)
+            onHeard?(words, true)
+            let stopClip = VoicePacks.pick(.stop)
+            noteSpoken(stopClip.text)
+            onAnswer?(stopClip.text)
+            return
+
+        case .steerCommand(let steer):
+            // 剥离唤醒词后的残余内容若命中 AI 自身播报回声（如“好马上”），直接丢弃不触发插话。
+            if echoes(steer) {
+                counters["echo", default: 0] += 1
+                onHeard?("", true)
+                return
+            }
+            counters["steered", default: 0] += 1
+            onInterruptSpeech?()
+            onChime?(.ack)
+            onHeard?(steer, true)
+            pendingSteers.append(steer)
+            onStepNote?("已收到补充指引…")
+            let steerClip = VoicePacks.pick(.steer)
+            noteSpoken(steerClip.text)
+            onCue?(steerClip.text)
+            return
+
+        case .startCommand(let command):
+            // 剥离唤醒词后的残余内容若命中 AI 自身播报回声（如“好马上”），直接忽略不执行。
+            if echoes(command) {
+                counters["echo", default: 0] += 1
+                onHeard?("", true)
+                return
+            }
             counters["heard", default: 0] += 1
+            onInterruptSpeech?()
+            onChime?(.ack)
+            onHeard?(command, true)
             #if DEBUG
-            timings.append("words \(words)")
+            timings.append("words \(command)")
             #endif
             quietAt = microphone.lastLoud
-            timings.append(String(format: "heard %.2fs after the voice stopped%@", now - quietAt, early?.words == words ? ", already thinking" : ""))
-            if !quick.isEmpty, quick == Self.plain(words) {
+            timings.append(String(format: "heard %.2fs after the voice stopped%@", now - quietAt, early?.words == command ? ", already thinking" : ""))
+            if !quick.isEmpty, quick == Self.plain(command) {
                 quick = ""
-            } else if let early, Self.plain(early.words) == Self.plain(words) {
+            } else if let early, Self.plain(early.words) == Self.plain(command) {
                 self.early = nil
                 line.moved()
+                speakStartAck()
                 early.gate.pass()
             } else {
                 quick = ""
                 early?.gate.shut(); early = nil
-                if !instantly(words) { begin(words, gate: Gate(open: true)) }
+                if !instantly(command) {
+                    speakStartAck()
+                    begin(command, gate: Gate(open: true))
+                }
             }
-        } else if work == nil || early != nil, Self.plain(early?.words ?? "") != Self.plain(words) {
-            // Still talking: what was started for half a sentence is dropped.
-            if let early { early.gate.shut(); self.early = nil; work?.cancel(); work = nil }
-            if ahead == nil, work == nil, setup.eager, let app = PhoneMove.opening(words) { open(ahead: app) }
-            guard setup.eager, heard.finished >= 0.55, quick != Self.plain(words) else { return }
-            quietAt = microphone.lastLoud
-            if instantly(words) { quick = Self.plain(words); return }
-            let gate = Gate(open: false)
-            early = (words, gate)
-            begin(words, gate: gate, keep: true)
         }
+    }
+
+    private func handleWakeOnly(wasWorking: Bool) {
+        // 2 秒防抖冷却：杜绝快速唤醒与云端 final 先后重复播放两次“在呢，请说”。
+        guard now - lastWakeAt >= 2.0 else { return }
+        lastWakeAt = now
+        counters["wake", default: 0] += 1
+        onInterruptSpeech?()
+        onHeard?("", true)
+        if wasWorking {
+            work?.cancel(); work = nil
+            pendingSteers.removeAll()
+            early?.gate.shut(); early = nil
+            ahead?.done.cancel()
+        }
+        onChime?(.wake)
+        let clip = VoicePacks.pick(.wake)
+        let reply = wasWorking ? "在呢，已停下，请说" : clip.text
+        noteSpoken(reply)
+        onCue?(reply)
+        wakeGate.openFollowUp(at: now, duration: VoiceTriggerChoice.wakePromptSeconds + 1.8)
     }
     /// Replies are read out loud, and the shared microphone hears them too.
     private var spoken = [(text: String, until: Double)]()
@@ -307,11 +468,36 @@ import Foundation
             return ok
         })
     }
+    /// 收到多步指令准备执行时，立刻用内置 Vivi 2.0 预生成语音 0ms 秒回确认（仅豆包中文链路启用）。
+    private func speakStartAck() {
+        guard setup.provider == .doubao else { return }
+        let clip = VoicePacks.pick(.ack)
+        noteSpoken(clip.text)
+        onCue?(clip.text)
+    }
+
+    private static func instantSummary(for gesture: Gesture, chinese: Bool) -> String {
+        switch gesture {
+        case .open(let app):
+            return chinese ? "已帮你打开\(app)。" : "Opened \(app)."
+        case .home:
+            return chinese ? "已回到主屏幕。" : "Returned to the Home Screen."
+        case .drag(let x1, let y1, let x2, let y2, _):
+            if x1 < 0.05 && x2 > 0.4 {
+                return chinese ? "已返回上一页。" : "Went back."
+            }
+            return y2 < y1 ? (chinese ? "已向下滑动。" : "Scrolled down.") : (chinese ? "已向上滑动。" : "Scrolled up.")
+        default:
+            return chinese ? "已完成操作。" : "Done."
+        }
+    }
+
     /// "Open Maps" or "go home" needs no model. Only a whole sentence counts.
     private func instantly(_ words: String) -> Bool {
         guard setup.instant, let gesture = PhoneMove.instant(words) else { return false }
         counters["instant", default: 0] += 1
         let started = now
+        let chinese = setup.provider == .doubao
         work?.cancel()
         let before = work
         work = Task { [weak self] in
@@ -323,10 +509,15 @@ import Foundation
             let ok = await deliver([gesture])
             timings.append(String(format: "instant %@ %.2fs after the voice, took %.2fs", ok ? "done" : "failed", started - quietAt, now - started))
             if ok {
-                history.append(["role": "user", "content": "The owner says: " + words + "\n(Mobile Dive already did that by itself.)"])
-                history.append(["role": "assistant", "content": "OK."])
+                let doneText = Self.instantSummary(for: gesture, chinese: chinese)
+                history.append(["role": "user", "content": chinese ? "用户指令：\(words)\n（已快捷完成该动作。）" : "The owner says: " + words + "\n(Mobile Dive already did that by itself.)"])
+                history.append(["role": "assistant", "content": doneText])
                 onStep?(.success)
-            } else if !Task.isCancelled { await serve(words, gate: Gate(open: true)) }
+                tell(doneText)
+            } else if !Task.isCancelled {
+                speakStartAck()
+                await serve(words, gate: Gate(open: true))
+            }
             if !Task.isCancelled { workedAt = now; work = nil }
         }
         return true
@@ -336,28 +527,95 @@ import Foundation
     // MARK: Working
 
     private struct Step { var id = ""; var name = ""; var arguments = ""; var done = false }
-    private struct Outcome { let step: Step; let ok: Bool; let note: String }
+    private struct Outcome {
+        let step: Step
+        let ok: Bool
+        let note: String
+        var tapPoint: CGPoint? = nil
+        var typedText: String? = nil
+        var openedApp: String? = nil
+    }
 
     private func serve(_ words: String, gate: Gate) async {
         if quietAt == 0 { quietAt = now }
-        var opened = ""
-        if let ahead, await ahead.done.value { opened = "\n(You already opened \(ahead.app) while they were talking.)" }
-        let request: [String: Any] = ["role": "user", "content": "The owner says: " + words + opened]
+        let chinese = setup.provider == .doubao
+        let maxSteps = 28
+        var guardState = OperationGuard(maxSteps: maxSteps)
+        var knowledge = AppKnowledge.Session(maxGuides: 2)
+
+        var preopenedApp: String? = nil
+        if let ahead, await ahead.done.value { preopenedApp = ahead.app }
+        let requestText: String
+        if chinese {
+            var blocks = [String]()
+            if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
+            if let guide = knowledge.matchInitial(task: words, preopenedApp: preopenedApp) { blocks.append(guide) }
+            let preopenLine = preopenedApp.map { "\n（你在用户说话时已经预先打开了 \($0)。）" } ?? ""
+            blocks.append("用户指令：" + words + preopenLine)
+            requestText = blocks.joined(separator: "\n\n")
+        } else {
+            let opened = preopenedApp.map { "\n(You already opened \($0) while they were talking.)" } ?? ""
+            var blocks = [String]()
+            if let memory = UserMemory.formattedBlock() { blocks.append(memory) }
+            if let guide = knowledge.matchInitial(task: words, preopenedApp: preopenedApp) { blocks.append(guide) }
+            blocks.append("The owner says: " + words + opened)
+            requestText = blocks.joined(separator: "\n\n")
+        }
+        let request: [String: Any] = ["role": "user", "content": requestText]
         var before = 0.0
         var kept = false, finished = false
         defer {
             // A request the owner talked over is closed, so it isn't taken up again.
-            if kept, !finished { history.append(["role": "assistant", "content": "I stopped there, because the owner said something new."]) }
+            if kept, !finished {
+                history.append(["role": "assistant", "content": chinese ? "用户发出了新指令，我已中断当前步骤。" : "I stopped there, because the owner said something new."])
+            }
         }
         func keep() { if !kept { kept = true; history.append(request) } }
         var talked = false
         var actedAt: Double?, restarts = 0
-        for turn in 0..<50 {
+        var pendingWarnings = [String]()
+        var pendingMissedTap: CGPoint? = nil
+        var closeoutReason: String? = nil
+        var boostConsumedTurn = -1
+        var boostActive = false
+        var activeGoal = words
+
+        for turn in 0..<maxSteps {
             guard active, !Task.isCancelled else { return }
+            // 处理用户在干活中途发出的温和插话（Steer），顺着当前上下文继续做而非暴力砍掉重来。
+            if !pendingSteers.isEmpty {
+                let steers = pendingSteers
+                pendingSteers.removeAll()
+                let joined = steers.joined(separator: "；")
+                keep()
+                history.append(["role": "user", "content": chinese ? "【用户中途补充指令】\(joined)" : "User follow-up while working: \(joined)"])
+                activeGoal = "\(words)（补充：\(joined)）"
+                guardState.resetStuckForSteer()
+                pendingWarnings = []
+                pendingMissedTap = nil
+                restarts = 0
+            }
             // After one start-over the screen has to rest, or a long animation
             // would cost a request for every frame.
             if turn > 0 || now - changedAt < 0.13 { await settle(since: changedAt - 0.001, least: 0, most: restarts > 0 ? 1.2 : 0.35, rest: restarts > 0 ? 0.20 : 0.10) }
-            guard let picture = await picture(after: actedAt) else { try? await Task.sleep(for: .milliseconds(100)); continue }
+            if turn == 0, !seen.isEmpty { guardState.observeInitialScreen(seen) }
+            if restarts == 0, let progressNotice = guardState.progressCheck(turn: turn) {
+                pendingWarnings.append(progressNotice)
+            }
+            if boostConsumedTurn != turn {
+                boostConsumedTurn = turn
+                boostActive = guardState.consumeBoost()
+            }
+            guard let picture = await picture(
+                after: actedAt,
+                turn: turn,
+                maxSteps: maxSteps,
+                goal: activeGoal,
+                warnings: pendingWarnings,
+                missedTap: pendingMissedTap,
+                chinese: chinese
+            ) else { try? await Task.sleep(for: .milliseconds(100)); continue }
+            let beforeOutline = seen
             let asked = now
             var steps = [Step](), outcomes = [Outcome](), text = "", first = 0.0
             var moved = 0.0, jumped = false, patience = 0.0, over = false
@@ -370,17 +628,28 @@ import Foundation
                 keep()
                 let step = steps[index]
                 if outcomes.contains(where: { !$0.ok }) || jumped {
-                    outcomes.append(Outcome(step: step, ok: false, note: "Not done yet. Look at the new screen first."))
+                    outcomes.append(Outcome(step: step, ok: false, note: chinese ? "暂未执行，请先查看最新屏幕画面。" : "Not done yet. Look at the new screen first."))
                     return true
                 }
-                let result = await carryOut(step, words: words, first: index == 0, moved: &moved, jumped: &jumped, patience: &patience, over: &over)
+                var result = await carryOut(step, words: words, first: index == 0, moved: &moved, jumped: &jumped, patience: &patience, over: &over)
                 guard !Task.isCancelled else { return false }
+                if result.ok, let openedName = result.openedApp, let extraGuide = knowledge.matchOpenedApp(openedName) {
+                    let sep = result.note.isEmpty ? "" : "\n"
+                    result = Outcome(
+                        step: result.step,
+                        ok: result.ok,
+                        note: result.note + sep + extraGuide,
+                        tapPoint: result.tapPoint,
+                        typedText: result.typedText,
+                        openedApp: result.openedApp
+                    )
+                }
                 outcomes.append(result)
                 return true
             }
             do {
-                onStepNote?(restarts > 0 ? "画面变动，重看…" : "第 \(turn + 1) 步思考中…")
-                for try await piece in try ask(history + (kept ? [] : [request]) + [picture], watch: restarts == 0) {
+                onStepNote?(restarts > 0 ? "画面变动，重看…" : (boostActive ? "深度思考破局中…" : "第 \(turn + 1) 步思考中…"))
+                for try await piece in try ask(history + (kept ? [] : [request]) + [picture], watch: restarts == 0, boostThinking: boostActive, allowTools: true) {
                     if let words = piece.text { text += words }
                     for call in piece.calls {
                         while steps.count <= call.index { steps.append(Step()) }
@@ -410,7 +679,10 @@ import Foundation
                 let refusal = error as? Refusal
                 onTrouble?("hands \(refusal?.status ?? (error as NSError).code)")
                 // Worth asking again. A refused key or used-up credit isn't.
-                if let refusal, [401, 402, 403].contains(refusal.status) || strikes > 8 { mayRejoin = false; onError?(refusal.fault); return }
+                if let refusal, [401, 402, 403].contains(refusal.status) || strikes > 8 {
+                    if !talked { tell(chinese ? "抱歉，服务连接异常，这次操作未能完成。" : "The service failed, so I couldn't finish.") }
+                    mayRejoin = false; onError?(refusal.fault); return
+                }
                 try? await Task.sleep(for: .milliseconds(300))
                 if steps.isEmpty { continue }
             }
@@ -425,9 +697,10 @@ import Foundation
             if turn == 0 { requests += 1; firsts.append((first == 0 ? now : first) - quietAt) } else if before > 0 { paces.append((first == 0 ? now : first) - before) }
             before = first == 0 ? now : first
             if steps.isEmpty {
-                // Plain words are an answer too.
-                history.append(["role": "assistant", "content": said.isEmpty ? "Done." : said])
-                if !said.isEmpty, !talked { tell(said) }
+                // Plain words are an answer too. Ensure every completed task gives a clear spoken reply.
+                let replyText = said.isEmpty ? (chinese ? VoicePacks.pick(.done).text : "Done.") : said
+                history.append(["role": "assistant", "content": replyText])
+                if !talked { tell(replyText) }
                 finished = true
                 return
             }
@@ -436,7 +709,8 @@ import Foundation
             }])
             for outcome in outcomes {
                 if outcome.step.name == "reply" { talked = true }
-                history.append(["role": "tool", "tool_call_id": outcome.step.id, "content": (outcome.ok ? "ok. " : "failed. ") + outcome.note])
+                let prefix = chinese ? (outcome.ok ? "成功。" : "失败。") : (outcome.ok ? "ok. " : "failed. ")
+                history.append(["role": "tool", "tool_call_id": outcome.step.id, "content": prefix + outcome.note])
             }
             if history.count > 160 { trim() }
             // An answer ends the request. A word on the way, sent with other steps, doesn't.
@@ -449,9 +723,71 @@ import Foundation
             }
             if patience > 0 { await change(within: patience) }
             actedAt = moved > 0 ? moved : nil
+
+            // 守卫判定：结合前后画面轮廓与执行结果，生成下一步纠偏建议 / 红圈 / 升档决策
+            let primary = outcomes.last(where: { OperationGuard.screenActionNames.contains($0.step.name) }) ?? outcomes.last
+            if let primary {
+                let screenChanged = (moved > 0 && changedAt >= moved) || (!beforeOutline.isEmpty && !seen.isEmpty && ScreenPatch.differs(beforeOutline, seen))
+                let report = guardState.recordStep(
+                    actionName: primary.step.name,
+                    tapPoint: primary.tapPoint,
+                    typedText: primary.typedText,
+                    toolSucceeded: primary.ok,
+                    screenChanged: screenChanged,
+                    afterOutline: seen
+                )
+                pendingWarnings = report.warnings
+                pendingMissedTap = report.missedTap
+                if report.shouldCloseout {
+                    closeoutReason = report.closeoutReason
+                    break
+                }
+            } else {
+                pendingWarnings = []
+                pendingMissedTap = nil
+            }
         }
+
+        // 收尾回合：达到步数上限或守卫安全网叫停，强制输出已查到的中文结果摘要
+        guard active, !Task.isCancelled else { return }
         finished = true
-        tell("That took too many steps, so I stopped.")
+        await closeout(
+            words: words,
+            reason: closeoutReason ?? "已达到单次任务步数上限（\(maxSteps) 步）",
+            chinese: chinese
+        )
+    }
+
+    /// 任务到达上限或守卫叫停后的纯文字收尾：禁止再点按屏幕，把已经看到的内容汇总汇报给用户。
+    private func closeout(words: String, reason: String, chinese: Bool) async {
+        onStepNote?("正在整理已有结果…")
+        let fallback = chinese ? "任务暂未完全完成（\(reason)），已停止继续操作。" : "Stopped after reaching the limit (\(reason))."
+        let prompt = chinese
+            ? "【任务收尾】\(reason)，现已停止继续操作手机。请直接用简洁中文回复用户：1) 说明目前已经完成或已经在屏幕上看到的具体信息；2) 简要说明卡在哪一步或哪些部分未能完成。不要尝试调用任何工具。"
+            : "Task stopped (\(reason)). Reply concisely in plain text with what you have already found or completed, and what remains unfinished. Do not call tools."
+        var message: [String: Any] = ["role": "user", "content": prompt]
+        if let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) {
+            let side = setup.tuning.side ?? 1024
+            if let photo = await Task.detached(priority: .userInitiated, operation: { ScreenPatch.photo(image, tall: side) }).value {
+                message = ["role": "user", "content": [
+                    ["type": "text", "text": prompt],
+                    ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]],
+                ] as [[String: Any]]]
+            }
+        }
+        var summary = ""
+        do {
+            for try await piece in try ask(history + [message], watch: false, boostThinking: false, allowTools: false) {
+                if let chunk = piece.text { summary += chunk }
+            }
+        } catch {
+            // 收尾网络异常时退回清晰中文兜底提示
+        }
+        let finalReply = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spokenReply = finalReply.isEmpty ? fallback : finalReply
+        history.append(["role": "assistant", "content": spokenReply])
+        if history.count > 160 { trim() }
+        tell(spokenReply)
     }
     /// Old requests go first, and a result never without its step.
     private func trim() {
@@ -462,13 +798,25 @@ import Foundation
     private func tell(_ words: String) {
         line.said(words, question: words.hasSuffix("?"))
         if SpeechChoice.aloud { noteSpoken(words) }
+        // 推荐模式下，每次 AI 汇报完后自动开启 12 秒连续追问窗（扣除本次播报预计时长，保证听完后有完整 12 秒可追问）。
+        if VoiceTriggerChoice.mode == .wakeFollowUp {
+            let speakDur = SpeechChoice.aloud
+                ? min(18.0, DoubaoEcho.containsCJK(words) ? Double(words.count) * 0.28 : 0.45 * Double(Self.words(words).count))
+                : 0
+            wakeGate.openFollowUp(at: now, duration: VoiceTriggerChoice.followUpSeconds + speakDur + 1.0)
+        }
         onAnswer?(String(words.prefix(2048)))
     }
 
     private func carryOut(_ step: Step, words: String, first: Bool, moved: inout Double, jumped: inout Bool, patience: inout Double, over: inout Bool) async -> Outcome {
         let known = ["tap", "scroll", "type_text", "open_app", "press", "drag", "wait", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
-        func outcome(_ ok: Bool, _ note: String = "") -> Outcome { Outcome(step: step, ok: ok, note: note) }
+        func outcome(_ ok: Bool, _ note: String = "", tap: CGPoint? = nil, typed: String? = nil, opened: String? = nil) -> Outcome {
+            Outcome(step: step, ok: ok, note: note, tapPoint: tap, typedText: typed, openedApp: opened)
+        }
+        let parsedArgs = (try? JSONSerialization.jsonObject(with: Data((step.arguments.isEmpty ? "{}" : step.arguments).utf8))) as? [String: Any]
+        let typedArg = (parsedArgs?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let openedArg = (parsedArgs?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         switch PhoneMove.read(step.name, step.arguments.isEmpty ? "{}" : step.arguments, size: hands.pixels ? shown?.size ?? (1000, 1000) : (1000, 1000), allowPaste: setup.provider == .doubao) {
         case .refused(let why):
             if step.name == "type_text" {
@@ -480,13 +828,17 @@ import Foundation
         case .reply(let text):
             tell(text)
             over = true
-            return outcome(true, "The owner got it.")
+            return outcome(true, setup.provider == .doubao ? "已传达给用户。" : "The owner got it.")
         case .confirm(let question):
             onStepNote?("等你确认…")
-            return outcome(true, await consent(question) ? "The owner allows it." : "The owner says no. Don't do it.")
+            let allowed = await consent(question)
+            if setup.provider == .doubao {
+                return outcome(true, allowed ? "用户已同意继续。" : "用户拒绝了此操作，请立即停止并勿执行。")
+            }
+            return outcome(true, allowed ? "The owner allows it." : "The owner says no. Don't do it.")
         case .hangUp(let quoted):
             if PhoneMove.farewell(quoted, heard: words), line.mayHangUp() { over = true; onHangup?(); return outcome(true) }
-            return outcome(false, "The owner didn't ask to end the call.")
+            return outcome(false, setup.provider == .doubao ? "用户并未要求结束通话。" : "The owner didn't ask to end the call.")
         case .look(let seconds):
             onStepNote?("等待页面加载…")
             patience = seconds; return outcome(true)
@@ -495,12 +847,24 @@ import Foundation
             timings.append("tap \(step.arguments)")
             #endif
             onStepNote?(String(format: "点击 %.0f,%.0f", x * 1000, y * 1000))
+            if let blocked = OperationGuard.systemOverlayBlockReason(
+                x: x, y: y, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
+            ) {
+                counters["overlay-blocked", default: 0] += 1
+                return outcome(false, blocked)
+            }
             if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why) }
             moved = now
-            return await deliver([.tap(x, y)]) ? outcome(true) : outcome(false, "The tap didn't arrive.")
+            return await deliver([.tap(x, y)]) ? outcome(true, tap: CGPoint(x: x, y: y)) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.")
         case .taps(let points):
             onStepNote?("连点 \(points.count) 次…")
             for (index, point) in points.enumerated() {
+                if let blocked = OperationGuard.systemOverlayBlockReason(
+                    x: point.x, y: point.y, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
+                ) {
+                    counters["overlay-blocked", default: 0] += 1
+                    return outcome(false, index == 0 ? blocked : "仅完成了前 \(index) 次点击。" + blocked)
+                }
                 if let why = outdated(point.x, point.y, first: first && index == 0) {
                     counters["moved", default: 0] += 1
                     return outcome(false, index == 0 ? why : "Only the first \(index) taps were done. " + why)
@@ -508,13 +872,31 @@ import Foundation
                 moved = now
                 guard await deliver([.tap(point.x, point.y)]) else { return outcome(false, "Only the first \(index) taps arrived.") }
             }
-            return outcome(true)
+            return outcome(true, tap: points.last)
         case .gestures(let gestures):
             var at = now
             let pasted = gestures.contains { if case .paste = $0 { return true }; return false }
             if step.name == "open_app" { onStepNote?("打开 App…") }
             else if pasted { onStepNote?("粘贴文字…") }
-            else if step.name == "scroll" { onStepNote?("滑动屏幕…") }
+            else if step.name == "scroll" {
+                let dir = (parsedArgs?["direction"] as? String ?? "").lowercased()
+                let amt = (parsedArgs?["amount"] as? String ?? "").lowercased()
+                let dirWord: String
+                switch dir {
+                case "down": dirWord = "向下"
+                case "up": dirWord = "向上"
+                case "left": dirWord = "向左"
+                case "right": dirWord = "向右"
+                default: dirWord = ""
+                }
+                let amtWord: String
+                switch amt {
+                case "page": amtWord = "翻整页"
+                case "little": amtWord = "微调"
+                default: amtWord = "翻半屏"
+                }
+                onStepNote?(dirWord.isEmpty ? "滑动屏幕…" : "\(dirWord)\(amtWord)…")
+            }
             else if step.name == "drag" { onStepNote?("拖动中…") }
             else { onStepNote?("执行操作…") }
             if gestures.contains(where: \.navigation) || pasted { jumped = true }
@@ -524,12 +906,18 @@ import Foundation
                 counters[ok ? "paste-ok" : "paste-fail", default: 0] += 1
             }
             if !ok {
+                if setup.provider == .doubao {
+                    return outcome(false, step.name == "open_app" ? "未找到该名称的 App，请尝试用搜索或换用桌面显示名。" : "手势未能送达屏幕。")
+                }
                 return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : "It didn't arrive.")
             }
             if pasted {
-                return outcome(true, "Pasted. Look at the new screen first: if an '允许粘贴' / 'Allow Paste' dialog appeared, tap the '允许粘贴' / 'Allow Paste' button; then verify the text appeared in the field before pressing Return or tapping Send.")
+                let note = setup.provider == .doubao
+                    ? "已粘贴文字。请先看新画面：若弹出「允许粘贴」系统框，直接点「允许粘贴」；确认文字已出现在输入框后再点发送或按回车。"
+                    : "Pasted. Look at the new screen first: if an '允许粘贴' / 'Allow Paste' dialog appeared, tap the '允许粘贴' / 'Allow Paste' button; then verify the text appeared in the field before pressing Return or tapping Send."
+                return outcome(true, note, typed: typedArg)
             }
-            return outcome(true)
+            return outcome(true, typed: step.name == "type_text" ? typedArg : nil, opened: step.name == "open_app" ? openedArg : nil)
         }
     }
 
@@ -588,6 +976,7 @@ import Foundation
     }
     private func settle(since: Double, least: Double, most: Double, rest: Double = 0.12) async {
         while active, !Task.isCancelled {
+            if !pendingSteers.isEmpty { return }
             let spent = now - since
             if spent >= most * slack { return }
             // A frame from before the step says nothing about after it.
@@ -601,23 +990,71 @@ import Foundation
     private func change(within seconds: Double) async {
         let start = now
         while active, !Task.isCancelled, now - start < seconds {
+            if !pendingSteers.isEmpty { return }
             if changedAt > start { await settle(since: changedAt, least: 0.15, most: 1); return }
             try? await Task.sleep(for: .milliseconds(30))
         }
     }
     /// `step` is when the last step was sent, if the picture is to show its result.
-    private func picture(after step: Double? = nil) async -> [String: Any]? {
+    private func picture(
+        after step: Double? = nil,
+        turn: Int = 0,
+        maxSteps: Int = 28,
+        goal: String = "",
+        warnings: [String] = [],
+        missedTap: CGPoint? = nil,
+        chinese: Bool = false
+    ) async -> [String: Any]? {
         guard let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) else { return nil }
         let view = view, side = setup.tuning.side ?? 1024
-        guard let photo = await Task.detached(priority: .userInitiated, operation: { ScreenPatch.photo(image, tall: side) }).value else { return nil }
+        guard let photo = await Task.detached(priority: .userInitiated, operation: {
+            ScreenPatch.photo(image, tall: side, mark: missedTap)
+        }).value else { return nil }
         shown = (image, view, (Double(photo.width), Double(photo.height)))
         counters["pictures", default: 0] += 1
+        let unchanged = step.map { changedAt < $0 } == true
+        let caption: String
+        if chinese {
+            var lines = [String]()
+            let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+            let goalShort = trimmedGoal.count > 42 ? String(trimmedGoal.prefix(41)) + "…" : trimmedGoal
+            let goalSuffix = goalShort.isEmpty ? "" : " · 目标：\(goalShort)"
+            lines.append("【当前状态】第 \(turn + 1)/\(maxSteps) 步 · \(Self.runtimeClock())\(goalSuffix)")
+            if let missedTap {
+                let mx = Int((missedTap.x * 1000).rounded())
+                let my = Int((missedTap.y * 1000).rounded())
+                lines.append("【点偏标注】图中红圈是你上一步点击但画面无变化的位置 (\(mx), \(my))，请据此微调坐标或更换操作方式。")
+            } else if unchanged {
+                lines.append("【画面反馈】上一步操作后画面没有变化，可能仍在加载、点偏或已滑到底。")
+            }
+            if !warnings.isEmpty {
+                lines.append("【纠偏提醒】" + warnings.joined(separator: "\n"))
+            }
+            lines.append(hands.pixels ? "当前屏幕（\(photo.width)×\(photo.height) 像素）：" : "当前屏幕：")
+            caption = lines.joined(separator: "\n")
+        } else {
+            var parts = [hands.pixels ? "The screen now, \(photo.width) by \(photo.height) pixels" : "The screen now"]
+            if unchanged { parts.append(". Nothing on it changed since your last step, so it may still be loading") }
+            if let missedTap {
+                parts.append(". The red crosshair marks your last tap at (\(Int((missedTap.x * 1000).rounded())), \(Int((missedTap.y * 1000).rounded()))) which had no effect")
+            }
+            var text = parts.joined() + ":"
+            if !warnings.isEmpty { text = warnings.joined(separator: "\n") + "\n" + text }
+            caption = text
+        }
         return ["role": "user", "content": [
-            ["type": "text", "text": (hands.pixels ? "The screen now, \(photo.width) by \(photo.height) pixels" : "The screen now")
-                + (step.map { changedAt < $0 } == true ? ". Nothing on it changed since your last step, so it may still be loading:" : ":")],
+            ["type": "text", "text": caption],
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]],
         ] as [[String: Any]]]
     }
+
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm E"
+        return f
+    }()
+    private static func runtimeClock() -> String { clockFormatter.string(from: Date()) }
 
     // MARK: Model
 
@@ -630,14 +1067,16 @@ import Foundation
 
     /// With `watch`, a screen that moves on ends this with `Moved`, so a new
     /// picture can go out at once instead of an answer to an old one.
-    private func ask(_ messages: [[String: Any]], watch: Bool) throws -> AsyncThrowingStream<Piece, Error> {
+    private func ask(_ messages: [[String: Any]], watch: Bool, boostThinking: Bool = false, allowTools: Bool = true) throws -> AsyncThrowingStream<Piece, Error> {
         var request = URLRequest(url: setup.provider.chatURL, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if setup.provider == .openRouter { request.setValue("Mobile Dive", forHTTPHeaderField: "X-Title") }
         request.networkServiceType = .responsiveData
-        request.httpBody = try JSONSerialization.data(withJSONObject: setup.body(messages, hands: hands, folds: capture?.pose?.folds == true))
+        request.httpBody = try JSONSerialization.data(
+            withJSONObject: setup.body(messages, hands: hands, folds: capture?.pose?.folds == true, boostThinking: boostThinking, allowTools: allowTools)
+        )
         let provider = setup.provider
         let looked = seen, started = now, sent = request
         return AsyncThrowingStream { feed in
@@ -869,7 +1308,11 @@ final class DoubaoEars: StreamingEars, @unchecked Sendable {
 
     func open() async throws {
         socket.resume()
-        let startFrame = try DoubaoASRProtocol.makeStartFrame(requestID: requestID, sequence: 1)
+        let startFrame = try DoubaoASRProtocol.makeStartFrame(
+            requestID: requestID,
+            sequence: 1,
+            hotwords: VoiceTriggerChoice.hotwords()
+        )
         do {
             try await socket.send(.data(startFrame))
         } catch {

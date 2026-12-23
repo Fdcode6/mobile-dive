@@ -9,12 +9,17 @@ extension RouterSetup {
         return hands
     }
     /// A whole request, the same for a call and for the test below.
-    func body(_ messages: [[String: Any]], hands: RouterModel, folds: Bool) -> [String: Any] {
-        var body = options(for: hands)
+    func body(_ messages: [[String: Any]], hands: RouterModel, folds: Bool, boostThinking: Bool = false, allowTools: Bool = true) -> [String: Any] {
+        var body = options(for: hands, boostThinking: boostThinking)
         let more = tuning.words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         body["messages"] = [["role": "system", "content": PhoneMove.manual(pixels: hands.pixels, folds: folds, chinese: provider == .doubao) + (more.isEmpty ? "" : "\nThe owner added: " + more)]] + messages
-        body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true, chinese: provider == .doubao).map { tool -> [String: Any] in
-            ["type": "function", "function": tool.filter { $0.key != "type" }]
+        if allowTools {
+            body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true, chinese: provider == .doubao).map { tool -> [String: Any] in
+                ["type": "function", "function": tool.filter { $0.key != "type" }]
+            }
+        } else {
+            body.removeValue(forKey: "tools")
+            body.removeValue(forKey: "tool_choice")
         }
         return body
     }

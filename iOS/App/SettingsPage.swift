@@ -61,6 +61,7 @@ struct SettingsPage: View {
                     action: AppSettings.notifications)
             }
             SettingsVoice()
+            SettingsMemory()
             SettingsQuickLaunch()
             if paired {
                 FlightSection(title: "排查与工具",
@@ -149,11 +150,227 @@ private struct Status: View {
 private struct SettingsVoice: View {
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
+    @AppStorage(VoiceTriggerChoice.modeKey) private var modeRaw = VoiceTriggerChoice.Mode.wakeStrict.rawValue
+    @AppStorage(VoiceTriggerChoice.wakeWordKey) private var savedWakeWord = VoiceTriggerChoice.defaultWakeWord
+    @AppStorage(VoiceTriggerChoice.chimeKey) private var chime = true
+    @State private var wakeInput = VoiceTriggerChoice.wakeWord
+    @FocusState private var wakeFocused: Bool
+
+    private var mode: VoiceTriggerChoice.Mode {
+        VoiceTriggerChoice.Mode(rawValue: modeRaw) ?? .wakeStrict
+    }
+    private var activeWakeWord: String {
+        VoiceTriggerChoice.sanitize(savedWakeWord)
+    }
+
     var body: some View {
-        FlightSection(title: "语音") {
+        FlightSection(
+            title: "语音与唤醒",
+            footer: mode == .freeTalk
+                ? "自由对话模式下无需喊名字，适合安静独处；若在嘈杂环境或刷视频时使用，建议切回唤醒词模式。"
+                : "干活期间喊「\(activeWakeWord)停」或「\(activeWakeWord)暂停」可立刻刹停；已内置无声调拼音同音匹配，自定义 2~4 字中文唤醒词同样精准。"
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    Image(systemName: "waveform.badge.mic")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(FlightPalette.action)
+                        .frame(width: 34, height: 34)
+                        .background(FlightPalette.actionSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("收音触发方式").font(.body.weight(.medium)).foregroundStyle(FlightPalette.ink)
+                        Text(modeSubtitle).font(.footnote).foregroundStyle(FlightPalette.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                VStack(spacing: 6) {
+                    ForEach(VoiceTriggerChoice.Mode.allCases) { option in
+                        let selected = option == mode
+                        Button {
+                            modeRaw = option.rawValue
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.body)
+                                    .foregroundStyle(selected ? FlightPalette.action : FlightPalette.quiet)
+                                Text(option.title)
+                                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(FlightPalette.ink)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(selected ? FlightPalette.actionSoft : FlightPalette.surface)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+
+            if mode != .freeTalk {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 14) {
+                        Image(systemName: "person.wave.2.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(FlightPalette.actionDeep)
+                            .frame(width: 34, height: 34)
+                            .background(FlightPalette.lilacSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("唤醒词设置").font(.body.weight(.medium)).foregroundStyle(FlightPalette.ink)
+                            Text("已接入豆包热词增强、句中截断防杂音与近音纠错")
+                                .font(.caption)
+                                .foregroundStyle(FlightPalette.detail)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    // 内置 5 个高辨识度预设唤醒词（一键点选，自带专属纠错表）
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(VoiceTriggerChoice.presets, id: \.self) { preset in
+                                let picked = activeWakeWord == preset
+                                Button {
+                                    wakeFocused = false
+                                    wakeInput = preset
+                                    savedWakeWord = preset
+                                } label: {
+                                    Text(preset)
+                                        .font(.subheadline.weight(picked ? .semibold : .regular))
+                                        .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(picked ? FlightPalette.actionSoft : FlightPalette.surface)
+                                        )
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("自定义")
+                            .font(.subheadline)
+                            .foregroundStyle(FlightPalette.detail)
+                        TextField("输入 2~6 字唤醒词", text: $wakeInput)
+                            .font(.subheadline.weight(.semibold))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($wakeFocused)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(FlightPalette.surface))
+                            .onSubmit { commitWakeWord() }
+                            .onChange(of: wakeFocused) { _, isFocused in
+                                if !isFocused { commitWakeWord() }
+                            }
+                            .accessibilityIdentifier("settings.wakeword")
+                        if wakeFocused {
+                            Button("确定") {
+                                commitWakeWord()
+                                wakeFocused = false
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(FlightPalette.action)
+                        }
+                    }
+
+                    Text("当前生效：「\(activeWakeWord)」（重新开始语音操控后同步更新云端热词）")
+                        .font(.caption)
+                        .foregroundStyle(FlightPalette.detail)
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 12)
+            }
+
+            Switch(title: "指令提示音", note: "唤醒、收到指令与刹停时播放轻提示音与震动", icon: "bell.badge.waveform.fill", hue: .sky, on: $chime)
             SpeakSwitch()
             if speaks {
-                Switch(title: "播报时保持收音", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
+                Switch(title: "播报时保持收音", note: "开启后外放也支持叫名打断（已增强防误触过滤）", icon: "ear.fill", hue: .rose, on: $listens)
+            }
+        }
+    }
+
+    private var modeSubtitle: String {
+        switch mode {
+        case .wakeStrict: return "喊「\(activeWakeWord)」后 12 秒内说指令，收到即落锁，下次需重新叫名"
+        case .wakeFollowUp: return "平时喊「\(activeWakeWord)」触发，汇报完 12 秒内可顺口追问，收到即落锁"
+        case .freeTalk: return "无需喊名字，随时说话直接执行（适合安静独处）"
+        }
+    }
+
+    private func commitWakeWord() {
+        let sanitized = VoiceTriggerChoice.sanitize(wakeInput)
+        savedWakeWord = sanitized
+        wakeInput = sanitized
+    }
+}
+
+private struct SettingsMemory: View {
+    @State private var memory = UserMemory.text
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        FlightSection(
+            title: "个人偏好记忆",
+            footer: "每次语音操控开局会自动参考这里的习惯信息（仅保存在本机）。若与你当场说的话冲突，始终以当场指令为准。"
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .topLeading) {
+                    if memory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("例如：常用邮箱是 QQ 邮箱；点咖啡默认冰美式少冰；收货地址默认选公司")
+                            .font(.subheadline)
+                            .foregroundStyle(FlightPalette.detail.opacity(0.75))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 8)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $memory)
+                        .font(.subheadline)
+                        .foregroundStyle(FlightPalette.ink)
+                        .focused($focused)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 74, maxHeight: 132)
+                        .accessibilityIdentifier("settings.memory")
+                }
+                HStack(spacing: 12) {
+                    Text("\(memory.count) / \(UserMemory.maxCharacters)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(FlightPalette.detail)
+                    Spacer()
+                    if !memory.isEmpty {
+                        Button("清空") {
+                            memory = ""
+                            UserMemory.text = ""
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(FlightPalette.danger)
+                    }
+                    if focused {
+                        Button("完成") { focused = false }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(FlightPalette.action)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .onChange(of: memory) { _, next in
+                if next.count > UserMemory.maxCharacters {
+                    memory = String(next.prefix(UserMemory.maxCharacters))
+                }
+                UserMemory.text = memory
             }
         }
     }

@@ -8,6 +8,11 @@ protocol VoiceInput: AnyObject {
 }
 extension SoloAudio: VoiceInput {}
 
+/// 语音交互轻提示音类型：唤醒确认、收到指令开干、刹停确认。
+enum VoiceChimeKind: Sendable {
+    case wake, ack, stop
+}
+
 /// Whoever is on the other end of a call. FlightLive owns the phone and the
 /// sharing, and decides whether a step reaches the screen. A call only asks.
 @MainActor protocol PhoneCall: AnyObject {
@@ -29,6 +34,8 @@ extension SoloAudio: VoiceInput {}
     var onConnected: (() async throws -> Void)? { get set }
     var onAnswer: ((String) -> Void)? { get set }
     var onCue: ((String) -> Void)? { get set }
+    var onChime: ((VoiceChimeKind) -> Void)? { get set }
+    var onInterruptSpeech: (() -> Void)? { get set }
     var onHeard: ((String, Bool) -> Void)? { get set }
     var onWorking: ((Bool) -> Void)? { get set }
     var onStepNote: ((String) -> Void)? { get set }
@@ -62,6 +69,8 @@ extension PhoneCall {
     func setPaused(_ paused: Bool) {}
     func noteSpoken(_ text: String) {}
     var onCue: ((String) -> Void)? { get { nil } set {} }
+    var onChime: ((VoiceChimeKind) -> Void)? { get { nil } set {} }
+    var onInterruptSpeech: (() -> Void)? { get { nil } set {} }
     var onHeard: ((String, Bool) -> Void)? { get { nil } set {} }
     var onWorking: ((Bool) -> Void)? { get { nil } set {} }
     var onStepNote: ((String) -> Void)? { get { nil } set {} }

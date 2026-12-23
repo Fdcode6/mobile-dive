@@ -61,6 +61,15 @@ import Foundation
         }
     }
 
+    /// 丢弃未定稿的临时用户识别草稿（例如被唤醒词守卫忽略的环境杂音，避免界面残留“识别中...”）。
+    func discardUserDraft() {
+        guard let id = activeUserID, let idx = entries.lastIndex(where: { $0.id == id }) else { return }
+        if entries[idx].isDraft {
+            entries.remove(at: idx)
+        }
+        activeUserID = nil
+    }
+
     /// 用户说完一句（或手动发送文字），定稿用户气泡并准备下一条 AI 回复槽位。
     func commitUser(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)

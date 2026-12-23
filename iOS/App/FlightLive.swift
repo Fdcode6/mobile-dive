@@ -675,10 +675,24 @@ import AVFAudio
         }
         service.onHeard={ [weak self] words,isFinal in
             guard let self,self.ticket==id else {return}
-            // 用户一开口就立刻打断当前 AI 播报，专心听完再执行。
+            if isFinal {
+                if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.history.discardUserDraft()
+                } else {
+                    self.history.commitUser(words)
+                }
+            } else {
+                self.history.updateUserDraft(words)
+            }
+            if !words.isEmpty { self.island.updateHeard(words,final:isFinal) }
+        }
+        service.onInterruptSpeech={ [weak self] in
+            guard let self,self.ticket==id else {return}
             if self.voice.talking { self.voice.stop() }
-            if isFinal { self.history.commitUser(words) } else { self.history.updateUserDraft(words) }
-            self.island.updateHeard(words,final:isFinal)
+        }
+        service.onChime={ [weak self] kind in
+            guard let self,self.ticket==id else {return}
+            self.voice.chime(kind)
         }
         service.onWorking={ [weak self] busy in
             guard let self,self.ticket==id else {return}
@@ -697,6 +711,7 @@ import AVFAudio
         }
         service.onCue={ [weak self] words in
             guard let self,self.ticket==id else {return}
+            self.island.updateReply(words)
             self.speak(words)
         }
         service.onStep={ [weak self] event in
@@ -799,7 +814,15 @@ import AVFAudio
                 phase = .live;status=""
                 session.changeView(revision,after:departed)
                 session.arm()
-                if self.brain.isDoubao { self.speak("好了，请说") }
+                if self.brain.isDoubao {
+                    // 开场播报命中内置 Vivi 2.0 预生成语音（0ms 瞬时播报，且不含唤醒词避免被回声过滤器误拦）。
+                    let greeting: String
+                    switch VoiceTriggerChoice.mode {
+                    case .wakeStrict: greeting = VoicePacks.pick(.ready).text
+                    case .wakeFollowUp, .freeTalk: greeting = "好了，请说"
+                    }
+                    self.speak(greeting)
+                }
                 Task { await self.desk.showControls(paused: false) }
                 audit("live")
                 supervise(id)

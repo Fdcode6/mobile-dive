@@ -4,6 +4,6 @@ cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/doubao-checks.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 swiftc -parse-as-library -lz \
-  iOS/App/{LaunchName,Channel,FlightPolicy,PhoneMove,RouterSetup,RouterModels,DoubaoProtocol,ChatHistory}.swift \
+  iOS/App/{LaunchName,Channel,FlightPolicy,PhoneMove,RouterSetup,RouterModels,DoubaoProtocol,ChatHistory,ScreenPatch,OperationGuard,AppKnowledge,WakeWordEngine}.swift \
   Tests/Flight/DoubaoChecks.swift -o "$work/doubao"
 "$work/doubao"
