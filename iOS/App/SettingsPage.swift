@@ -61,6 +61,7 @@ struct SettingsPage: View {
                     action: AppSettings.notifications)
             }
             SettingsVoice()
+            SettingsQuickLaunch()
             if paired {
                 FlightSection(title: "排查与工具",
                     footer: "检查时会启用临时本地 VPN，可能会短暂断开你的其他 VPN，不会共享屏幕或发起通话。") {
@@ -154,6 +155,46 @@ private struct SettingsVoice: View {
             if speaks {
                 Switch(title: "播报时保持收音", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
             }
+        }
+    }
+}
+
+private struct SettingsQuickLaunch: View {
+    @Environment(\.openURL) private var openURL
+    @State private var showGuide = false
+    var body: some View {
+        FlightSection(
+            title: "快捷启动",
+            footer: "直接喊“嘿 Siri，启动小白助手”；想自定义唤醒词，在“快捷指令 → 所有快捷指令”新建并搜“小白助手”，改名为任意口令即可。"
+        ) {
+            Button {
+                if let url = URL(string: "shortcuts://") { openURL(url) }
+            } label: {
+                FlightRow(
+                    title: "Siri 与快捷指令",
+                    note: "打开“快捷指令”查看或自定义唤醒词",
+                    icon: "command",
+                    hue: .sky
+                ) { RowArrow(leaves: true) }
+            }
+            .buttonStyle(RowButton())
+            .accessibilityIdentifier("flight.shortcuts")
+
+            DisclosureGroup(isExpanded: $showGuide) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("1. 控制中心 / 锁屏：下拉控制中心点左上角“+” → 添加控制 → 搜“小白助手”，放一颗一键开关。")
+                    Text("2. 轻点背面（折叠屏推荐）：先在“快捷指令”新建一条“启动或结束小白助手”，再到系统“设置 → 辅助功能 → 触控 → 轻点背面”绑定，任意界面敲两下机背即可唤起。")
+                    Text("3. 暂停秒恢复：通话中长按灵动岛点“暂停”，30 分钟内点“继续”无需重开屏幕共享。")
+                }
+            } label: {
+                FlightRow(
+                    title: "控制中心与轻点背面",
+                    note: "在任意 App 里一键唤起小白助手",
+                    icon: "hand.tap",
+                    hue: .mint
+                )
+            }
+            .disclosureGroupStyle(FlightDisclosure())
         }
     }
 }

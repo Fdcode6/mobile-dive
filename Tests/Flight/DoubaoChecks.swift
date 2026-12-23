@@ -148,6 +148,18 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("ascii mode still refuses CJK")
         }
 
+        // 11.5 Positive Chinese prompt & foldable split-pane scroll(x, y) support
+        let cnPrompt = PhoneMove.manual(pixels: false, folds: true, chinese: true)
+        precondition(cnPrompt.contains("小白助手") && cnPrompt.contains("清理通知栏") && cnPrompt.contains("左右分栏界面"), "chinese foldable prompt")
+        let cnTools = PhoneMove.tools(pixels: false, chains: false, chinese: true)
+        let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
+        let scrollProps = (scrollTool?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
+        precondition(scrollProps?["x"] != nil && scrollProps?["y"] != nil, "scroll tool exposes both x and y")
+        guard case .gestures(let leftPaneScroll) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half","x":220,"y":500}"#) else {
+            preconditionFailure("split-pane scroll")
+        }
+        precondition(leftPaneScroll.count == 1, "left pane scroll gesture parsed")
+
         // 12. ChatHistory single-timeline persistence, steps, delete, trim, export, clear
         let hist = ChatHistory(persist: false)
         hist.updateUserDraft("打开")

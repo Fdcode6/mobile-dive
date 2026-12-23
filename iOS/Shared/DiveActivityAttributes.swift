@@ -28,6 +28,9 @@ struct DiveActivityAttributes: ActivityAttributes {
 enum DiveControlSignal {
     static let togglePause = "com.fight.mobiledive.togglePause" as CFString
     static let stopSession = "com.fight.mobiledive.stopSession" as CFString
+    static let startOrStop = "com.fight.mobiledive.startOrStop" as CFString
+
+    @MainActor static var onStartOrStopRequested: (() -> Void)?
 
     static func post(_ name: CFString) {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
@@ -35,10 +38,27 @@ enum DiveControlSignal {
     }
 }
 
+/// 控制中心 / 锁屏按钮专用：一键拉起主 App 并启动（或结束）小白助手语音操控。
+struct OpenXiaobaiControlIntent: AppIntent {
+    static var title: LocalizedStringResource = "启动或结束小白助手"
+    static var description = IntentDescription("从控制中心或锁屏一键启动小白助手；通话中再次点击则结束。")
+    static var openAppWhenRun: Bool = true
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        await MainActor.run {
+            DiveControlSignal.onStartOrStopRequested?()
+        }
+        DiveControlSignal.post(DiveControlSignal.startOrStop)
+        return .result()
+    }
+}
+
 /// 灵动岛展开面板里的「暂停 / 继续」按钮（不拉起主 App，后台直接生效）。
 struct TogglePauseDiveIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "暂停或继续小白助手"
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
         DiveControlSignal.post(DiveControlSignal.togglePause)

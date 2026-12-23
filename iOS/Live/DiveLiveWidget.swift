@@ -6,6 +6,20 @@ import WidgetKit
 @main struct DiveLiveWidgetBundle: WidgetBundle {
     var body: some Widget {
         DiveLiveActivityWidget()
+        XiaobaiControlWidget()
+    }
+}
+
+/// 控制中心 / 锁屏一键按钮：随时拉起或结束「小白助手」语音操控。
+struct XiaobaiControlWidget: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.fight.mobiledive.control.start") {
+            ControlWidgetButton(action: OpenXiaobaiControlIntent()) {
+                Label("小白助手", systemImage: "mic.fill")
+            }
+        }
+        .displayName("小白助手")
+        .description("一键启动或结束小白助手语音操控")
     }
 }
 

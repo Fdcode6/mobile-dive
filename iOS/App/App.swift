@@ -4,6 +4,9 @@ import SwiftUI
     @StateObject private var check = FlightModel()
     @StateObject private var live = FlightLive()
     @ObservedObject private var language = LanguageStore.shared
+    init() {
+        DiveShortcuts.updateAppShortcutParameters()
+    }
     @ViewBuilder private var root: some View {
         #if DEBUG
         if let kind = SelfCheck.requested { SelfCheckView(kind: kind, model: check, live: live) }

@@ -24,6 +24,8 @@ struct HelpPage: View {
                 HelpStep(number: 3, title: "灵动岛控制", words: "长按灵动岛可暂停、继续或结束；2 分钟无指令自动暂停待机。")
             }
             FlightSection(title: "常见问题") {
+                HelpTopic(title: "快捷启动（Siri / 控制中心 / 轻点背面）", icon: "command", hue: .mint,
+                    words: "可直接喊“嘿 Siri，启动小白助手”或“暂停小白助手”；下拉控制中心点“+”搜“小白助手”可放一键开关；在“快捷指令 → 所有快捷指令”新建动作并改名，即可自定义任意唤醒词，或绑定到系统“轻点背面”双击唤起。")
                 HelpTopic(title: "外放打断", icon: "waveform", hue: .rose,
                     words: "播报时直接说“停下 / 等一下”或下新指令即可打断；噪杂环境可在“设置 → 语音”关闭播报时收音。")
                 HelpTopic(title: "数据与隐私", icon: "eye.fill", hue: .lilac,

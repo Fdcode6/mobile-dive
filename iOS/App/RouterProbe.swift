@@ -13,7 +13,7 @@ extension RouterSetup {
         var body = options(for: hands)
         let more = tuning.words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         body["messages"] = [["role": "system", "content": PhoneMove.manual(pixels: hands.pixels, folds: folds, chinese: provider == .doubao) + (more.isEmpty ? "" : "\nThe owner added: " + more)]] + messages
-        body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true).map { tool -> [String: Any] in
+        body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true, chinese: provider == .doubao).map { tool -> [String: Any] in
             ["type": "function", "function": tool.filter { $0.key != "type" }]
         }
         return body

@@ -77,7 +77,7 @@ import Foundation
         } else {
             state.mode = .listening
             state.compactLabel = "聆听"
-            state.detailState = "正在聆听 · Mobile Dive"
+            state.detailState = "正在聆听 · 小白助手"
         }
         schedulePush(immediate: true)
     }
@@ -98,7 +98,7 @@ import Foundation
         } else {
             state.mode = .listening
             state.compactLabel = "聆听"
-            state.detailState = "正在聆听 · Mobile Dive"
+            state.detailState = "正在聆听 · 小白助手"
         }
         schedulePush(immediate: true)
     }
@@ -164,6 +164,9 @@ import Foundation
     private static func installDarwinObserversIfNeeded() {
         guard !observersInstalled else { return }
         observersInstalled = true
+        DiveControlSignal.onStartOrStopRequested = {
+            CallRequest.shared.ask()
+        }
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(
             center,
@@ -182,6 +185,16 @@ import Foundation
                 Task { @MainActor in LiveIsland.current?.onStop?() }
             },
             DiveControlSignal.stopSession,
+            nil,
+            .deliverImmediately
+        )
+        CFNotificationCenterAddObserver(
+            center,
+            nil,
+            { _, _, _, _, _ in
+                Task { @MainActor in CallRequest.shared.ask() }
+            },
+            DiveControlSignal.startOrStop,
             nil,
             .deliverImmediately
         )
