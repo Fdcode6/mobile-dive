@@ -430,12 +430,21 @@ private struct SettingsMemory: View {
 
 private struct SettingsQuickLaunch: View {
     @Environment(\.openURL) private var openURL
+    @AppStorage(ControlVPN.key) private var switchVPN = ControlVPN.defaultValue
     @State private var showGuide = false
     var body: some View {
         FlightSection(
             title: "快捷启动",
-            footer: "直接喊“嘿 Siri，启动小白助手”；想自定义唤醒词，在“快捷指令 → 所有快捷指令”新建并搜“小白助手”，改名为任意口令即可。"
+            footer: "现在可直接在控制中心一键启停「小白助手」（无需切离当前 App，自动同步灵动岛状态）；也可喊“嘿 Siri，启动小白助手”。"
         ) {
+            Switch(
+                title: "控制中心自动接管 VPN",
+                note: "从控制中心启动时，自动临时切换其他正在运行的 VPN",
+                icon: "network",
+                hue: .mint,
+                on: $switchVPN
+            )
+
             Button {
                 if let url = URL(string: "shortcuts://") { openURL(url) }
             } label: {
@@ -451,16 +460,16 @@ private struct SettingsQuickLaunch: View {
 
             DisclosureGroup(isExpanded: $showGuide) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("1. 控制中心 / 锁屏：下拉控制中心点左上角“+” → 添加控制 → 搜“小白助手”，放一颗一键开关。")
+                    Text("1. 控制中心原地启动（推荐）：下拉控制中心点左上角“+” → 添加控制 → 搜“小白助手”。以后在任意 App 里下拉点一下就能原地弹出屏幕共享并直接开聊，再点一次结束。")
                     Text("2. 轻点背面（折叠屏推荐）：先在“快捷指令”新建一条“启动或结束小白助手”，再到系统“设置 → 辅助功能 → 触控 → 轻点背面”绑定，任意界面敲两下机背即可唤起。")
                     Text("3. 暂停秒恢复：通话中长按灵动岛点“暂停”，30 分钟内点“继续”无需重开屏幕共享。")
                 }
             } label: {
                 FlightRow(
                     title: "控制中心与轻点背面",
-                    note: "在任意 App 里一键唤起小白助手",
-                    icon: "hand.tap",
-                    hue: .mint
+                    note: "不离开当前 App，一键原地唤起小白助手",
+                    icon: "switch.2",
+                    hue: .lilac
                 )
             }
             .disclosureGroupStyle(FlightDisclosure())

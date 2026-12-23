@@ -1,8 +1,8 @@
 import SwiftUI
 
 @main struct FlightApp: App {
-    @StateObject private var check = FlightModel()
-    @StateObject private var live = FlightLive()
+    @StateObject private var check = ControlHost.setup
+    @StateObject private var live = ControlHost.live
     @ObservedObject private var language = LanguageStore.shared
     init() {
         DiveShortcuts.updateAppShortcutParameters()
@@ -21,6 +21,9 @@ import SwiftUI
                 .environment(\.locale, language.locale)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) {
                     _ in live.foreground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    live.controls.publish()
                 }
                 .onReceive(
                     NotificationCenter.default.publisher(

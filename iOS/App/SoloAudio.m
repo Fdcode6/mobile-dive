@@ -2,7 +2,8 @@
 #import "SoloAudio.h"
 #import <mach/mach_time.h>
 
-enum { Rate = 48000, Packet = Rate / 100, Capacity = Packet * 12 };
+// Keep a 333 ms capture burst plus some headroom for pending packets.
+enum { Rate = 48000, Packet = Rate / 100, Capacity = Packet * 48 };
 
 // A GCD capture queue can migrate between threads. WebRTC's audio device
 // requires one stable delivery thread, even on successive recording starts.
@@ -49,7 +50,10 @@ enum { Rate = 48000, Packet = Rate / 100, Capacity = Packet * 12 };
     if (!enabled || !recording || stopped || !deliver || !pcm.length) return;
     if (pcm.length % sizeof(int16_t)) { status = kAudio_ParamError; return; }
     const double now = NSProcessInfo.processInfo.systemUptime;
-    if (count && now - lastPush > 0.2) {
+    // A 333 ms buffer leaves a fraction of one 10 ms packet. Keep that
+    // tail for the next buffer without extending the lifetime of a backlog.
+    const double expiry = count < Packet ? 0.5 : 0.2;
+    if (count && now - lastPush > expiry) {
         dropped += count;
         count = head = 0;
     }

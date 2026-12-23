@@ -17,7 +17,7 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
     SUPPORTS_MACCATALYST: NO
     MARKETING_VERSION: '1.0'
-    CURRENT_PROJECT_VERSION: 27
+    CURRENT_PROJECT_VERSION: 29
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
 targets:
@@ -29,7 +29,6 @@ targets:
       base:
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.fight.mobiledive
-        CODE_SIGN_ENTITLEMENTS: Flight.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT"
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)"
@@ -43,9 +42,17 @@ targets:
         # Named as an input so that it runs after the copy, also when rebuilding.
         inputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/FluidAudio_LuxTtsG2pResources.bundle]
         script: rm -rf "$SCRIPT_INPUT_FILE_0"
+    entitlements:
+      path: MobileDive.entitlements
+      properties:
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"
+          - "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).widget"
     info:
       path: Info.plist
       properties:
+        DiveControlGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).widget
         CFBundleDisplayName: 小白助手
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -115,16 +122,18 @@ targets:
         CFBundleDisplayName: 小白助手灵动岛
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
+        DiveControlGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.fight.mobiledive.widget
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT DIVE_CONTROL_EXTENSION"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
     dependencies:
+      - sdk: Security.framework
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: ActivityKit.framework

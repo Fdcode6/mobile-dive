@@ -27,7 +27,18 @@ import Foundation
         }
         return idle(connection)
     }
-    func start(service:UInt16=FlightPort.usual) async throws {
+    enum Launch {case app, control(allowSwitch:Bool)}
+
+    /// After the picker is approved, test whether an existing VPN can carry
+    /// our connection while ScreenCaptureKit obtains its first samples. Never
+    /// switch profiles until both samples are available.
+    private var loopback: Task<Bool,Never>?
+    func checkExistingRoute() {
+        guard loopback == nil, LoopbackProbe.hasVPN() else {return}
+        loopback=Task {await LoopbackProbe.returns()}
+    }
+
+    func start(service:UInt16=FlightPort.usual,launch:Launch = .app) async throws {
         // A previous stop may have completed while iOS had us suspended.
         // Never replace a live session or disturb a different provider.
         if let prior=session {
@@ -46,9 +57,23 @@ import Foundation
             }
             try Task.checkCancellation()
             displaced=LoopbackProbe.hasVPN()
-            if displaced,await LoopbackProbe.returns() {
-                shared=true;displaced=false
-                return
+            if displaced {
+                let returns:Bool
+                if let loopback {returns=await loopback.value}
+                else {returns=await LoopbackProbe.returns()}
+                self.loopback=nil
+                if returns {
+                    shared=true;displaced=false
+                    return
+                }
+            }
+            try Task.checkCancellation()
+            // A control may re-enable our previously approved profile when
+            // the owner allows switching. Only the visible app can create it.
+            if case .control(let allowSwitch)=launch {
+                guard !displaced || allowSwitch else {throw FlightFault.occupied}
+                guard let current,!current.isOnDemandEnabled,current.isEnabled || allowSwitch
+                else {throw FlightFault.vpnPermission}
             }
             if let current {manager=current}
             else {
@@ -72,18 +97,43 @@ import Foundation
         try Task.checkCancellation()
         guard let connection=manager.connection as? NETunnelProviderSession else {throw FlightFault.vpnStart}
         session=connection
+        // Register before startTunnel so a fast connection cannot race the
+        // observer. A missed notification only delays us until the next tick.
+        let (updates,signal)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        let observer=NotificationCenter.default.addObserver(forName:.NEVPNStatusDidChange,
+            object:connection,queue:nil) { _ in signal.yield(()) }
+        let timer=Task {
+            for _ in 0..<48 {
+                do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+                signal.yield(())
+            }
+            signal.finish()
+        }
+        defer {
+            timer.cancel()
+            NotificationCenter.default.removeObserver(observer)
+            signal.finish()
+        }
+        let began=ContinuousClock.now
         do {try connection.startTunnel(options:["session":UUID().uuidString as NSString,"service":NSNumber(value:service)])}
         catch {throw FlightFault.vpnStart.traced(Self.describe(error))}
-        for round in 0..<80 {
+        signal.yield(())
+        for await _ in updates {
             try Task.checkCancellation()
             if connection.status == .connected {
-                try await Task.sleep(for:.milliseconds(350))
+                #if DIVE_FLIGHT
+                // The provider answers only after its route and packet reader
+                // are installed. A status transition alone isn't sufficient.
+                let ready=await progress() >= 0
+                try Task.checkCancellation()
                 guard connection.status == .connected else {throw FlightFault.vpnLost}
+                if !ready {continue}
+                #endif
                 return
             }
-            if round>8 && Self.idle(connection) {break}
-            try await Task.sleep(for:.milliseconds(150))
+            if ContinuousClock.now-began >= .milliseconds(1350), Self.idle(connection) {break}
         }
+        try Task.checkCancellation()
         throw FlightFault.vpnStart.traced(await Self.reason(connection))
     }
     /// Apple's error domain and number, never its text.
@@ -100,6 +150,8 @@ import Foundation
     }
     func requestStop() { session?.stopVPNTunnel() }
     func close() async ->Bool {
+        loopback?.cancel()
+        loopback=nil
         guard let connection=session else {return true}
         connection.stopVPNTunnel()
         guard await Self.settle(connection) else {return false}

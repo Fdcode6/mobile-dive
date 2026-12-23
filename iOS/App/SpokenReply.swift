@@ -12,6 +12,7 @@ import UIKit
 /// unless its owner chose to pause the microphone until it has finished.
 @MainActor final class SpokenReply {
     private var synthesizer = SpokenReply.fresh()
+    private var systemSpeech = false
     private let microphone: MicRoute
     private var voices = [String: AVSpeechSynthesisVoice]()
     private var turn: Task<Void, Never>?
@@ -29,11 +30,19 @@ import UIKit
     init(_ microphone: MicRoute) {
         self.microphone = microphone
     }
-    private static func fresh() -> AVSpeechSynthesizer {
+    private static func fresh(systemSpeech: Bool = false) -> AVSpeechSynthesizer {
         let next = AVSpeechSynthesizer()
         // The call's own audio session, so the microphone keeps its settings.
-        next.usesApplicationAudioSession = true
+        next.usesApplicationAudioSession = !systemSpeech
         return next
+    }
+    @discardableResult func begin(systemSpeech: Bool) -> Bool {
+        if self.systemSpeech != systemSpeech {
+            self.systemSpeech = systemSpeech
+            synthesizer = Self.fresh(systemSpeech: systemSpeech)
+        }
+        prepare()
+        return !systemSpeech && engine?.isRunning == true && player?.isPlaying == true
     }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     /// An answer is being read out. Never longer than any voice needs.
@@ -45,19 +54,29 @@ import UIKit
         return !outputs.isEmpty && outputs.allSatisfy { [.headphones, .bluetoothHFP, .bluetoothLE].contains($0) }
     }
 
-    /// Call this while the app is in front, at the start of a call and on every
-    /// return to it. A phone call or new headphones can stop the sound.
+    /// Called when playback becomes available and again after interruptions.
     func prepare() {
-        guard (SpeechChoice.aloud || VoiceTriggerChoice.chimeEnabled), engine?.isRunning != true else { return }
+        guard !systemSpeech, (SpeechChoice.aloud || VoiceTriggerChoice.chimeEnabled),
+              engine?.isRunning != true || player?.isPlaying != true else { return }
         // A stopped engine can restart and still play nothing. Use a new one.
+        chimePlayer?.stop()
+        engine?.stop()
+        engine = nil
+        player = nil
+        chimePlayer = nil
         let engine = AVAudioEngine(), player = AVAudioPlayerNode(), chimePlayer = AVAudioPlayerNode()
         engine.attach(player)
         engine.attach(chimePlayer)
-        engine.connect(player, to: engine.mainMixerNode, format: Self.sound)
-        engine.connect(chimePlayer, to: engine.mainMixerNode, format: Self.sound)
-        guard (try? engine.start()) != nil else { return }
-        player.play()
-        chimePlayer.play()
+        do {
+            try engine.connectNode(player, to: engine.mainMixerNode, format: Self.sound)
+            try engine.connectNode(chimePlayer, to: engine.mainMixerNode, format: Self.sound)
+            try engine.start()
+            try player.playAudio()
+            try chimePlayer.playAudio()
+        } catch {
+            engine.stop()
+            return
+        }
         self.engine = engine
         self.player = player
         self.chimePlayer = chimePlayer
@@ -128,14 +147,17 @@ import UIKit
     func say(_ text: String) {
         guard SpeechChoice.aloud else { return }
         prepare()
-        guard engine?.isRunning == true else { onSpoken?("no sound from behind another app"); return }
+        if !systemSpeech && (engine?.isRunning != true || player?.isPlaying != true) {
+            begin(systemSpeech: true)
+        }
         // An answer that grew carries on. A new one replaces the old.
         let more = speaking && !voiced.isEmpty && text.hasPrefix(voiced)
         let words = (more ? String(text.dropFirst(voiced.count)) : text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         turn?.cancel()
         if !more { hush() }
-        let inEar = Self.inEar, open = inEar || SpeechChoice.open
+        // A system-managed voice may be using a different output route.
+        let inEar = !systemSpeech && Self.inEar, open = inEar || SpeechChoice.open
         microphone.speaking(muted: !open)
         // Asked, not told, when it ends. A missed callback would leave
         // Skydive deaf for the rest of the call.
@@ -144,12 +166,12 @@ import UIKit
             let start = now, language = Self.language(of: words)
             var usedCloud = false
             var thought = 0.0
-            if let localPack = VoicePacks.localSamples(matching: words), !localPack.isEmpty {
+            if !systemSpeech, let localPack = VoicePacks.localSamples(matching: words), !localPack.isEmpty {
                 // 命中内置豆包 Vivi 2.0 预生成语音：0ms 瞬时本地播放，零网络等待！
                 voiced = text
                 play(localPack)
                 usedCloud = true
-            } else if Brain.chosen.isDoubao && DoubaoVault.hasSpeech {
+            } else if !systemSpeech, Brain.chosen.isDoubao && DoubaoVault.hasSpeech {
                 let firstChunk = Double.infinity
                 var firstLatency = firstChunk
                 voiced = text
@@ -162,12 +184,14 @@ import UIKit
                 guard !Task.isCancelled else { return }
             }
             let sound: [Float]?
-            if usedCloud {
+            if usedCloud || systemSpeech {
                 sound = nil
             } else {
                 sound = await BetterVoice.shared.sound(for: words, language: language)
                 guard !Task.isCancelled else { return }
                 thought = now - start
+            }
+            if !usedCloud {
                 if let sound { play(sound) } else {
                     let utterance = AVSpeechUtterance(string: words)
                     utterance.voice = voice(for: language)
@@ -199,13 +223,13 @@ import UIKit
         if now < until {
             until = 0
             player?.stop()
-            player?.play()
+            try? player?.playAudio()
         }
         if synthesizer.isSpeaking {
             // One that is cut off and spoken to again can claim to be
             // speaking for good. Start over with another.
             synthesizer.stopSpeaking(at: .immediate)
-            synthesizer = Self.fresh()
+            synthesizer = Self.fresh(systemSpeech: systemSpeech)
         }
     }
     private func play(_ sound: [Float]) {

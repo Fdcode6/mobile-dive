@@ -219,7 +219,7 @@ struct LiveView: View {
             model.checkConnection()
         }
         .onChange(of: CallRequest.shared.asked != nil && scene == .active, initial: true) { _, waiting in
-            if waiting, CallRequest.shared.take() { Task { await pressed() } }
+            if waiting, let action = CallRequest.shared.take() { Task { await pressed(action) } }
         }
         .onChange(of: model.supportStep) { _, step in
             if step == .offer { completedSetup = false }
@@ -1014,8 +1014,12 @@ struct LiveView: View {
         return f.string(from: date)
     }
 
-    private func pressed() async {
-        if live { model.stop(); return }
+    private func pressed(_ action: CallRequest.Action = .toggle) async {
+        if live {
+            if action == .toggle { model.stop() }
+            return
+        }
+        guard model.phase == .idle else { return }
         afterSettings = nil
         route = nil
         showDoubaoSheet = false

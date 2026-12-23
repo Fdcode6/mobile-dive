@@ -14,6 +14,7 @@ final class Report {
 }
 @MainActor final class Route {var connected=true,renewals=0;func progress()async->Int{renewals+=1;return 0}}
 struct Voice {var talking=false}
+@MainActor final class Controls {var renewals=0;func publish(renewal:Bool){renewals+=1}}
 enum PairStore {static func read()throws->Data{Data()}}
 enum FlightPort {static let usual:UInt16=49152;static func remembered()->UInt16? {58104}}
 class Feed {
@@ -42,7 +43,7 @@ class Feed {
     var lastApp:String?,stranger:Int32?,stuck=false,switches=0
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
-    var ask:Int?,voice=Voice(),level:Float=0,askedAt=0.0,renewedAt=0.0
+    var ask:Int?,voice=Voice(),controls=Controls(),level:Float=0,askedAt=0.0,renewedAt=0.0
     var userPaused=false,pausedAt=0.0
     func pause(){userPaused=true;pausedAt=now}
     /// The clock moves in steps, and says when the call paused from quiet.
@@ -131,7 +132,7 @@ class Feed {
         }
         precondition(expiredAt==QuietLimit.pausedSeconds)
         for _ in 0..<200 where t.tunnel!.renewals<30 {try await Task.sleep(for:.milliseconds(5))}
-        precondition(t.tunnel!.renewals==30)
+        precondition(t.tunnel!.renewals==30 && t.controls.renewals>=30)
         t.tunnel!.renewals=0
         precondition(t.quiet(from:0,to:10_800){t.session?.busyAt=($0/100).rounded(.down)*100}==nil && !t.userPaused)
         // One renewal a minute for three hours.

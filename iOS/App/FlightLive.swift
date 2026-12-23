@@ -27,7 +27,11 @@ import AVFAudio
     }
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
-    @Published private(set) var phase=SoloPhase.idle
+    @Published private(set) var phase=SoloPhase.idle {
+        didSet {
+            controls.update(phase, checking: checking)
+        }
+    }
     @Published private(set) var userPaused=false
     @Published private(set) var liveStep=""
     @Published private(set) var working=false
@@ -78,6 +82,11 @@ import AVFAudio
     private var call:Task<Void,Never>?
     private var monitor:Task<Void,Never>?
     private var watchdog:Task<Void,Never>?
+    let controls = CallControlSync()
+    fileprivate private(set) var closing: Task<Void, Never>?
+    private var pickerTime = UIBackgroundTaskIdentifier.invalid
+    private var frontWatch: Task<Void, Never>?
+    private var frontGate = ControlFrontGate()
     private var launched=0.0, started=0.0, lastContext=0.0,changed=0.0
     private var lastAudit=0.0
     private var pid:Int32=0
@@ -294,14 +303,14 @@ import AVFAudio
         fresh();prepared=true
         begin(test:true,prepare:true)
     }
-    private func begin(test:Bool,prepare:Bool=false){
-        let id=UUID(),route=RecoveryTunnel(),control=FlightDriver(),path=FlightPath()
+    private func begin(test:Bool,prepare:Bool=false,fromControl:Bool=false,path:FlightPath?=nil){
+        let id=UUID(),route=RecoveryTunnel(),control=FlightDriver(),path=path ?? FlightPath()
         ticket=id;tunnel=route;driver=control;link=path
         checking=test;checked=false;restoreData=false
         preparing=prepare;installedHere=false
         if test {readyForLogin=false}
         supportStep = prepare ? .checking : .idle
-        path.mark(prepare ? "prepare" : (test ? "check":"start"))
+        path.mark(fromControl ? "control" : (prepare ? "prepare" : (test ? "check":"start")))
         networkPrompt = .none
         stopOfflineCue()
         phase = .waking;status="正在启动本地控制通道…";fault=nil;lastAnswer=nil
@@ -318,6 +327,7 @@ import AVFAudio
                 self.tick(id)
             }
         }
+        if fromControl {askFirst(id,path:path);return}
         let opener=FlightConnector(route:route,driver:control,path:path,host:.init(
             check:{[weak self] in guard let self else {throw CancellationError()};try self.check(id)},
             waitActive:{[weak self] in try await self?.waitActive(id,limit:$0)},
@@ -374,6 +384,7 @@ import AVFAudio
                     if pose==nil {pose=await ready.readPose()}
                     if let pose,pose.folds {path.fact("Screens",pose.note)}
                     try check(id)
+                    if app.applicationState != .active {try await waitActive(id,limit:6)}
                     Task {await ready.prepare()}
                     path.mark("picker")
                     present(id)
@@ -625,39 +636,89 @@ import AVFAudio
         }
         throw FlightFault.panelOpen
     }
-    private func present(_ id:UUID){
+    private func present(_ id:UUID,fromControl:Bool=false){
         let service=dial(), sound=microphone
         sound.use(service.voice)
         let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil}){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
+        if fromControl {
+            screen.onPicker={ [weak self,weak service] in
+                guard let self,self.ticket==id else {return}
+                self.link?.mark("picker-request")
+                if let rtc=service as? PhoneSession {
+                    rtc.onStartup={ [weak self] step in
+                        if self?.ticket==id {self?.link?.mark(step)}
+                    }
+                    rtc.prepareOffer()
+                }
+            }
+            screen.onApproval={ [weak self] in
+                guard let self,self.ticket==id,self.phase == .sharing else {throw CancellationError()}
+                self.link?.mark("approved")
+                try self.island.startFromControl { [weak self] in
+                    if self?.ticket==id {self?.stop()}
+                }
+                self.prepareControlLink(id)
+            }
+            if SpeechChoice.aloud || VoiceTriggerChoice.chimeEnabled {
+                let prepared=screen.prepareControlPlayback { voice.begin(systemSpeech:false) }
+                link?.mark(prepared ? "voice-output-ready":"voice-output-unavailable")
+            }
+        }
         screen.onEnd={ [weak self] failure in
             guard let self,self.ticket==id else {return}
+            if let (step,code)=self.capture?.failure {self.link?.mark(step.rawValue,note:String(code))}
+            if failure != nil,self.phase == .sharing,self.capture?.systemSpeech==true {
+                self.link?.mark("system-media-failed")
+            }
             self.finish(failure.map{.session($0)},code:failure==nil ? "share-ended":"capture-error")
         }
         screen.onReady={ [weak self,weak service,weak screen] in
             guard let self,self.ticket==id,let service,let screen else {return}
-            self.phase = .connecting;self.status="Tap outside the sharing panel to continue."
-            self.voice.prepare()
+            self.phase = .connecting;self.status=fromControl ? "正在连接…" : "Tap outside the sharing panel to continue."
+            self.endPickerTime()
+            if screen.systemSpeech {self.link?.mark("system-speech")}
+            self.voice.begin(systemSpeech:screen.systemSpeech)
+            self.link?.mark("media-ready")
             self.audit("sharing")
             self.call=Task{
                 do {
-                    try await self.waitActive(id,limit:36)
+                    if fromControl {
+                        try await self.openFromControl(id)
+                    } else {
+                        try await self.waitActive(id,limit:36)
+                        try self.check(id)
+                        guard let control=self.driver,let path=self.link,self.tunnel?.connected==true else {throw FlightFault.vpnLost}
+                        try await self.verifyFront(id,control:control,path:path)
+                        await self.followFold(id,driver:control)
+                        guard self.app.applicationState == .active else {throw CancellationError()}
+                        self.status="Keep Mobile Dive open."
+                    }
                     try self.check(id)
-                    guard let control=self.driver,let path=self.link,self.tunnel?.connected==true else {throw FlightFault.vpnLost}
-                    try await self.verifyFront(id,control:control,path:path)
-                    await self.followFold(id,driver:control)
-                    guard self.app.applicationState == .active else {throw CancellationError()}
-                    path.mark("pre-service")
-                    self.status="Keep Mobile Dive open."
+                    self.link?.mark("pre-service")
                     self.audit("connecting")
                     try await service.connect(account:self.account,capture:screen,earlier:nil)
                 } catch is CancellationError {if self.ticket==id {self.stop()}}
-                catch {self.dropped(id,service,self.readable(error),code:self.knownPhase=="opening-home" ? "home-failed":"service-failed")}
+                catch {
+                    let failure=self.readable(error)
+                    let code=self.knownPhase=="opening-home" ? "home-failed" :
+                        (fromControl && self.knownPhase != "connecting" ? "control-failed":"service-failed")
+                    self.dropped(id,service,failure,code:code)
+                }
             }
         }
         wire(service,id)
         service.onConnected={ [weak self] in
             guard let self else {throw CancellationError()}
+            if fromControl {
+                try self.checkControl(id)
+                self.link?.mark("channel-open")
+                self.frontWatch?.cancel()
+                self.frontWatch=nil
+                let top=try await self.controlFront(id)
+                try self.activate(id,top:top,after:self.now)
+                return
+            }
             try await self.home(id)
         }
         audit("picker")
@@ -790,7 +851,7 @@ import AVFAudio
     }
     private func home(_ id:UUID)async throws {
         try check(id)
-        guard let driver,let capture,let session,phase == .connecting else {throw CancellationError()}
+        guard let driver,let capture,session != nil,phase == .connecting else {throw CancellationError()}
         if app.applicationState != .active {try await waitActive(id,limit:6)}
         guard capture.latestFrame != nil,now-capture.lastAudioAt<2 else {throw FlightFault.noMedia}
         // ActivityKit 必须趁 App 还在前台时启动，切到桌面后在后台持续实时更新。
@@ -806,30 +867,40 @@ import AVFAudio
             if app.applicationState == .background,now-departed>0.55,capture.lastFrameAt>departed,
                let front=await driver.current(),front.valid,let top=front.pid,
                top != ProcessInfo.processInfo.processIdentifier,
-               capture.latestFrame != nil,now-capture.lastAudioAt<1.6 {
-                try check(id)
-                recovery.restored();recoveryCount=0
-                userPaused=false;pausedAt=0
-                pid=top;revision=1;changed=departed;lastContext=now;started=now;lineUp=now;askedAt=now;renewedAt=now
-                phase = .live;status=""
-                session.changeView(revision,after:departed)
-                session.arm()
-                if self.brain.isDoubao {
-                    // 开场播报命中内置 Vivi 2.0 预生成语音（0ms 瞬时播报，且不含唤醒词避免被回声过滤器误拦）。
-                    let greeting: String
-                    switch VoiceTriggerChoice.mode {
-                    case .wakeStrict: greeting = VoicePacks.pick(.ready).text
-                    case .wakeFollowUp, .freeTalk: greeting = "好了，请说"
-                    }
-                    self.speak(greeting)
-                }
-                Task { await self.desk.showControls(paused: false) }
-                audit("live")
-                supervise(id)
+               capture.latestFrame != nil,now-capture.lastAudioAt<1.6,app.applicationState == .background {
+                try activate(id,top:top,after:departed)
                 return
             }
         }
         throw FlightFault.home
+    }
+    private func activate(_ id:UUID,top:Int32,after boundary:Double)throws {
+        try check(id)
+        guard let session,let capture,phase == .connecting,app.applicationState == .background,
+              top>0,top != ProcessInfo.processInfo.processIdentifier else {throw CancellationError()}
+        guard tunnel?.connected==true else {throw FlightFault.vpnLost}
+        guard capture.latestFrame != nil,now-capture.lastAudioAt<1.6 else {throw FlightFault.noMedia}
+        recovery.restored();recoveryCount=0
+        userPaused=false;pausedAt=0
+        pid=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
+        askedAt=now;renewedAt=now
+        phase = .live;status=""
+        island.markConnected()
+        session.changeView(revision,after:boundary)
+        session.arm()
+        if self.brain.isDoubao {
+            // 开场播报命中内置 Vivi 2.0 预生成语音（0ms 瞬时播报，且不含唤醒词避免被回声过滤器误拦）。
+            let greeting: String
+            switch VoiceTriggerChoice.mode {
+            case .wakeStrict: greeting = VoicePacks.pick(.ready).text
+            case .wakeFollowUp, .freeTalk: greeting = "好了，请说"
+            }
+            self.speak(greeting)
+        }
+        Task { await self.desk.showControls(paused: false) }
+        link?.mark("live")
+        audit("live")
+        supervise(id)
     }
     private func ready(_ id:UUID)->Bool {
         mediaReady(id) && !recovery.paused
@@ -928,6 +999,7 @@ import AVFAudio
     private func forgotten()->Bool {
         if now-renewedAt>=60 {
             renewedAt=now
+            controls.publish(renewal:true)
             Task {_=await tunnel?.progress()}
         }
         if userPaused {
@@ -1011,6 +1083,10 @@ import AVFAudio
     func stop(){follow=nil;tries=9;finish(nil,code:"stopped")}
     private func finish(_ reason:FlightFault?,code:String){
         guard phase != .idle && phase != .stopping else {return}
+        let grace=app.beginBackgroundTask(withName:"Close local control")
+        endPickerTime()
+        frontWatch?.cancel()
+        frontWatch=nil
         if !checking {
             let message = code=="quiet" ? L("The call ended after 30 minutes of standby.") : reason?.message
             notices.finish(message)
@@ -1019,7 +1095,6 @@ import AVFAudio
         stopOfflineCue()
         history.finalizeSession()
         voice.finish()
-        island.stop()
         ticket=UUID()
         app.isIdleTimerDisabled=false
         phase = .stopping
@@ -1028,7 +1103,7 @@ import AVFAudio
             path?.fact("Call","\(Int(now-started)) s · \(taps) taps · \(switches) app switches · \(session?.errors ?? 0) Skydive errors")
         }
         if let shared=capture?.note {path?.fact("Shared picture",shared)}
-        path?.mark(code)
+        path?.mark(code,note:reason?.label)
         let restore=restoreData
         let oldDriver=driver,route=tunnel,screen=capture
         let next=follow,test=checking,install=preparing
@@ -1043,9 +1118,22 @@ import AVFAudio
         audit(code)
         session?.close();session=nil
         screen?.onReady=nil;screen?.onEnd=nil
-        let grace=app.beginBackgroundTask(withName:"Close local control")
-        Task { @MainActor in
+        let cleanup = Task { @MainActor in
+            defer {
+                closing = nil
+                let confirmation = controls.pending
+                let ended = ticket
+                Task { [self] in
+                    await confirmation?.value
+                    if !test, ticket == ended, phase == .idle, controls.awaitingIdle {
+                        path?.mark(CallControl.idleWasRead() ? "control-idle-read" : "control-idle-pending")
+                    }
+                    path?.close()
+                    if grace != .invalid { app.endBackgroundTask(grace) }
+                }
+            }
             await screen?.stop()
+            await island.stopAsync()
             await oldDriver?.close()
             let off=await route?.close() ?? true
             path?.mark(off ? "closed":"vpn-check")
@@ -1061,7 +1149,6 @@ import AVFAudio
                 if next == .retry {try? await Task.sleep(for:.milliseconds(700*tries))}
                 if phase == .stopping,app.applicationState == .active,tries<9 {
                     kept?.mark("again",note:problem?.label);kept?.close()
-                    if grace != .invalid {app.endBackgroundTask(grace)}
                     link=nil;level=0;pending=false;phase = .idle
                     begin(test:next == .start ? false:next == .prepare ? true:test,prepare:next == .prepare || (next == .retry && install))
                     return
@@ -1071,13 +1158,171 @@ import AVFAudio
             // The owner already agreed to the download. Let Try again resume it.
             supportStep = supportStep == .offer || (preparing && problem?.fix == .prepare) ? .offer : .idle
             link=nil;checking=false;preparing=false
-            if grace != .invalid {app.endBackgroundTask(grace)}
             level=0;pending=false;phase = .idle;signedIn=connected
             explain(problem,path:kept)
-            kept?.close()
             if fault != nil {lastAnswer=nil;checked=false}
             if !off {supportStep = .idle;readyForLogin=false}
         }
+        closing = cleanup
+    }
+}
+
+/// 统一承载前台窗口与控制中心后台入口的单一宿主，避免冷启动时重复创建实例。
+@MainActor enum ControlHost {
+    static let setup=FlightModel()
+    static let live=FlightLive()
+
+    static func press(_ target:CallDestination) async throws {
+        let received=ProcessInfo.processInfo.systemUptime
+        guard target != .refresh, target == live.controls.state.action else {
+            if let closing = live.closing { await closing.value }
+            else { live.controls.publish() }
+            return
+        }
+        if target == .stop {
+            _=CallRequest.shared.take()
+            live.stop()
+            await live.closing?.value
+            return
+        }
+        guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing else {return}
+        guard UIApplication.shared.applicationState == .background else {
+            CallRequest.shared.ask(.start)
+            return
+        }
+        do {
+            guard !setup.repairSuggested else {throw FlightFault.pairSaved}
+            try await live.startFromControl(received:received)
+        } catch let fault as FlightFault {
+            live.tell(fault == .microphone ? fault.message : "请先打开「小白助手」完成配对与配置。")
+            throw fault
+        }
+    }
+}
+
+extension FlightLive {
+    fileprivate func tell(_ words:String){notices.finish(words)}
+    fileprivate func startFromControl(received:Double) async throws {
+        try Task.checkCancellation()
+        guard phase == .idle,!signingIn,app.applicationState == .background,
+              app.isProtectedDataAvailable else {throw CancellationError()}
+        account.restoreIfNeeded()
+        signedIn=connected
+        guard PairStore.present,!needsPairing else {throw FlightFault.pairSaved}
+        guard signedIn,supportStep == .idle,UserDefaults.standard.bool(forKey:"flight.completedSetup")
+        else {throw FlightFault.session("请先在「小白助手」内完成首次配置，再从控制中心一键启动。")}
+        guard AVAudioApplication.shared.recordPermission == .granted else {throw FlightFault.microphone}
+        fresh()
+        begin(test:false,fromControl:true,path:FlightPath(start:received))
+        let id=ticket,screen=capture
+        do {
+            await screen?.startApprovedCapture()
+            try Task.checkCancellation()
+            if ticket != id {
+                await screen?.stop()
+                await closing?.value
+            }
+        } catch {
+            if ticket==id {stop()}
+            await screen?.stop()
+            await closing?.value
+            throw error
+        }
+    }
+
+    /// 先弹出屏幕共享确认框，用户取消时完全不触碰现有 VPN。
+    private func askFirst(_ id:UUID,path:FlightPath){
+        frontGate=ControlFrontGate()
+        pickerTime=app.beginBackgroundTask(withName:"Request screen sharing") { [weak self] in
+            guard let self,self.ticket==id,self.phase == .sharing else {return}
+            self.finish(.session("屏幕共享确认面板停留超时，请重新触发。"),code:"picker-expired")
+        }
+        guard pickerTime != .invalid else {finish(.setupTimeout,code:"picker-unavailable");return}
+        path.mark("control-picker")
+        present(id,fromControl:true)
+    }
+
+    private func endPickerTime(){
+        guard pickerTime != .invalid else {return}
+        app.endBackgroundTask(pickerTime)
+        pickerTime = .invalid
+    }
+
+    private func checkControl(_ id:UUID)throws {
+        try check(id)
+        guard phase == .connecting,app.applicationState == .background else {throw CancellationError()}
+        guard let capture,capture.latestFrame != nil,capture.lastAudioAt>0,
+              now-capture.lastAudioAt<2 else {throw FlightFault.noMedia}
+    }
+
+    /// 共享获批后并行探测当前 VPN 是否支持本地回环（只读，不切换配置）。
+    private func prepareControlLink(_ id:UUID) {
+        guard let route=tunnel,let control=driver,let path=link else {return}
+        route.checkExistingRoute()
+        connector=FlightConnector(route:route,driver:control,path:path,host:.init(
+            check:{[weak self] in guard let self else {throw CancellationError()};try self.checkControl(id)},
+            waitActive:{_ in throw FlightFault.panelOpen},say:{_ in}))
+    }
+
+    /// 收到共享画面与麦克风双轨后，再按设置启动/接管本地控制 VPN。
+    private func openFromControl(_ id:UUID) async throws {
+        try checkControl(id)
+        guard let route=tunnel,let control=driver,let path=link,let opener=connector else {throw CancellationError()}
+        let data=try PairStore.read()
+        path.mark("route-start")
+        try await route.start(service:FlightPort.remembered() ?? FlightPort.usual,
+                              launch:.control(allowSwitch:ControlVPN.maySwitch()))
+        try checkControl(id)
+        path.mark("route-up")
+        (session as? PhoneSession)?.gatherCandidates()
+        try await opener.open(data,allowRecovery:false)
+        try checkControl(id)
+        audit("connected")
+        async let pose=control.readPose()
+        let state=await control.support()
+        try checkControl(id)
+        path.mark(state.stage)
+        guard state == .ready else {
+            throw state.fault(afterInstall:false) ?? FlightFault.session("请先打开「小白助手」完成设备控制组件准备。")
+        }
+        Task {await control.prepare()}
+        if let pose=await pose,pose.folds {
+            try checkControl(id)
+            capture?.follow(pose)
+            path.fact("Screens",pose.note)
+        }
+        _=try await controlFront(id)
+        frontGate=ControlFrontGate()
+        frontWatch=Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    guard let self,self.ticket==id else {return}
+                    _=try await self.sampleFront(id,driver:control)
+                    try await Task.sleep(for:.milliseconds(100))
+                }
+            } catch {
+                if !Task.isCancelled,self?.ticket==id {self?.frontGate=ControlFrontGate()}
+            }
+        }
+    }
+
+    private func sampleFront(_ id:UUID,driver:FlightDriver) async throws -> Int32? {
+        try checkControl(id)
+        let front=await driver.current(budget:1500)
+        try checkControl(id)
+        guard tunnel?.connected==true else {throw FlightFault.vpnLost}
+        return frontGate.sample(front?.valid == true ? front?.pid:nil,at:now)
+    }
+
+    private func controlFront(_ id:UUID) async throws -> Int32 {
+        guard let driver else {throw CancellationError()}
+        let end=now+6
+        while now<end {
+            if let top=try await sampleFront(id,driver:driver),
+               let frame=capture?.latestFrame,ScreenFrame.hasContrast(frame) {return top}
+            try await Task.sleep(for:.milliseconds(95))
+        }
+        throw FlightFault.foreground
     }
 }
 

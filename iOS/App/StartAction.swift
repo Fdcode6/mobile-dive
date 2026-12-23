@@ -64,12 +64,18 @@ struct DiveShortcuts: AppShortcutsProvider {
 
 /// 承接快捷指令、Siri 或控制中心按钮触发的启动请求（App 刚冷启动时也能可靠送达）。
 @MainActor @Observable final class CallRequest {
+    enum Action { case toggle, start }
     static let shared = CallRequest()
     private(set) var asked: ContinuousClock.Instant?
-    func ask() { asked = .now }
+    private var action: Action = .toggle
+    func ask(_ action: Action = .toggle) {
+        self.action = action
+        asked = .now
+    }
     /// 每次触发只消费一次，忽略超过 10 秒的旧请求。
-    func take() -> Bool {
+    func take() -> Action? {
         defer { asked = nil }
-        return asked.map { .now - $0 < .seconds(10) } ?? false
+        guard let asked, .now - asked < .seconds(10) else { return nil }
+        return action
     }
 }

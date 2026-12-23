@@ -10,16 +10,27 @@ import WidgetKit
     }
 }
 
-/// 控制中心 / 锁屏一键按钮：随时拉起或结束「小白助手」语音操控。
+/// 控制中心 / 锁屏一键按钮：不离开当前 App，直接拉起或结束「小白助手」语音操控，并实时同步状态。
 struct XiaobaiControlWidget: ControlWidget {
+    struct Provider: ControlValueProvider {
+        var previewValue: CallControl { .idle }
+        func currentValue() async throws -> CallControl { .read() }
+    }
+
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.fight.mobiledive.control.start") {
-            ControlWidgetButton(action: OpenXiaobaiControlIntent()) {
-                Label("小白助手", systemImage: "mic.fill")
+        StaticControlConfiguration(kind: CallControl.kind, provider: Provider()) { phase in
+            ControlWidgetButton(action: DiveControlIntent(phase.action)) {
+                switch phase {
+                case .idle: Label("启动小白助手", systemImage: "mic.fill")
+                case .starting: Label("取消启动", systemImage: "xmark.circle.fill")
+                case .live: Label("停止小白助手", systemImage: "stop.circle.fill")
+                case .stopping: Label("正在结束…", systemImage: "hourglass")
+                }
             }
+            .tint(phase == .stopping ? .orange : phase == .live ? .red : .blue)
         }
         .displayName("小白助手")
-        .description("一键启动或结束小白助手语音操控")
+        .description("在任意 App 中通过控制中心一键启动或结束小白助手")
     }
 }
 

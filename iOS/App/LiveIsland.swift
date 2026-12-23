@@ -10,6 +10,7 @@ import Foundation
     var onStop: (() -> Void)?
 
     private var activity: Activity<DiveActivityAttributes>?
+    private var observation: Task<Void, Never>?
     private var state = DiveActivityAttributes.ContentState(
         mode: .listening,
         compactLabel: "聆听",
@@ -50,6 +51,54 @@ import Foundation
         let content = ActivityContent(state: initial, staleDate: nil)
         activity = try? Activity.request(attributes: attributes, content: content, pushType: nil)
         lastPush = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// 控制中心后台发起通话时，通过 LiveActivityIntent 权限启动灵动岛，并监听用户手动划掉事件。
+    func startFromControl(onDismiss: @escaping @MainActor () -> Void) throws {
+        pendingPush?.cancel()
+        pendingPush = nil
+        observation?.cancel()
+        observation = nil
+        state = DiveActivityAttributes.ContentState(
+            mode: .working,
+            compactLabel: "连接",
+            detailState: "连接中 · 小白助手",
+            heard: "控制中心已触发",
+            reply: "正在连接通道…"
+        )
+        let oldActivities = Activity<DiveActivityAttributes>.activities
+        if !oldActivities.isEmpty {
+            Task {
+                for old in oldActivities {
+                    await old.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+        }
+        let attributes = DiveActivityAttributes(startedAt: Date())
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(90))
+        let created = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        activity = created
+        lastPush = ProcessInfo.processInfo.systemUptime
+        observation = Task { [weak self] in
+            for await status in created.activityStateUpdates {
+                guard !Task.isCancelled, self?.activity?.id == created.id else { return }
+                if status == .dismissed || status == .ended {
+                    onDismiss()
+                    return
+                }
+            }
+        }
+    }
+
+    func markConnected() {
+        state = DiveActivityAttributes.ContentState(
+            mode: .listening,
+            compactLabel: "聆听",
+            detailState: "正在聆听 · 小白助手",
+            heard: "等待开口…",
+            reply: "准备就绪"
+        )
+        schedulePush(immediate: true)
     }
 
     func updateHeard(_ text: String, final: Bool) {
@@ -106,6 +155,8 @@ import Foundation
     func stop() {
         pendingPush?.cancel()
         pendingPush = nil
+        observation?.cancel()
+        observation = nil
         let target = activity
         activity = nil
         let all = Activity<DiveActivityAttributes>.activities
@@ -116,6 +167,22 @@ import Foundation
             for item in all where item.id != target?.id {
                 await item.end(nil, dismissalPolicy: .immediate)
             }
+        }
+    }
+
+    func stopAsync() async {
+        pendingPush?.cancel()
+        pendingPush = nil
+        observation?.cancel()
+        observation = nil
+        let target = activity
+        activity = nil
+        let all = Activity<DiveActivityAttributes>.activities
+        if let target {
+            await target.end(nil, dismissalPolicy: .immediate)
+        }
+        for item in all where item.id != target?.id {
+            await item.end(nil, dismissalPolicy: .immediate)
         }
     }
 

@@ -48,7 +48,22 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     }
 
     func dataChannelDidChangeState(_ channel: RTCDataChannel) {
+        if channel.readyState == .open { opening.continuation.finish() }
         if channel.readyState == .closed { finish() }
+    }
+
+    private let opening = AsyncStream<Void>.makeStream()
+    func waitForOpen(_ channel: RTCDataChannel) async throws {
+        let timeout = Task { [opening] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            opening.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        if channel.readyState == .connecting {
+            for await _ in opening.stream { break }
+        }
+        try Task.checkCancellation()
+        guard channel.readyState == .open else { throw GlideError("Skydive couldn’t connect. Check your connection and try again.") }
     }
 
     func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
@@ -58,7 +73,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         if case .dropped = sink.yield(event) { finish() }
     }
 
-    func finish() { lock.withLock { ended = true }; sink.finish() }
+    func finish() { lock.withLock { ended = true }; opening.continuation.finish(); sink.finish() }
 }
 
 
@@ -147,7 +162,21 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         let sdp: String
     }
 
-    private func offer() async throws -> Offer {
+    private var preparing:Task<Offer,Error>?
+    private let routeReady = AsyncStream<Void>.makeStream()
+    var onStartup: ((String) -> Void)?
+
+    /// Build the local offer with the microphone disabled. Wait for the
+    /// final route before gathering ICE candidates. Only connect() may send it.
+    func prepareOffer() {
+        guard preparing == nil, peer == nil else {return}
+        preparing=Task {try await self.offer(waitForRoute:true)}
+    }
+
+    func gatherCandidates() { routeReady.continuation.finish() }
+
+    private func offer(waitForRoute:Bool=false) async throws -> Offer {
+        try Task.checkCancellation()
         _ = Self.ssl
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
@@ -183,16 +212,26 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         data.delegate = listener
         let offer = try await pc.offer(for: constraints)
         try Task.checkCancellation()
+        if waitForRoute {
+            onStartup?("local-offer")
+            for await _ in routeReady.stream {break}
+            try Task.checkCancellation()
+        }
         try await pc.setLocalDescription(offer)
         for _ in 0..<150 where pc.iceGatheringState != .complete {
             try await Task.sleep(for: .milliseconds(20))
         }
         try Task.checkCancellation()
+        onStartup?("ice-ready")
         return Offer(peer: pc, source: source, capturer: capturer, channel: data, events: listener,
                      screen: tx, sdp: pc.localDescription?.sdp ?? offer.sdp)
     }
 
     func close() {
+        preparing?.cancel()
+        preparing=nil
+        routeReady.continuation.finish()
+        onStartup=nil
         active=false
         later?.cancel()
         later=nil
@@ -222,20 +261,22 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
     var mayRejoin:Bool {![ServiceTrouble.Kind.usage,.access,.setup].contains(trouble?.what.kind ?? .other)}
 
     func connect(account:GlideAccount, capture:PhoneCapture, earlier:String?=nil) async throws {
-        let local = try await offer()
+        let local:Offer
+        if let preparing {
+            local=try await preparing.value
+            self.preparing=nil
+        } else {local=try await offer()}
+        try Task.checkCancellation()
         let pc=local.peer
         let w=Int(capture.size.width)/2*2, h=Int(capture.size.height)/2*2
         guard w>0, h>w || (h>0 && capture.pose?.folds == true) else {throw GlideError("Keep your iPhone upright.")}
         cursor=PilotCursor(width:w,height:h)
+        onStartup?("service-request")
         let sdp=try await account.answer(local.sdp,width:w,height:h,folds:capture.pose?.folds == true,earlier:earlier)
         try Task.checkCancellation()
+        onStartup?("service-answer")
         try await pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:sdp))
-        for _ in 0..<600 where local.channel.readyState != .open {
-            guard local.channel.readyState != .closed else {break}
-            try await Task.sleep(for:.milliseconds(25))
-        }
-        try Task.checkCancellation()
-        guard local.channel.readyState == .open else {throw GlideError("Skydive couldn’t connect. Check your connection and try again.")}
+        try await local.events.waitForOpen(local.channel)
         let params=local.screen.sender.parameters
         params.degradationPreference=NSNumber(value:RTCDegradationPreference.maintainResolution.rawValue)
         // WebRTC starts at 0.3 Mbps and stays near 2, so a new screen took up
@@ -432,7 +473,7 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         }
         var fragments=[String]()
         let entryView=scene.view
-        for update in actions {
+        for (index,update) in actions.enumerated() {
             try Task.checkCancellation()
             guard let id=update["command_id"] as? String, !id.isEmpty, id.utf8.count<1024 else {throw GlideError("Please start a new session.")}
             if let earlier=receipts[id] {try report(earlier);continue}
@@ -515,7 +556,19 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
             if !ok {
                 counters["fail-"+kind+"-"+cause,default:0]+=1
                 if kind != "confirm" && kind != "move" && cause != "checking" && cause != "waiting" {onStep?(.failed)}
-                if packet.arrival >= fenceAt { fence() }
+                if packet.arrival >= fenceAt {
+                    // A virtual move outside the picture did not change the screen.
+                    // Only an adjacent, new click can try again from an empty cursor.
+                    // Decoding it still requires both axes and a current frame.
+                    if kind == "move", cause == "bounds", !cursor.holding,
+                       index+1 < actions.count,
+                       let nextID=actions[index+1]["command_id"] as? String,
+                       nextID != id, receipts[nextID] == nil,
+                       let next=actions[index+1]["command"] as? [String:Any],
+                       next["type"] as? String == "computer.click" {
+                        cursor=cursor.idle
+                    } else {fence()}
+                }
             }
             let receipt=PilotReceipt.result(id:id,success:ok,elapsed:now-origin)
             receipts[id]=receipt

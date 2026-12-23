@@ -185,10 +185,11 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     func tick(_ id:UUID){ticks+=1}
     func audit(_ s:String){knownPhase=s;trace.append(s)}
     func present(_ id:UUID){trace.append("present");watchdog?.cancel()}
+    func askFirst(_ id:UUID,path:FlightPath){preconditionFailure("only Control Center asks first")}
     func finish(_ problem:FlightFault?,code:String){fault=problem;audit(code);watchdog?.cancel()}
     func stop(){finish(nil,code:"stop")}
 SWIFT
-sed -n '/^    func start(){/,/^    private func present(_ id:UUID){/p' iOS/App/FlightLive.swift | sed '$d' >> "$swiftfile"
+sed -n '/^    func start(){/,/^    private func present(_ id:UUID/p' iOS/App/FlightLive.swift | sed '$d' >> "$swiftfile"
 echo '}' >> "$swiftfile"
 cat iOS/App/StartGate.swift >> "$swiftfile"
 cat >> "$swiftfile" <<'SWIFT'

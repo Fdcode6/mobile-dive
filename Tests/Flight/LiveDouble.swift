@@ -57,8 +57,15 @@ enum RouterProbe {
     static func run(_ setup: RouterSetup) async -> Outcome { .hit(seconds: 1.2) }
 }
 
+/// The button in Control Center is not part of this target.
+@MainActor enum ControlHost {
+    static let setup = FlightModel(), live = FlightLive()
+    static func press(_ target: CallDestination) async throws {}
+}
+
 @MainActor final class FlightLive: ObservableObject {
     let account = OfflineAccount()
+    let controls = CallControlSync(save: { _ in true }, reload: {}, requestIdleRead: { false }, idleWasRead: { true }, retry: {})
     let history = ChatHistory(persist: false)
     @Published var phase: SoloPhase = .idle
     @Published var userPaused = false

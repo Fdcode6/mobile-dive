@@ -11,7 +11,7 @@ import OSLog
     private let monitor=NWPathMonitor(),wifi=NWPathMonitor(requiredInterfaceType:.wifi),cell=NWPathMonitor(requiredInterfaceType:.cellular)
     private var online=(any:false,wifi:false,cell:false)
     private(set) var kind:Kind = .unknown
-    private let start=ProcessInfo.processInfo.systemUptime
+    private let start:Double
     private var rows=[Step]()
     private var done=false
     private var setupAttempt=false
@@ -22,7 +22,8 @@ import OSLog
         let ms:Int, mask:Int
         var note:String?
     }
-    init(){
+    init(start:Double=ProcessInfo.processInfo.systemUptime){
+        self.start=start
         watch(monitor){$0.any=$1};watch(wifi){$0.wifi=$1};watch(cell){$0.cell=$1}
     }
     private func watch(_ source:NWPathMonitor,_ apply:@escaping @MainActor (inout (any:Bool,wifi:Bool,cell:Bool),Bool)->Void){

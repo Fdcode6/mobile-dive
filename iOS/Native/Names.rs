@@ -39,6 +39,13 @@ fn resolve(apps: &[Named], requested: &str) -> Option<String> {
     }
     found.cloned()
 }
+// Only an explicit lookup retries an unavailable read. A successful list,
+// including an empty one, is definitive. Leave time for activation inside
+// the 4.5 s navigation deadline. Never retry the activation itself.
+fn requested_list(mut read: impl FnMut(u64) -> Option<Vec<Named>>) -> Option<Vec<Named>> {
+    read(2200).or_else(|| read(1000))
+}
+
 /// The session's list, and when it was read.
 pub struct FlightNames(Mutex<Option<(Instant, Vec<Named>)>>);
 
@@ -46,14 +53,15 @@ pub struct FlightNames(Mutex<Option<(Instant, Vec<Named>)>>);
 const STALE: Duration = Duration::from_secs(20);
 
 /// Reads the list without holding the device, so inputs go on meanwhile.
-fn fetch(device: &RRDevice) -> Option<Vec<Named>> {
+fn fetch(device: &RRDevice, budget_ms: u64) -> Option<Vec<Named>> {
     with_room(||{
         let (mut handle,mut handshake,stop)={
             let link=device.link.lock().unwrap_or_else(|e|e.into_inner());
             (link.handle.clone(),link.handshake.clone(),Stop(link.stop.0))
         };
         device.runtime.block_on(async {
-            let work=tokio::time::timeout(Duration::from_millis(2200),async {
+            if stop.raised() {return Err("cancelled".into())}
+            let work=tokio::time::timeout(Duration::from_millis(budget_ms),async {
                 let mut service=InstallationProxyClient::connect_rsd(&mut handle,&mut handshake).await.ok()?;
                 let fields=["CFBundleIdentifier","CFBundleName","CFBundleDisplayName","ApplicationType","CFBundlePackageType","IsHidden","IsAppClip","SBAppTags"];
                 let mut opts=plist::Dictionary::new();
@@ -85,7 +93,7 @@ pub unsafe extern "C" fn flight_names_free(names:*mut FlightNames){
 pub unsafe extern "C" fn flight_names_load(names:*mut FlightNames, device:*mut RRDevice)->bool {
     let (Some(names),Some(device))=(unsafe{names.as_ref()},unsafe{device.as_ref()}) else {return false};
     let mut kept=names.0.lock().unwrap_or_else(|e|e.into_inner());
-    if kept.is_none() {*kept=fetch(device).map(|list|(Instant::now(),list));}
+    if kept.is_none() {*kept=fetch(device,2200).map(|list|(Instant::now(),list));}
     kept.is_some()
 }
 /// # Safety
@@ -100,7 +108,8 @@ pub unsafe extern "C" fn flight_resolve_application(names:*mut FlightNames, devi
     let known=kept.as_ref().and_then(|(_,list)|resolve(list,name));
     let found=known.or_else(||{
         if kept.as_ref().is_some_and(|(read,_)|read.elapsed()<STALE) {return None}
-        *kept=Some((Instant::now(),fetch(device)?));
+        let list=requested_list(|budget| fetch(device,budget))?;
+        *kept=Some((Instant::now(),list));
         resolve(&kept.as_ref()?.1,name)
     });
     found.map(c_string).unwrap_or(std::ptr::null_mut())

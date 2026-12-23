@@ -38,7 +38,7 @@ import Foundation
         FlightConnector(route:RecoveryTunnel(),driver:FlightDriver(),path:path,host:host)
     }
 
-    func open(_ pairing:Data) async throws {
+    func open(_ pairing:Data,allowRecovery:Bool=true) async throws {
         hints=await looking.value
         try host.check()
         finding.localNetworkDenied=hints.denied
@@ -51,6 +51,12 @@ import Foundation
         guard finding.developerMode != false else {throw fault()}
 
         var attempt=try await doors(pairing)
+        // A Control Center launch may use the existing route and known ports.
+        // Network changes, port searches and tunnel restarts require the app.
+        if !allowRecovery && attempt.opening != .ready {
+            finding.cellularOnly=attempt.opening.wrongDoor && path.kind == .cellular
+            throw fault()
+        }
         if attempt.opening.wrongDoor,path.kind == .cellular {
             guard let leave=host.leaveCellular else {finding.cellularOnly=true;throw fault()}
             try await leave()
