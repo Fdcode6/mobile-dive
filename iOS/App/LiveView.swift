@@ -157,6 +157,8 @@ struct LiveView: View {
         .tint(FlightPalette.ink)
         .sensoryFeedback(.impact(weight: .light), trigger: softPulse)
         .sensoryFeedback(.warning, trigger: warnPulse)
+        .sensoryFeedback(.impact(weight: .medium), trigger: model.networkPrompt == .turnOnAirplane)
+        .sensoryFeedback(.success, trigger: model.networkPrompt == .turnOffAirplane)
         .sheet(isPresented: $showDoubaoSheet) {
             DoubaoPage(save: { config in
                 let trouble = await model.connect(doubao: config)
@@ -722,15 +724,16 @@ struct LiveView: View {
             } else if !idle {
                 busyDock
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, model.networkPrompt == .none ? 12 : 14)
                     .background(
-                        FlightPalette.card,
+                        busyCardBackground,
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(FlightPalette.border, lineWidth: 1)
+                            .stroke(busyCardBorder, lineWidth: model.networkPrompt == .none ? 1 : 1.5)
                     )
+                    .transaction { $0.animation = nil }
             } else {
                 idleDock
             }
@@ -793,34 +796,81 @@ struct LiveView: View {
         }
     }
 
-    private var busyDock: some View {
-        HStack(spacing: 12) {
-            ProgressView()
-                .tint(FlightPalette.action)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(busyTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(FlightPalette.ink)
-                Text(busyDetail)
-                    .font(.caption)
-                    .foregroundStyle(FlightPalette.detail)
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("取消") {
-                warnPulse += 1
-                if setup.pairing || setup.busy { setup.stop() } else { model.stop() }
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(FlightPalette.ink)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(FlightPalette.surfaceSoft, in: Capsule())
-            .overlay(Capsule().stroke(FlightPalette.border, lineWidth: 1))
-            .disabled(model.phase == .stopping || model.supportStep == .installing)
-            .accessibilityIdentifier("flight.stop")
+    private var busyCardBackground: Color {
+        switch model.networkPrompt {
+        case .none: FlightPalette.card
+        case .turnOnAirplane, .turnOffAirplaneFirst: FlightPalette.actionSoft
+        case .turnOffAirplane: FlightPalette.seaSoft
         }
-        .padding(.vertical, 2)
+    }
+
+    private var busyCardBorder: Color {
+        switch model.networkPrompt {
+        case .none: FlightPalette.border
+        case .turnOnAirplane, .turnOffAirplaneFirst: FlightPalette.action.opacity(0.45)
+        case .turnOffAirplane: FlightPalette.sea.opacity(0.5)
+        }
+    }
+
+    @ViewBuilder
+    private var busyDock: some View {
+        if model.networkPrompt != .none {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: model.networkPrompt == .turnOffAirplane ? "checkmark.circle.fill" : "airplane")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(model.networkPrompt == .turnOffAirplane ? FlightPalette.sea : FlightPalette.action)
+                    Text(busyTitle)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(model.networkPrompt == .turnOffAirplane ? FlightPalette.sea : FlightPalette.action)
+                    Spacer(minLength: 6)
+                    Button("取消") {
+                        warnPulse += 1
+                        model.stop()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(FlightPalette.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(FlightPalette.card.opacity(0.9), in: Capsule())
+                    .overlay(Capsule().stroke(FlightPalette.border, lineWidth: 1))
+                    .accessibilityIdentifier("flight.stop")
+                }
+                Text(busyDetail)
+                    .font(.subheadline)
+                    .foregroundStyle(FlightPalette.ink)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .tint(FlightPalette.action)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(busyTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FlightPalette.ink)
+                    Text(busyDetail)
+                        .font(.caption)
+                        .foregroundStyle(FlightPalette.detail)
+                        .lineLimit(3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("取消") {
+                    warnPulse += 1
+                    if setup.pairing || setup.busy { setup.stop() } else { model.stop() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(FlightPalette.ink)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(FlightPalette.surfaceSoft, in: Capsule())
+                .overlay(Capsule().stroke(FlightPalette.border, lineWidth: 1))
+                .disabled(model.phase == .stopping || model.supportStep == .installing)
+                .accessibilityIdentifier("flight.stop")
+            }
+            .padding(.vertical, 2)
+        }
     }
 
     private func liveDock(compactHeight: Bool) -> some View {
@@ -919,6 +969,12 @@ struct LiveView: View {
 
     private var busyTitle: String {
         if setup.pairing || setup.busy { return L(setup.title) }
+        switch model.networkPrompt {
+        case .turnOffAirplaneFirst: return "请先关闭飞行模式"
+        case .turnOnAirplane: return "第 1 步：请打开飞行模式"
+        case .turnOffAirplane: return "第 2 步：已连上，请关闭飞行模式"
+        case .none: break
+        }
         switch model.phase {
         case .sharing: return "共享你的屏幕"
         case .waking, .connecting: return model.checking ? "正在检查控制通道" : "正在准备连接"

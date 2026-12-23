@@ -57,7 +57,7 @@ import Foundation
             attempt=try await again(pairing,after:850)
             if attempt.opening.wrongDoor {attempt=try await again(pairing,after:1000)}
         } else if attempt.opening.wrongDoor {
-            host.say("Looking for iPhone controls…")
+            host.say("正在查找本机控制服务…")
             attempt=try await again(pairing,after:850)
         }
         if attempt.opening.wrongDoor {
@@ -67,7 +67,7 @@ import Foundation
         for delay in [1200,3000] where attempt.opening.stalled {
             // The phone was recognized, then went quiet. A new route clears a
             // stuck tunnel listener without touching the saved pairing.
-            host.say("Reconnecting to iPhone controls…")
+            host.say("正在重新连接本机控制…")
             try await renew(attempt.port,after:delay)
             attempt=try await knock(attempt.port,pairing)
         }
@@ -112,7 +112,7 @@ import Foundation
     }
     private func search(_ pairing:Data) async throws -> FlightAttempt? {
         try alive()
-        host.say("Finding where iOS moved its controls…")
+        host.say("正在定位本机控制端口…")
         path.mark("search")
         await route.search(true)
         // Greet the silent ports once more too. The service itself can be slow

@@ -1,5 +1,13 @@
 import Foundation
 
+/// 纯蜂窝网络 / 飞行模式两步衔接引导状态。
+enum NetworkPrompt: Equatable {
+    case none
+    case turnOffAirplaneFirst
+    case turnOnAirplane
+    case turnOffAirplane
+}
+
 /// 面向用户的故障码与中文排查步骤（故障码 MD-xx 保持稳定不变）。
 struct FlightFault: Error, Equatable, Sendable {
     enum Fix: Equatable, Sendable { case retry, pair, prepare, appSettings, signIn, none }

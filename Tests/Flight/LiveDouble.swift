@@ -64,6 +64,7 @@ enum RouterProbe {
     @Published var userPaused = false
     @Published var working = false
     @Published var liveStep = ""
+    @Published var networkPrompt: NetworkPrompt = .none
     @Published var brain = Brain.doubao
     func use(_ next: Brain) { brain = next }
     func togglePause() { userPaused.toggle() }

@@ -10,15 +10,28 @@ import AVFAudio
     private let desk = NoticeDesk()
     private lazy var notices = SessionNotices.local(desk) { [weak self] words in self?.speak(words) }
     private lazy var voice = SpokenReply(microphone)
+    private let offlineVoice = AVSpeechSynthesizer()
     private let island = LiveIsland()
     let history = ChatHistory()
     private func speak(_ words:String){if phase == .live {session?.noteSpoken(words);voice.say(words)}}
+    private func cueOffline(_ words: String) {
+        guard SpeechChoice.aloud else { return }
+        stopOfflineCue()
+        let utterance = AVSpeechUtterance(string: words)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        utterance.rate = 0.52
+        offlineVoice.speak(utterance)
+    }
+    private func stopOfflineCue() {
+        if offlineVoice.isSpeaking { offlineVoice.stopSpeaking(at: .immediate) }
+    }
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
     @Published private(set) var phase=SoloPhase.idle
     @Published private(set) var userPaused=false
     @Published private(set) var liveStep=""
     @Published private(set) var working=false
+    @Published private(set) var networkPrompt: NetworkPrompt = .none
     private var pausedAt=0.0
     /// What went wrong, with its steps. The report has the same facts as text.
     @Published private(set) var fault:FlightFault?
@@ -289,7 +302,9 @@ import AVFAudio
         if test {readyForLogin=false}
         supportStep = prepare ? .checking : .idle
         path.mark(prepare ? "prepare" : (test ? "check":"start"))
-        phase = .waking;status="Starting the local connection…";fault=nil;lastAnswer=nil
+        networkPrompt = .none
+        stopOfflineCue()
+        phase = .waking;status="正在启动本地控制通道…";fault=nil;lastAnswer=nil
         retiredReads.removeAll();recoveryCount=0
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
         ask=nil;stranger=nil;stuck=false;spoken=0;rejoins=0;lastApp=nil
@@ -321,6 +336,21 @@ import AVFAudio
                 // The owner's own VPN may be the only way to the download, and
                 // starting ours disconnects it. So download first.
                 let files=prepare ? try await download(id,path:path) : nil
+                // 若用户不小心提前开了飞行模式导致完全离线，iOS 会拒绝启动本地 VPN（MD-21）。
+                // 先温柔等待关闭飞行模式恢复网络，恢复后立刻自动继续，无需重新点开始。
+                if path.kind == .unknown {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    try check(id)
+                }
+                if path.kind == .offline {
+                    path.mark("waiting-online-first")
+                    networkPrompt = .turnOffAirplaneFirst
+                    status = "请先关闭飞行模式恢复 4G/5G 或 Wi-Fi，恢复后自动继续启动。"
+                    cueOffline("请先关闭飞行模式恢复网络")
+                    try await waitPath(id, path: path, online: true)
+                    networkPrompt = .none
+                    status = "网络已恢复，正在启动本地控制通道…"
+                }
                 launched=now
                 path.mark("route-start")
                 try await route.start(service:FlightPort.remembered() ?? FlightPort.usual)
@@ -376,15 +406,18 @@ import AVFAudio
         try check(id)
         needsPairing=false
         audit("connected")
-        status="Checking controls…"
+        status="正在验证控制服务…"
         guard try await verifySupport(id,data:data,connector:connector,path:path,files:files,afterInstall:afterInstall) else {return}
         try await verifyFront(id,control:connector.driver,path:path)
         if restoreData {
             path.mark("waiting-on")
-            status="Controls connected. Now turn Airplane Mode off, or Cellular Data back on, and return here."
+            networkPrompt = .turnOffAirplane
+            status="本机控制已连上！请下拉控制中心关闭「飞行模式」恢复 4G/5G，滑回后自动开始。"
+            cueOffline("已连上，请关闭飞行模式")
             try await waitPath(id,path:path,online:true)
             restoreData=false
-            status="Verifying the connection…"
+            networkPrompt = .none
+            status="正在恢复网络并准备进入操控…"
             try await waitActive(id,limit:6)
             guard connector.route.connected else {path.mark("route-down");throw FlightFault.vpnLost}
             try await verifyFront(id,control:connector.driver,path:path)
@@ -397,10 +430,13 @@ import AVFAudio
     private func leaveCellular(_ id:UUID,path:FlightPath) async throws {
         path.mark("waiting-off")
         restoreData=true
-        status="iOS can’t open controls on cellular alone. Turn on Airplane Mode in Control Center, then close Control Center. You’ll turn it off again in a moment."
+        networkPrompt = .turnOnAirplane
+        status="纯蜂窝网络需短暂切换：请下拉控制中心打开「飞行模式」并滑回本页，约 2 秒自动连上。"
+        cueOffline("请下拉打开飞行模式")
         try await waitPath(id,path:path,online:false)
         restoreData=path.kind != .wifi
-        status="Checking iPhone controls…"
+        networkPrompt = .none
+        status="正在建立本机控制连接…"
         path.mark("retry-after-change")
     }
 
@@ -552,7 +588,7 @@ import AVFAudio
     }
 
     private func waitPath(_ id:UUID,path:FlightPath,online:Bool) async throws {
-        let deadline=now+32
+        let deadline=now+60
         var gate=StartGate()
         while now<deadline {
             try check(id)
@@ -956,7 +992,8 @@ import AVFAudio
             let message = code=="quiet" ? L("The call ended after 30 minutes of standby.") : reason?.message
             notices.finish(message)
         }
-        userPaused=false;pausedAt=0;working=false;liveStep=""
+        userPaused=false;pausedAt=0;working=false;liveStep="";networkPrompt = .none
+        stopOfflineCue()
         history.finalizeSession()
         voice.finish()
         island.stop()
@@ -973,7 +1010,7 @@ import AVFAudio
         let oldDriver=driver,route=tunnel,screen=capture
         let next=follow,test=checking,install=preparing
         follow=nil
-        status=next==nil ? "":"Trying again…"
+        status=next==nil ? "":"正在重试…"
         ask=nil;desk.withdraw();desk.withdrawControls()
         oldDriver?.stop()
         retiredReads.merge(oldDriver?.readFailures ?? [:],uniquingKeysWith:+)

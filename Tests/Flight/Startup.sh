@@ -178,6 +178,9 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     var watchdog:Task<Void,Never>?, call:Task<Void,Never>?
     var now:Double {ProcessInfo.processInfo.systemUptime}
     var status="",fault:FlightFault?,lastAnswer:String?, knownPhase="idle"
+    var networkPrompt:NetworkPrompt = .none
+    func cueOffline(_ words: String) {}
+    func stopOfflineCue() {}
     func explain(_ problem:FlightFault?){fault=problem}
     func tick(_ id:UUID){ticks+=1}
     func audit(_ s:String){knownPhase=s;trace.append(s)}
