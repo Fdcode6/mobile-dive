@@ -1,24 +1,17 @@
 import Foundation
 
-/// A failure the owner can act on. The code is stable: it appears on screen, in
-/// the copied report and in Docs/Troubleshooting.md. Never reuse a number.
+/// 面向用户的故障码与中文排查步骤（故障码 MD-xx 保持稳定不变）。
 struct FlightFault: Error, Equatable, Sendable {
     enum Fix: Equatable, Sendable { case retry, pair, prepare, appSettings, signIn, none }
     let code: Int
     let title: String
-    /// What happened, in one or two sentences.
     let message: String
-    /// What to do, in order. Shown as a numbered list.
     var steps: [String] = []
     var fix: Fix = .retry
-    /// Fixed words and numbers for the report. Never device or account text.
     var trace: String? = nil
 
     var label: String { "MD-\(code)" }
-    /// Often gone a moment later, so setup tries again by itself first. Nothing
-    /// here needs the owner, repeats an input or writes to iOS without a check.
     var passes: Bool { [21, 22, 31, 35, 36, 37, 39, 42, 44, 45, 46, 49, 51, 60, 61, 64].contains(code) }
-    /// Waits for something the owner does elsewhere. Coming back is the retry.
     var awaitsReturn: Bool { [38, 40, 41, 52, 61].contains(code) }
     func traced(_ text: String) -> Self {
         var copy = self
@@ -30,254 +23,243 @@ struct FlightFault: Error, Equatable, Sendable {
 extension FlightFault: LocalizedError { var errorDescription: String? { message } }
 
 extension FlightFault {
-    // MARK: 10–19 Pairing
-    static let localNetwork = Self(code: 10, title: "Allow Local Network",
-        message: "iOS blocked Mobile Dive from finding this iPhone.",
-        steps: ["Tap Open Settings and turn on Local Network.",
-                "If it’s missing, open Settings → Privacy & Security → Local Network and turn on Mobile Dive.",
-                "Come back and try again."], fix: .appSettings)
-    static let pairWiFi = Self(code: 11, title: "Join Wi-Fi to pair",
-        message: "iOS only pairs over Wi-Fi. The network doesn’t need internet access.",
-        steps: ["Turn off Airplane Mode and join a Wi-Fi network you trust.",
-                "If you’re away from Wi-Fi, another phone’s hotspot works.",
-                "Tap Pair again."], fix: .pair)
-    static let pairTimeout = Self(code: 12, title: "Pairing timed out",
-        message: "iOS didn’t get a confirmation before Mobile Dive had to stop waiting.",
-        steps: ["Tap Pair again, then go straight to Settings → Privacy & Security → Developer Mode.",
-                "If Developer Mode isn’t listed, wait 10 seconds, close Settings from the app switcher and open it again. It can appear while Mobile Dive is waiting to pair.",
-                "Turn on Developer Mode if it’s off. After the restart, unlock, confirm and pair again.",
-                "Choose Mobile Dive and approve."], fix: .pair)
-    static let pairDeclined = Self(code: 13, title: "Pairing didn’t finish",
-        message: "iOS opened the connection but didn’t confirm the pairing.",
-        steps: ["Tap Pair again and choose Mobile Dive in Developer Mode.",
-                "If it fails twice, restart your iPhone."], fix: .pair)
-    static let pairLocked = Self(code: 14, title: "Keep your iPhone unlocked",
-        message: "The phone locked before pairing finished.",
-        steps: ["Unlock your iPhone and tap Pair again."], fix: .pair)
-    static let pairSaved = Self(code: 15, title: "Pair this iPhone again",
-        message: "Mobile Dive couldn’t read its saved pairing.",
-        steps: ["Unlock your iPhone and tap Pair again."], fix: .pair)
-    static let pairSetup = Self(code: 16, title: "Couldn’t start pairing",
-        message: "Mobile Dive couldn’t open its pairing service.",
-        steps: ["Close Mobile Dive from the app switcher and open it again.",
-                "Tap Pair again. If it still fails, restart your iPhone."], fix: .pair)
+    // MARK: 10–19 配对
+    static let localNetwork = Self(code: 10, title: "请允许本地网络权限",
+        message: "iOS 阻止了 Mobile Dive 发现本机。",
+        steps: ["点击“打开系统设置”并开启“本地网络”。",
+                "如未看到该项，请前往系统“设置 → 隐私与安全性 → 本地网络”开启 Mobile Dive。",
+                "返回后重试。"], fix: .appSettings)
+    static let pairWiFi = Self(code: 11, title: "请先连接 Wi-Fi 配对",
+        message: "iOS 仅支持在 Wi-Fi 下配对（无需外网也可）。",
+        steps: ["关闭飞行模式并连接可信 Wi-Fi。",
+                "如附近没有 Wi-Fi，可连接另一部手机的热点。",
+                "点击“重新配对”。"], fix: .pair)
+    static let pairTimeout = Self(code: 12, title: "配对已超时",
+        message: "等待超时前系统未收到配对确认。",
+        steps: ["点击“重新配对”，然后立刻打开“设置 → 隐私与安全性 → 开发者模式”。",
+                "如果没看到开发者模式，等待约 10 秒后从后台划掉系统设置重新打开。",
+                "若开发者模式未开启，先开启并重启解锁，再重新配对。",
+                "选择 Mobile Dive 并同意配对。"], fix: .pair)
+    static let pairDeclined = Self(code: 13, title: "配对未完成",
+        message: "系统建立了连接，但未完成配对确认。",
+        steps: ["点击“重新配对”，并在开发者模式中选择 Mobile Dive。",
+                "若连续两次失败，请重启 iPhone。"], fix: .pair)
+    static let pairLocked = Self(code: 14, title: "请保持屏幕解锁",
+        message: "配对完成前手机锁屏了。",
+        steps: ["解锁 iPhone 后点击“重新配对”。"], fix: .pair)
+    static let pairSaved = Self(code: 15, title: "请重新配对本机",
+        message: "无法读取已保存的本机配对信息。",
+        steps: ["解锁 iPhone 后点击“重新配对”。"], fix: .pair)
+    static let pairSetup = Self(code: 16, title: "无法启动配对服务",
+        message: "Mobile Dive 未能打开本地配对服务。",
+        steps: ["从后台划掉 Mobile Dive 后重新打开。",
+                "点击“重新配对”，若仍失败请重启 iPhone。"], fix: .pair)
 
-    // MARK: 20–29 Local VPN
-    static let vpnPermission = Self(code: 20, title: "Allow the local VPN",
-        message: "iOS needs your approval to add Mobile Dive Local. It only connects this iPhone to itself.",
-        steps: ["Tap Try again, then Allow, and enter your passcode.",
-                "On a work or school iPhone, an administrator may block VPNs."])
-    static let vpnStart = Self(code: 21, title: "The local VPN didn’t start",
-        message: "Another VPN or a VPN rule may be holding the connection.",
-        steps: ["In Settings → General → VPN & Device Management, disconnect other VPNs.",
-                "Turn off Connect On Demand for any VPN that keeps coming back.",
-                "Tap Try again."])
-    static let vpnLost = Self(code: 22, title: "The local VPN stopped",
-        message: "Something turned off Mobile Dive Local while it was in use. That’s usually another VPN reconnecting.",
-        steps: ["Turn off Connect On Demand for your other VPN, or disconnect it for now.",
-                "Tap Try again."])
-    static let vpnStop = Self(code: 23, title: "Turn off the local VPN",
-        message: "Mobile Dive couldn’t confirm that Mobile Dive Local is off.",
-        steps: ["In Settings → General → VPN & Device Management → VPN, turn off Mobile Dive Local.",
-                "Come back and try again."])
+    // MARK: 20–29 本地 VPN
+    static let vpnPermission = Self(code: 20, title: "请允许添加本地 VPN",
+        message: "需要你的授权添加 Mobile Dive Local，它仅用于本机内部回环控制。",
+        steps: ["点击“重试”，选择“允许”并输入锁屏密码。",
+                "受监管的公司/学校设备可能会限制添加 VPN。"])
+    static let vpnStart = Self(code: 21, title: "本地 VPN 启动失败",
+        message: "其他 VPN 或按需连接规则可能占用了网络通道。",
+        steps: ["前往“设置 → 通用 → VPN 与设备管理”断开其他 VPN。",
+                "关闭其他 VPN 的“按需连接”开关。",
+                "返回点击“重试”。"])
+    static let vpnLost = Self(code: 22, title: "本地 VPN 已断开",
+        message: "使用期间 Mobile Dive Local 被关闭，通常是其他 VPN 自动重连所致。",
+        steps: ["暂时关闭其他 VPN 的“按需连接”或先断开它。",
+                "点击“重试”。"])
+    static let vpnStop = Self(code: 23, title: "请手动关闭本地 VPN",
+        message: "无法确认 Mobile Dive Local 已完全断开。",
+        steps: ["前往“设置 → 通用 → VPN 与设备管理 → VPN”关闭 Mobile Dive Local。",
+                "返回后重试。"])
 
-    // MARK: 30–39 Opening controls
-    static let cellular = Self(code: 30, title: "Start once without cellular",
-        message: "iOS refuses new control connections while cellular is the only network.",
-        steps: ["Join Wi-Fi, or turn on Airplane Mode in Control Center.",
-                "Tap Try again and wait for Mobile Dive to connect.",
-                "Turn cellular back on when asked. The session keeps working."])
-    static let notFound = Self(code: 31, title: "Controls aren’t running",
-        message: "iOS isn’t offering its control service on this iPhone right now.",
-        steps: ["Check that Developer Mode is on in Settings → Privacy & Security.",
-                "Join Wi-Fi.",
-                "Restart your iPhone, unlock it and try again. A restart starts the service again."])
-    static let occupied = Self(code: 32, title: "Another VPN is answering",
-        message: "Something else replied at the address Mobile Dive uses to reach this iPhone.",
-        steps: ["Disconnect other VPN, proxy and ad-blocking apps.",
-                "Tap Try again. If it still happens, restart your iPhone."])
-    static let pairingRejected = Self(code: 33, title: "Pair this iPhone again",
-        message: "iOS no longer recognizes this pairing. That happens after a passcode change, a reset or removing Mobile Dive in Developer Mode.",
-        steps: ["Join Wi-Fi and tap Pair again.",
-                "Choose Mobile Dive in Settings → Privacy & Security → Developer Mode."], fix: .pair)
-    static let identity = Self(code: 34, title: "That wasn’t this iPhone",
-        message: "The device that answered couldn’t prove it’s the iPhone you paired. Mobile Dive stopped before sending anything.",
-        steps: ["Disconnect other VPNs and try again.",
-                "If you restored or replaced this iPhone, pair it again."], fix: .pair)
-    static let verification = Self(code: 35, title: "The pairing check stalled",
-        message: "iOS answered, then stopped before confirming the pairing.",
-        steps: ["Keep the phone unlocked and tap Try again.",
-                "If it fails twice, restart your iPhone.",
-                "Still stuck? Open Settings here and choose Pair again."])
-    static let tunnel = Self(code: 36, title: "The control connection stalled",
-        message: "iOS recognized this iPhone but didn’t finish opening its secure control connection. Mobile Dive already tried again.",
-        steps: ["Restart your iPhone, unlock it and try again.",
-                "Disconnect other VPNs.",
-                "If it continues, choose Pair again in Settings here."])
-    static let services = Self(code: 37, title: "iOS controls didn’t respond",
-        message: "The secure connection opened, but iOS didn’t list its control services.",
-        steps: ["Wait a few seconds and tap Try again.", "If it fails twice, restart your iPhone."])
-    static let locked = Self(code: 38, title: "Unlock your iPhone",
-        message: "iOS only opens controls while the phone is unlocked.",
-        steps: ["Unlock your iPhone and tap Try again."])
-    static let internalProblem = Self(code: 39, title: "Something went wrong in Mobile Dive",
-        message: "The connection couldn’t start inside the app.",
-        steps: ["Close Mobile Dive from the app switcher and open it again.",
-                "If it keeps happening, tap Details and send the report."])
+    // MARK: 30–39 控制通道
+    static let cellular = Self(code: 30, title: "纯蜂窝网络下需先切换一次",
+        message: "iOS 在仅使用蜂窝数据时不开放新建控制连接。",
+        steps: ["连接 Wi-Fi，或在控制中心打开飞行模式。",
+                "点击“重试”等待连接建立。",
+                "按提示恢复蜂窝网络后，通话会继续正常工作。"])
+    static let notFound = Self(code: 31, title: "系统控制服务未运行",
+        message: "iOS 当前未在本机提供开发者控制服务。",
+        steps: ["确认“设置 → 隐私与安全性 → 开发者模式”已开启。",
+                "连接到 Wi-Fi。",
+                "重启 iPhone 并解锁后重试（重启会拉起系统服务）。"])
+    static let occupied = Self(code: 32, title: "其他 VPN 占用了控制地址",
+        message: "有其他网络工具拦截了 Mobile Dive 访问本机的回环地址。",
+        steps: ["先断开其他 VPN、代理或去广告工具。",
+                "点击“重试”；若仍不行请重启 iPhone。"])
+    static let pairingRejected = Self(code: 33, title: "请重新配对本机",
+        message: "iOS 不再信任当前配对（修改密码、还原或移除信任后会出现）。",
+        steps: ["连接 Wi-Fi 后点击“重新配对”。",
+                "在“设置 → 隐私与安全性 → 开发者模式”中选择 Mobile Dive。"], fix: .pair)
+    static let identity = Self(code: 34, title: "设备身份不匹配",
+        message: "响应的设备不是此前配对的本机，已中止操作。",
+        steps: ["断开其他 VPN 后重试。",
+                "如果换机或恢复过备份，请重新配对。"], fix: .pair)
+    static let verification = Self(code: 35, title: "配对校验超时",
+        message: "系统响应后未完成配对校验。",
+        steps: ["保持手机解锁并点击“重试”。",
+                "连续失败两次请重启 iPhone。",
+                "仍不行可在设置里选择“重新配对”。"])
+    static let tunnel = Self(code: 36, title: "控制连接建立超时",
+        message: "系统已识别本机，但未能完成加密控制通道连接。",
+        steps: ["重启 iPhone 并解锁后重试。",
+                "断开其他 VPN。",
+                "仍不行请在设置里“重新配对”。"])
+    static let services = Self(code: 37, title: "控制服务未响应",
+        message: "加密通道已通，但系统未返回控制服务列表。",
+        steps: ["等待几秒后点击“重试”。", "连续失败两次请重启 iPhone。"])
+    static let locked = Self(code: 38, title: "请先解锁 iPhone",
+        message: "iOS 仅在屏幕解锁状态下开放控制通道。",
+        steps: ["解锁 iPhone 后点击“重试”。"])
+    static let internalProblem = Self(code: 39, title: "应用内部启动异常",
+        message: "无法在应用内初始化本地连接。",
+        steps: ["从后台划掉 Mobile Dive 后重新打开。",
+                "若反复出现可点“详情”查看报告。"])
 
-    // MARK: 40–59 Developer support
-    static let developerMode = Self(code: 40, title: "Turn on Developer Mode",
-        message: "iOS only offers these controls while Developer Mode is on.",
-        steps: ["Open Settings → Privacy & Security → Developer Mode and turn it on.",
-                "Restart, unlock, tap Turn On and enter your passcode.",
-                "Come back and tap Try again."])
-    static let supportWiFi = Self(code: 41, title: "Join Wi-Fi",
-        message: "Setup downloads 20.5 MB and needs Wi-Fi once. You can use cellular afterward.",
-        steps: ["Join a Wi-Fi network with internet access.", "Tap Try again."], fix: .prepare)
-    static let download = Self(code: 42, title: "The download didn’t finish",
-        message: "Mobile Dive couldn’t get Apple’s control files from GitHub or its backup, jsDelivr. Finished files are kept.",
-        steps: ["Check that this Wi-Fi has internet access.",
-                "If your network blocks both sites, connect your usual VPN and tap Try again. The download runs before the local VPN starts."],
+    // MARK: 40–59 开发者支持组件
+    static let developerMode = Self(code: 40, title: "请开启开发者模式",
+        message: "iOS 仅在开启开发者模式后允许本机触控控制。",
+        steps: ["前往“设置 → 隐私与安全性 → 开发者模式”并开启。",
+                "按提示重启、解锁、确认开启并输入密码。",
+                "返回后点击“重试”。"])
+    static let supportWiFi = Self(code: 41, title: "请连接 Wi-Fi",
+        message: "初始化需要通过 Wi-Fi 下载约 20.5 MB 组件，完成后即可使用蜂窝网络。",
+        steps: ["连接可上网的 Wi-Fi。", "点击“重试”。"], fix: .prepare)
+    static let download = Self(code: 42, title: "组件下载未完成",
+        message: "未能下载完整的 Apple 控制组件，已下载部分会保留。",
+        steps: ["确认当前 Wi-Fi 网络畅通。",
+                "如网络受限，可先开启你自己的代理/VPN 后再点“重试”。"],
         fix: .prepare)
-    static let storage = Self(code: 43, title: "Free up some space",
-        message: "Mobile Dive couldn’t save the control files. Setup needs about 60 MB.",
-        steps: ["Check Settings → General → iPhone Storage.", "Tap Try again."], fix: .prepare)
-    static let integrity = Self(code: 44, title: "The files didn’t match",
-        message: "A downloaded file wasn’t the one Mobile Dive expects, so nothing was installed.",
-        steps: ["Tap Try again to download a fresh copy.",
-                "If it repeats, try another network. Some networks replace downloads."], fix: .prepare)
-    static let request = Self(code: 45, title: "iOS didn’t give a signing request",
-        message: "The phone stopped before Mobile Dive could ask Apple to approve the control files.",
-        steps: ["Keep the phone unlocked and tap Try again.", "If it fails twice, restart your iPhone."], fix: .prepare)
-    static let apple = Self(code: 46, title: "Couldn’t reach Apple",
-        message: "Apple has to approve the control files for this iPhone, and its signing server didn’t answer.",
-        steps: ["Check that this Wi-Fi has internet access.",
-                "Turn off content filters or DNS blockers. They often block gs.apple.com.",
-                "Tap Try again."], fix: .prepare)
-    static let denied = Self(code: 47, title: "Apple didn’t approve this version",
-        message: "Apple’s signing server declined these control files for this iPhone.",
-        steps: ["Check TestFlight for a newer Mobile Dive.",
-                "If you’re on an iOS beta, support may arrive after Apple’s next release."], fix: .prepare)
-    static let install = Self(code: 48, title: "iOS didn’t install the controls",
-        message: "Apple approved the files, but iOS didn’t confirm the installation. Mobile Dive won’t repeat it without checking first.",
-        steps: ["Tap Try again to check what’s installed.", "If it still isn’t ready, restart your iPhone and check once more."])
-    static let settling = Self(code: 49, title: "iOS is still getting ready",
-        message: "The controls are installed, and iOS hasn’t started them yet.",
-        steps: ["Wait 30 seconds, then tap Try again.", "If it takes longer, restart your iPhone."])
-    static let existing = Self(code: 50, title: "Restart your iPhone",
-        message: "Apple’s control files are installed, but the controls aren’t running.",
-        steps: ["Restart your iPhone and unlock it.", "Tap Try again.",
-                "If you use Xcode with this iPhone, connecting it once also updates the files."])
-    static let inventory = Self(code: 51, title: "Couldn’t check what’s installed",
-        message: "iOS didn’t say whether the control files are already there, so Mobile Dive left everything alone.",
-        steps: ["Keep the phone unlocked, stay on Wi-Fi and tap Try again.", "If it fails twice, restart your iPhone."])
-    static let paused = Self(code: 52, title: "Setup paused",
-        message: "Mobile Dive left the screen before setup finished.",
-        steps: ["Keep Mobile Dive open and tap Try again. Finished downloads are kept."], fix: .prepare)
+    static let storage = Self(code: 43, title: "存储空间不足",
+        message: "保存组件需要约 60 MB 可用空间。",
+        steps: ["前往“设置 → 通用 → iPhone 储存空间”清理空间。", "点击“重试”。"], fix: .prepare)
+    static let integrity = Self(code: 44, title: "组件校验未通过",
+        message: "下载的文件与预期不符，已放弃安装。",
+        steps: ["点击“重试”重新下载。", "如反复失败请更换网络。"], fix: .prepare)
+    static let request = Self(code: 45, title: "未获取到系统签名请求",
+        message: "请求 Apple 授权前本机中断了响应。",
+        steps: ["保持屏幕解锁并点击“重试”。", "若连续失败两次请重启 iPhone。"], fix: .prepare)
+    static let apple = Self(code: 46, title: "无法连接 Apple 签名服务",
+        message: "安装组件需经 Apple 签名服务器验证，但当前无法连接。",
+        steps: ["确认 Wi-Fi 可正常联网。",
+                "关闭可能拦截 gs.apple.com 的 DNS 或内容过滤。",
+                "点击“重试”。"], fix: .prepare)
+    static let denied = Self(code: 47, title: "Apple 未批准当前版本",
+        message: "Apple 签名服务器拒绝了该版本控制组件。",
+        steps: ["请更新 Mobile Dive 到最新版本。",
+                "如正在使用 iOS 测试版，需等待新版兼容。"], fix: .prepare)
+    static let install = Self(code: 48, title: "控制组件未完成安装",
+        message: "Apple 已通过签名，但系统未确认安装完成。",
+        steps: ["点击“重试”检查当前安装状态。", "若仍未就绪，请重启 iPhone 后再检查。"])
+    static let settling = Self(code: 49, title: "系统正在启动服务",
+        message: "组件已安装，系统还在拉起控制服务。",
+        steps: ["等待约 30 秒后点击“重试”。", "如仍未好请重启 iPhone。"])
+    static let existing = Self(code: 50, title: "请重启 iPhone",
+        message: "控制组件已存在，但系统控制服务未运行。",
+        steps: ["重启 iPhone 并解锁。", "返回点击“重试”。"])
+    static let inventory = Self(code: 51, title: "无法查询组件状态",
+        message: "系统未返回已安装组件信息。",
+        steps: ["保持解锁并连接 Wi-Fi 后点击“重试”。", "若连续失败两次请重启 iPhone。"])
+    static let paused = Self(code: 52, title: "初始化已暂停",
+        message: "初始化完成前应用切到了后台。",
+        steps: ["保持 Mobile Dive 在前台并点击“重试”（已下载文件会保留）。"], fix: .prepare)
 
-    // MARK: 60–69 Screen and input
-    static let foreground = Self(code: 60, title: "iOS isn’t sharing screen state",
-        message: "Controls opened, but iOS didn’t say which app is in front. Only one device can ask at a time.",
-        steps: ["Unplug this iPhone from your Mac, or close Xcode, Device Hub and Accessibility Inspector.",
-                "Close other apps that control this iPhone.",
-                "Restart your iPhone if it still happens."])
-    static let panelOpen = Self(code: 61, title: "Come back to Mobile Dive",
-        message: "A system panel stayed open, so setup stopped.",
-        steps: ["Close the panel, keep Mobile Dive on screen and tap Try again."])
-    static let networkChange = Self(code: 62, title: "The network didn’t change in time",
-        message: "Mobile Dive was waiting for you to change Airplane Mode or Cellular Data.",
-        steps: ["Turn cellular back on if you still need it.", "Tap Try again when you’re ready."])
-    static let home = Self(code: 63, title: "The Home Screen didn’t open",
-        message: "Mobile Dive couldn’t confirm a safe place to start.",
-        steps: ["Keep the phone unlocked and upright, then start again."])
-    static let setupTimeout = Self(code: 64, title: "Setup took too long",
-        message: "Mobile Dive stopped so the local VPN wouldn’t stay on.",
-        steps: ["Tap Try again.", "If it repeats, restart your iPhone."])
+    // MARK: 60–69 屏幕与输入
+    static let foreground = Self(code: 60, title: "系统未返回前台状态",
+        message: "控制通道已连接，但无法读取当前前台 App（同一时间仅支持一个调试端连接）。",
+        steps: ["拔掉数据线，或关闭 Mac 上的 Xcode / 调试工具。",
+                "关闭其他控制本机的应用。",
+                "如仍报错请重启 iPhone。"])
+    static let panelOpen = Self(code: 61, title: "请返回 Mobile Dive",
+        message: "系统弹窗长时间停留，导致启动中止。",
+        steps: ["关闭弹窗并保持 Mobile Dive 在前台，然后点击“重试”。"])
+    static let networkChange = Self(code: 62, title: "等待网络切换超时",
+        message: "未能及时检测到飞行模式或蜂窝网络状态变化。",
+        steps: ["如需使用流量请重新打开蜂窝数据。", "准备好后点击“重试”。"])
+    static let home = Self(code: 63, title: "未能返回主屏幕",
+        message: "无法确认已切回桌面开始操控。",
+        steps: ["保持手机解锁并竖屏持握，然后重试。"])
+    static let setupTimeout = Self(code: 64, title: "准备耗时过长",
+        message: "已自动停止以免本地 VPN 一直占用。",
+        steps: ["点击“重试”。", "如反复超时请重启 iPhone。"])
 
-    static let restoreCellular = Self(code: 65, title: "Turn cellular back on",
-        message: "Mobile Dive stopped while this iPhone was offline.",
+    static let restoreCellular = Self(code: 65, title: "请重新开启蜂窝数据",
+        message: "离线状态下流程已停止。",
         steps: [restoreStep], fix: .retry)
-    static let restoreStep = "Turn off Airplane Mode, or turn Cellular Data back on in Control Center."
+    static let restoreStep = "请在控制中心关闭飞行模式，或重新打开蜂窝数据。"
 
-    // MARK: 70–79 Session
+    // MARK: 70–79 会话
     static func session(_ message: String) -> Self {
-        Self(code: 70, title: "Session ended", message: message)
+        Self(code: 70, title: "会话已结束", message: message)
     }
-    static let microphone = Self(code: 71, title: "Microphone is off",
-        message: "Skydive can’t hear you without the microphone.",
-        steps: ["Tap Open Settings and turn on Microphone."], fix: .appSettings)
-    static let noMedia = Self(code: 72, title: "Skydive isn’t getting your screen",
-        message: "The screen or microphone stopped reaching OpenAI.",
-        steps: ["Start again, turn on Microphone and choose Share Entire Screen.",
-                "Check your internet connection. If you normally use a VPN, open the guide from Details to keep it connected."])
-    static func service(_ message: String, by name: String = "Skydive") -> Self {
-        Self(code: 73, title: "Couldn’t reach \(name)", message: message,
-             steps: ["Check your internet connection and try again.",
-                     "If you normally use a VPN, Mobile Dive Local replaced it for this call. Open the guide from Details to share one VPN instead."])
+    static let microphone = Self(code: 71, title: "麦克风已关闭",
+        message: "未开启麦克风权限，无法听取你的语音指令。",
+        steps: ["点击“打开系统设置”并允许访问麦克风。"], fix: .appSettings)
+    static let noMedia = Self(code: 72, title: "未收到屏幕或麦克风数据",
+        message: "屏幕画面或麦克风音频已中断。",
+        steps: ["重新开始，确认已开启麦克风并选择“共享整个屏幕”。",
+                "检查网络连接是否正常。"])
+    static func service(_ message: String, by name: String = "火山引擎") -> Self {
+        Self(code: 73, title: "无法连接\(name)", message: message,
+             steps: ["请检查网络连接后重试。",
+                     "如平时开了其他 VPN，临时本地 VPN 可能会接管连接。"])
     }
-    static func account(_ message: String, at name: String = "ChatGPT") -> Self {
-        Self(code: 74, title: "\(name) needs attention", message: message, fix: .signIn)
+    static func account(_ message: String, at name: String = "火山引擎") -> Self {
+        Self(code: 74, title: "\(name)需要检查", message: message, fix: .signIn)
     }
     static func refused(_ trouble: ServiceTrouble) -> Self {
         let message: String, steps: [String]
         switch trouble.kind {
         case .usage:
-            message = "Your account has reached its Skydive limit."
-            steps = ["Check your Skydive usage in ChatGPT.", "Start again after it resets."]
+            message = "当前账号额度已达上限。"
+            steps = ["请检查余额或配额后重试。"]
         case .access:
-            return Self(code: 76, title: "This account can’t use Skydive",
-                message: "OpenAI turned down this ChatGPT account. Mobile Dive is free and has no plan of its own.",
-                steps: ["Check your ChatGPT plan. Pro and Business Premium include Skydive. Plus only has a limited trial.",
-                        "In the EEA, the UK and Switzerland, only Business Premium includes it.",
-                        "To use another account, sign out in Mobile Dive and connect ChatGPT again."]).traced(trouble.note)
+            return Self(code: 76, title: "当前账号无访问权限",
+                message: "服务端拒绝了该账号或密钥的访问请求。",
+                steps: ["请检查 API Key 权限与模型开通状态后重试。"]).traced(trouble.note)
         case .setup:
-            message = "Skydive didn’t accept how Mobile Dive started the call."
-            steps = ["Update Mobile Dive in TestFlight, then try again.",
-                     "If it’s up to date, tap Details and send the report."]
+            message = "服务端未接受当前通话参数。"
+            steps = ["点击“重试”，或点“详情”查看诊断报告。"]
         case .expired:
-            message = "The call reached the longest time Skydive allows."
-            steps = ["Tap Try again to start a new one."]
+            message = "本次通话已达到最长时长。"
+            steps = ["点击“重试”重新开始即可。"]
         case .backlog, .unacknowledged, .rejected, .other:
-            message = "Skydive reported a problem and couldn’t continue. Your setup is fine."
-            steps = ["Tap Try again.", "If it keeps happening, tap Details and send the report."]
+            message = "服务端返回异常，本机配置正常。"
+            steps = ["点击“重试”。", "如反复出现请点“详情”查看报告。"]
         }
-        return Self(code: 75, title: "Skydive stopped the call", message: message, steps: steps).traced(trouble.note)
+        return Self(code: 75, title: "通话已中止", message: message, steps: steps).traced(trouble.note)
     }
 
-    /// OpenAI answered the request to start a call with something else.
     static func declined(_ status: Int, _ reply: Data) -> Self {
         let event = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] ?? [:]
         guard !(500...599).contains(status) else {
-            return Self.service("Skydive isn’t available right now. OpenAI had a problem starting the call.").traced("HTTP \(status)")
+            return Self.service("服务端暂时不可用，请稍后重试。").traced("HTTP \(status)")
         }
         let trouble = ServiceTrouble(event, status: status)
         return Self.refused(trouble).traced("HTTP \(status) \(trouble.note)")
     }
 
-    static let guide = URL(string: "https://github.com/PallavAg/mobile-dive/blob/main/Docs/Troubleshooting.md")!
-    var link: URL { URL(string: Self.guide.absoluteString + "#" + label.lowercased()) ?? Self.guide }
+    static let guide = URL(string: "https://github.com/Fdcode6/mobile-dive")!
+    var link: URL { Self.guide }
 
-    /// Every fixed entry, for tests and for checking the guide.
     static let all: [Self] = [.localNetwork, .pairWiFi, .pairTimeout, .pairDeclined, .pairLocked, .pairSaved, .pairSetup,
         .vpnPermission, .vpnStart, .vpnLost, .vpnStop,
         .cellular, .notFound, .occupied, .pairingRejected, .identity, .verification, .tunnel, .services, .locked, .internalProblem,
         .developerMode, .supportWiFi, .download, .storage, .integrity, .request, .apple, .denied, .install, .settling, .existing, .inventory, .paused,
         .foreground, .panelOpen, .networkChange, .home, .setupTimeout, .restoreCellular,
-        .session("Ended."), .microphone, .noMedia, .service("Unavailable."), .account("Expired."),
+        .session("已结束。"), .microphone, .noMedia, .service("不可用。"), .account("已过期。"),
         .refused(ServiceTrouble([:])), .refused(ServiceTrouble([:], status: 403))]
 }
 
-/// An error from Skydive, reduced to fixed words. Its own text can quote what
-/// was typed or shown, so that text is never kept, displayed or reported.
 struct ServiceTrouble: Equatable, Sendable {
     enum Kind: String, Sendable {
         case backlog, unacknowledged, rejected, usage, access, expired, setup, other
     }
     let kind: Kind
-    /// Skydive's short name for the error, only if it looks like a name.
     let code: String
 
-    /// `status` is the answer to starting a call. It says more than the text.
     init(_ event: [String: Any], status: Int? = nil) {
         let body = event["error"] as? [String: Any]
         func field(_ name: String) -> String { body?[name] as? String ?? event[name] as? String ?? "" }
@@ -305,13 +287,9 @@ struct ServiceTrouble: Equatable, Sendable {
         }
     }
     var note: String { "\(code) \(kind.rawValue)" }
-    /// During a call an error turns down one message or drops what was planned,
-    /// and Skydive looks again. It closes the call itself when it is over.
-    /// Only these can't get better by carrying on.
     var ends: Bool { kind == .usage || kind == .expired }
 }
 
-/// What the search for the pairing service established, apart from any one try.
 struct FlightFinding: Equatable, Sendable {
     var last = FlightAttempt.at(.dial, .timeout)
     var cellularOnly = false
@@ -322,8 +300,6 @@ struct FlightFinding: Equatable, Sendable {
 }
 
 extension FlightFault {
-    /// Name the most useful cause. Developer Mode comes first because every
-    /// later symptom can follow from it.
     static func opening(_ finding: FlightFinding) -> Self {
         let opening = finding.last.opening
         if finding.developerMode == false || opening == .developerMode { return .developerMode }

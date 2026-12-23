@@ -43,7 +43,7 @@ final class LanguageStore: ObservableObject {
     private let zhBundle: Bundle?
 
     private init() {
-        current = UserDefaults.standard.string(forKey: Self.key).flatMap(AppLang.init) ?? .system
+        current = UserDefaults.standard.string(forKey: Self.key).flatMap(AppLang.init) ?? .zhHans
         if let path = Bundle.main.path(forResource: "zh-Hans", ofType: "lproj") {
             zhBundle = Bundle(path: path)
         } else {

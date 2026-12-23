@@ -2,14 +2,10 @@ import AVFAudio
 import SwiftUI
 import UserNotifications
 
-/// What to do once the page has closed. Setup needs the screen to itself.
-enum SettingsStep { case signIn, router, pair, test, check, guide, forget }
+/// 关闭设置页后需要回到首页执行的动作。
+enum SettingsStep { case signIn, pair, test, check, guide, forget }
 
-enum ActionButton {
-    static let steps = "In iPhone Settings, open Action Button, swipe to Shortcut and choose Mobile Dive, then Start a Call. Press it to start a call and again to end it. You can also say “Hey Siri, start Mobile Dive.”"
-}
-
-/// How answers sound. Kept on this phone.
+/// 语音播报与收音偏好，保存在本机。
 enum SpeechChoice {
     static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking"
     static var aloud: Bool {
@@ -18,7 +14,7 @@ enum SpeechChoice {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "VolcSpeechAPIKey") as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return !raw.isEmpty && !raw.hasPrefix("$(")
     }
-    /// The microphone stays open while Mobile Dive speaks so owners can barge in (hardened DoubaoEcho filters speaker echo).
+    /// 播报时保持收音（已增强回声过滤，支持外放随时开口打断）。
     static var open: Bool { UserDefaults.standard.object(forKey: listens) as? Bool ?? true }
 }
 
@@ -35,69 +31,51 @@ struct SettingsPage: View {
     @State private var microphone = AVAudioApplication.shared.recordPermission
     @State private var alerts: UNAuthorizationStatus?
     @State private var choosing = false
-    @State private var mix = RouterSetup.saved
     @State private var doubao = RouterSetup.doubaoSaved
-    /// iOS hasn't asked yet, or hasn't said.
     private var unknown: Bool { alerts == nil || alerts == .notDetermined }
 
     var body: some View {
-        FlightPage(title: "Settings", close: close) {
-            SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied, brain: brain)
+        FlightPage(title: "设置", close: close) {
+            SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied)
             FlightSection {
-                Status(title: "This iPhone", icon: "iphone", hue: .sky, state: paired ? "Paired" : "Pair", good: paired,
+                Status(title: "本机配对", icon: "iphone", hue: .sky, state: paired ? "已配对" : "去配对", good: paired,
                     id: "settings.pair") { go(.pair) }
                 Button { choosing = true } label: {
-                    FlightRow(title: "Your AI", note: "\(brain.isDoubao ? "豆包（\(doubao.hands.name) · \(doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准")）" : brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")", icon: "sparkles", hue: .lilac) { RowArrow() }
+                    FlightRow(title: "AI 模型", note: "豆包（\(doubao.hands.name) · \(doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准")）", icon: "sparkles", hue: .lilac) { RowArrow() }
                 }
                 .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
-                Status(title: LocalizedStringKey(brain.account), icon: "person.fill", hue: .mint, state: signedIn ? "Connected" : "Connect", good: signedIn,
-                    id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }
-                Status(title: "Microphone", note: microphone == .undetermined ? "iOS asks when you start your first call" : nil,
-                    icon: "mic.fill", hue: .rose, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,
+                Status(title: "火山引擎", icon: "person.fill", hue: .mint, state: signedIn ? "已连接" : "去配置", good: signedIn,
+                    id: "account") { go(.signIn) }
+                Status(title: "麦克风", note: microphone == .undetermined ? "首次开始通话时由系统请求权限" : nil,
+                    icon: "mic.fill", hue: .rose, state: microphone == .granted ? "已开启" : microphone == .denied ? "去开启" : nil,
                     good: microphone == .granted ? true : microphone == .denied ? false : nil, leaves: true, id: "settings.mic",
                     action: AppSettings.open)
-                Status(title: "Notifications", note: "So \(brain.name) can ask you things while you use other apps",
+                Status(title: "通知", note: "用于接收高风险操作确认与暂停控制",
                     icon: "bell.fill", hue: .lilac,
-                    state: alerts == .authorized ? "On" : unknown ? nil : "Turn on",
+                    state: alerts == .authorized ? "已开启" : unknown ? nil : "去开启",
                     good: alerts == .authorized ? true : unknown ? nil : false, leaves: true, id: "notifications",
                     action: AppSettings.notifications)
             }
             SettingsVoice()
-            SettingsLanguage()
-            FlightSection {
-                DisclosureGroup { Text(ActionButton.steps) } label: {
-                    FlightRow(title: "Action button", note: "Start a call with one press", icon: "button.programmable", hue: .sky)
-                }
-                .disclosureGroupStyle(FlightDisclosure()).accessibilityIdentifier("flight.action")
-            }
             if paired {
-                FlightSection(title: "Something not working?",
-                    footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
-                    Step(title: "Check connection", note: "See if this iPhone can be controlled", icon: "antenna.radiowaves.left.and.right",
+                FlightSection(title: "排查与工具",
+                    footer: "检查时会启用临时本地 VPN，可能会短暂断开你的其他 VPN，不会共享屏幕或发起通话。") {
+                    Step(title: "检查连接", note: "验证当前 iPhone 是否可以被控制", icon: "antenna.radiowaves.left.and.right",
                         hue: .sky, id: "check") { go(.check) }
-                    Step(title: "Test one tap", note: "Watch Mobile Dive tap a target", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
-                    Step(title: "Pair again", note: "If iOS stopped accepting this pairing", icon: "link", hue: .mint, id: "settings.repair") { go(.pair) }
-                    Step(title: "Setup guide", note: "Go through setup from the start", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
-                    Outside(title: "Fix a problem", note: "Look up a code such as MD-31", icon: "wrench.and.screwdriver.fill", hue: .sky,
-                        link: FlightFault.guide)
+                    Step(title: "单次点击测试", note: "验证 Mobile Dive 能否准确点击目标", icon: "hand.tap.fill", hue: .lilac, id: "test") { go(.test) }
+                    Step(title: "重新配对", note: "如果系统不再信任当前配对，可重新配对", icon: "link", hue: .mint, id: "settings.repair") { go(.pair) }
+                    Step(title: "设置向导", note: "从头重新走一遍配置步骤", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
                 }
             } else {
-                FlightSection(title: "Something not working?") {
-                    Step(title: "Setup guide", note: "Go through setup from the start", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
-                    Outside(title: "Fix a problem", note: "Look up a code such as MD-31", icon: "wrench.and.screwdriver.fill", hue: .sky,
-                        link: FlightFault.guide)
+                FlightSection(title: "排查与工具") {
+                    Step(title: "设置向导", note: "从头重新走一遍配置步骤", icon: "list.bullet", hue: .rose, id: "guide") { go(.guide) }
                 }
             }
-            SettingsPrivacy(paired: paired, signedIn: signedIn, brain: brain, forget: { go(.forget) }, signOut: signOut)
-            FlightSection(title: "About") {
-                Outside(title: "GitHub", note: "PallavAg/mobile-dive", icon: "chevron.left.forwardslash.chevron.right", hue: .sky,
-                    link: URL(string: "https://github.com/PallavAg/mobile-dive")!)
-                Outside(title: "X", note: "@pallavmac", icon: "at", hue: .lilac, link: URL(string: "https://x.com/pallavmac")!)
-            }
+            SettingsAccount(paired: paired, signedIn: signedIn, forget: { go(.forget) }, signOut: signOut)
             Text("Mobile Dive \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)
         }
-        .sheet(isPresented: $choosing, onDismiss: { mix = .saved; doubao = .doubaoSaved }) {
+        .sheet(isPresented: $choosing, onDismiss: { doubao = .doubaoSaved }) {
             YourAIPage(brain: brain, use: use) { choosing = false }
         }
         .task(id: scene) {
@@ -108,17 +86,15 @@ struct SettingsPage: View {
     }
 }
 
-/// The one answer most people open this page for.
 private struct SettingsSummary: View {
     let paired: Bool
     let signedIn: Bool
     let muted: Bool
-    let brain: Brain
     private var words: (title: LocalizedStringKey, note: LocalizedStringKey) {
-        if !paired { return ("Set up this iPhone", "Pair it on Wi-Fi, then connect \(brain.account).") }
-        if !signedIn { return ("Almost ready", "Connect \(brain.account) to start talking.") }
-        if muted { return ("\(brain.name) can’t hear you", "Turn on the microphone to start talking.") }
-        return ("Ready to go", "Start a call and say what you need.")
+        if !paired { return ("配置此 iPhone", "连接 Wi-Fi 完成配对后即可开始使用。") }
+        if !signedIn { return ("即将就绪", "配置火山引擎密钥后即可开始语音操控。") }
+        if muted { return ("无法听到你说话", "请在系统设置中开启麦克风权限。") }
+        return ("一切就绪", "开始通话后直接说出你的需求即可。")
     }
     var body: some View {
         HStack(spacing: 16) {
@@ -133,14 +109,12 @@ private struct SettingsSummary: View {
     }
 }
 
-/// Something that is either in order or one tap from it.
 private struct Status: View {
     let title: LocalizedStringKey
     var note: LocalizedStringKey?
     let icon: String
     let hue: FlightHue
     let state: LocalizedStringKey?
-    /// Nil while there is nothing to say yet.
     let good: Bool?
     var leaves = false
     let id: String
@@ -159,29 +133,10 @@ private struct Status: View {
         }
     }
     var body: some View {
-        if good == false {
+        if good == false || id == "account" {
             Button(action: action) { row }.buttonStyle(RowButton()).accessibilityIdentifier("flight." + id)
         } else {
             row.accessibilityElement(children: .combine)
-        }
-    }
-}
-
-private struct SettingsLanguage: View {
-    @ObservedObject private var language = LanguageStore.shared
-    var body: some View {
-        FlightSection(title: "Language") {
-            FlightRow(title: "Language", note: "\(language.current.label)", icon: "globe", hue: .sky) {
-                Picker("Language", selection: $language.current) {
-                    ForEach(AppLang.allCases) { option in
-                        Text(option.label).tag(option)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(FlightPalette.action)
-                .accessibilityIdentifier("settings.language")
-            }
         }
     }
 }
@@ -190,21 +145,20 @@ private struct SettingsVoice: View {
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
     var body: some View {
-        FlightSection(title: "Voice") {
+        FlightSection(title: "语音") {
             SpeakSwitch()
             if speaks {
-                Switch(title: "Listen while speaking", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
+                Switch(title: "播报时保持收音", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
             }
         }
     }
 }
 
-/// Turning it on gets the voice ready. Nobody has to decide about that.
 struct SpeakSwitch: View {
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     private let voice = BetterVoice.shared
     var body: some View {
-        Switch(title: "Speak replies", note: speaks ? LocalizedStringKey(voice.note) : "Hear the answers",
+        Switch(title: "语音播报回复", note: speaks ? "豆包 Vivi 2.0 实时语音播报" : "关闭后仅通过文字回复",
             icon: speaks ? "speaker.wave.2.fill" : "speaker.slash.fill", hue: .mint, on: $speaks)
             .monospacedDigit()
             .accessibilityIdentifier("flight.speak")
@@ -240,53 +194,36 @@ private struct Step: View {
     }
 }
 
-private struct Outside: View {
-    let title: LocalizedStringKey
-    var note: LocalizedStringKey?
-    let icon: String
-    let hue: FlightHue
-    let link: URL
-    var body: some View {
-        Link(destination: link) {
-            FlightRow(title: title, note: note, icon: icon, hue: hue) { RowArrow(leaves: true) }
-        }
-        .buttonStyle(RowButton())
-    }
-}
-
-private struct SettingsPrivacy: View {
+private struct SettingsAccount: View {
     let paired: Bool
     let signedIn: Bool
-    let brain: Brain
     let forget: () -> Void
     let signOut: () -> Void
     @State private var leaving = false
     @State private var removing = false
     var body: some View {
-        FlightSection(title: "Account and privacy",
-            footer: brain.routed
-                ? "What your calls send and cost is under Your AI. Mobile Dive is an independent app."
-                : "Calls use your ChatGPT allowance. Mobile Dive is an independent app. Its experimental sign-in may appear as Codex.") {
-            Outside(title: "Privacy", note: "What is shared, and with whom", icon: "hand.raised.fill", hue: .lilac,
-                link: URL(string: "https://mobile-dive.web.app/privacy")!)
-            if signedIn {
-                Button { leaving = true } label: {
-                    FlightRow(title: "Sign out of \(brain.account)", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
+        if signedIn || paired {
+            FlightSection(title: "账号与配对管理",
+                footer: "豆包视觉与语音均直连你的火山引擎账号，配对信息仅保存在本机。") {
+                if signedIn {
+                    Button { leaving = true } label: {
+                        FlightRow(title: "清除火山引擎密钥", icon: "rectangle.portrait.and.arrow.right", hue: .rose)
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")
+                    .confirmationDialog("确定清除当前保存的火山引擎密钥？", isPresented: $leaving, titleVisibility: .visible) {
+                        Button("清除密钥", role: .destructive, action: signOut)
+                    }
                 }
-                .buttonStyle(RowButton()).accessibilityIdentifier("flight.logout")
-                .confirmationDialog("Sign out of Mobile Dive?", isPresented: $leaving, titleVisibility: .visible) {
-                    Button("Sign out", role: .destructive, action: signOut)
-                }
-            }
-            if paired {
-                Button { removing = true } label: {
-                    FlightRow(title: "Remove pairing", icon: "trash.fill", hue: .rose)
-                }
-                .buttonStyle(RowButton()).accessibilityIdentifier("flight.forget")
-                .confirmationDialog("Remove the pairing and local VPN?", isPresented: $removing, titleVisibility: .visible) {
-                    Button("Remove pairing", role: .destructive, action: forget)
-                } message: {
-                    Text("Skydive can’t control this iPhone until you pair again.")
+                if paired {
+                    Button { removing = true } label: {
+                        FlightRow(title: "移除本机配对", icon: "trash.fill", hue: .rose)
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("flight.forget")
+                    .confirmationDialog("确定移除配对和本地 VPN？", isPresented: $removing, titleVisibility: .visible) {
+                        Button("移除配对", role: .destructive, action: forget)
+                    } message: {
+                        Text("重新配对前，应用将无法控制此 iPhone。")
+                    }
                 }
             }
         }

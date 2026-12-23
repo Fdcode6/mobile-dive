@@ -6,49 +6,40 @@ struct Suggestion: Identifiable {
     let hue: FlightHue
     var id: String { words }
     static let all = [
-        Suggestion(words: "Play a cooking video on YouTube", icon: "play.fill", hue: .rose),
-        Suggestion(words: "Text Sam that I’m ten minutes late", icon: "message.fill", hue: .mint),
-        Suggestion(words: "Find a coffee shop open near me", icon: "map.fill", hue: .sky),
-        Suggestion(words: "Multiply 47 by 29 in Calculator", icon: "plus.forwardslash.minus", hue: .lilac),
+        Suggestion(words: "打开京东帮我问客服这款包邮吗", icon: "bag.fill", hue: .rose),
+        Suggestion(words: "打开微信给张三发消息说我十分钟后到", icon: "message.fill", hue: .mint),
+        Suggestion(words: "打开地图搜一下附近评分高的咖啡店", icon: "map.fill", hue: .sky),
+        Suggestion(words: "打开计算器算一下 47 乘以 29", icon: "plus.forwardslash.minus", hue: .lilac),
     ]
 }
 
 struct HelpPage: View {
     let close: () -> Void
     var body: some View {
-        FlightPage(title: "How it works", close: close) {
-            FlightSection(title: "A call in three steps") {
-                HelpStep(number: 1, title: "Start", words: "Tap Start Skydive, turn on the microphone and share your entire screen.")
-                HelpStep(number: 2, title: "Talk", words: "When the Home Screen appears, say what you want. Skydive opens apps, taps and types while you watch.")
-                HelpStep(number: 3, title: "Answer or stop", words: "If Skydive asks you something, speak, reply to its notification or come back here. To end the call, tap the sharing indicator at the top of the screen or Stop Skydive. It also ends after 2 minutes without a request.")
+        FlightPage(title: "使用说明", close: close) {
+            FlightSection(title: "三步上手") {
+                HelpStep(number: 1, title: "开始共享", words: "点击“开始语音操控”，在系统共享面板打开麦克风、选择“共享整个屏幕”，再轻点面板外空白处即可继续。")
+                HelpStep(number: 2, title: "开口吩咐", words: "回到主屏幕听到“好了，请说”后直接说出需求。AI 会实时看屏并自动打开 App、点击、滑动和输入中文。")
+                HelpStep(number: 3, title: "暂停或结束", words: "灵动岛会实时显示“聆听 / 思考 / 点击 / 暂停”。长按灵动岛或下拉通知中心即可暂停、继续或结束共享；2 分钟无指令会自动暂停待机，30 分钟自动结束。")
             }
-            FlightSection(title: "Try saying") {
+            FlightSection(title: "可以试试这样说") {
                 ForEach(Suggestion.all) { idea in
                     FlightRow(title: "“\(idea.words)”", icon: idea.icon, hue: idea.hue)
                 }
             }
-            FlightSection(title: "Good to know") {
-                HelpTopic(title: "Action button", icon: "button.programmable", hue: .mint, words: "\(ActionButton.steps)")
-                HelpTopic(title: "What OpenAI receives", icon: "eye.fill", hue: .lilac,
-                    words: "Your entire screen and your voice during a call, including app switches and notifications. Skydive can also control this iPhone until the call ends. Keep sensitive information offscreen.")
-                HelpTopic(title: "Pairing", icon: "link", hue: .sky,
-                    words: "On trusted Wi-Fi, tap Pair this iPhone and allow Local Network. In Settings → Privacy & Security → Developer Mode, select Mobile Dive. If Developer Mode isn’t listed, wait 10 seconds while Mobile Dive is pairing and reopen Settings. If you need to turn it on, restart, confirm after unlocking and pair again.")
-                HelpTopic(title: "The one-time download", icon: "arrow.down", hue: .mint,
-                    words: "If iOS needs Apple’s control files, Mobile Dive downloads 20.5 MB and installs them. Keep the app open until it finishes. Speak replies also gets its voice once, 28 MB.")
-                HelpTopic(title: "Signing in", icon: "person.fill", hue: .rose,
-                    words: "Tap Connect ChatGPT once the controls are verified. Safari may show Codex, because this independent app uses an experimental sign-in. No Skydive in your plan? Tap Use OpenRouter instead.")
-                HelpTopic(title: "Your own VPN", icon: "lock.shield.fill", hue: .lilac,
-                    words: "iOS runs one VPN at a time, so Mobile Dive Local replaces yours during a call. Reconnect yours afterward if needed. If your VPN app can return 10.7.0.1 to this iPhone, Mobile Dive uses it instead and leaves it connected. Clash, sing-box and Surge support this. Fix a problem has the setting.")
-                HelpTopic(title: "Cellular data", icon: "cellularbars", hue: .sky,
-                    words: "iOS opens controls on Wi-Fi or in Airplane Mode, not on cellular alone. When asked, turn on Airplane Mode for a moment, then turn it off again. The call keeps working on cellular.")
-            }
-            FlightSection(footer: "Every problem shows a code such as MD-31. Tap Details for steps and a report you can share.") {
-                Link(destination: FlightFault.guide) {
-                    FlightRow(title: "Fix a problem", note: "Open the troubleshooting guide", icon: "wrench.and.screwdriver.fill", hue: .mint) {
-                        RowArrow(leaves: true)
-                    }
-                }
-                .buttonStyle(RowButton())
+            FlightSection(title: "使用须知") {
+                HelpTopic(title: "灵动岛与暂停控制", icon: "circle.inset.filled", hue: .sky,
+                    words: "通话期间灵动岛会用彩色汉字实时提示当前动作。长按灵动岛可展开查看你说的话与 AI 回复，并直接点击“暂停 / 继续”或“结束共享”，暂停时不消耗语音和模型额度，也无需重新共享屏幕。")
+                HelpTopic(title: "外放打断与回声过滤", icon: "waveform", hue: .rose,
+                    words: "默认开启播报时保持收音和回声过滤。AI 说话时如果你喊“停下 / 等一下 / 不对”或直接下新指令，会立刻打断当前播报。如果在极吵环境下容易误触发，可在“设置 → 语音”中关闭“播报时保持收音”。")
+                HelpTopic(title: "火山引擎与数据说明", icon: "eye.fill", hue: .lilac,
+                    words: "通话期间，屏幕截图会发送给火山方舟（豆包视觉模型）用于理解界面，麦克风语音通过豆包流式语音识别 2.0 转文字并由 Vivi 2.0 播报。暂停或结束共享后立即停止上传，操作敏感信息时请先暂停。")
+                HelpTopic(title: "本机配对与开发者模式", icon: "link", hue: .mint,
+                    words: "连接可信 Wi-Fi 后点击“配对本机”并允许本地网络权限，然后在系统“设置 → 隐私与安全性 → 开发者模式”中选择 Mobile Dive 完成信任。如刚开启开发者模式并重启手机，解锁确认后重新配对一次即可。")
+                HelpTopic(title: "本地 VPN 与你自己的 VPN", icon: "lock.shield.fill", hue: .sky,
+                    words: "iOS 同一时间只能运行一个 VPN，通话期间 Mobile Dive Local 会临时接管，结束后自动关闭。如果你平时使用 Clash / sing-box / Surge 等工具，可配置将 10.7.0.1 路由回本机实现共存。")
+                HelpTopic(title: "蜂窝网络下使用", icon: "cellularbars", hue: .mint,
+                    words: "iOS 仅在纯蜂窝网络下不会开放本地控制通道。若提示切换网络，打开控制中心开启飞行模式片刻再关闭即可建立连接，建立后蜂窝网络下照常使用。")
             }
         }
     }

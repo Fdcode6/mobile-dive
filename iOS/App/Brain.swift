@@ -8,13 +8,7 @@ enum Brain: String, CaseIterable, Sendable {
     case skydive, mix, doubao
     private static let slot = "brain"
     static var chosen: Self {
-        get {
-            if let saved = UserDefaults.standard.string(forKey: slot).flatMap(Self.init) { return saved }
-            // 本机打包内置了火山方舟密钥时，默认直接启用豆包全链路。
-            let raw = (Bundle.main.object(forInfoDictionaryKey: "VolcArkAPIKey") as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !raw.isEmpty && !raw.hasPrefix("$(") { return .doubao }
-            return .skydive
-        }
+        get { .doubao }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: slot) }
     }
     var routed: Bool { self == .mix || self == .doubao }

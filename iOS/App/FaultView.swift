@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The numbered steps for one failure.
+/// 故障排查步骤列表。
 struct FaultSteps: View {
     let fault: FlightFault
     var body: some View {
@@ -20,7 +20,7 @@ struct FaultSteps: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Step \(index + 1). \(step)")
+                    .accessibilityLabel("第 \(index + 1) 步：\(step)")
                 }
             }
             .padding(.horizontal, 18).padding(.vertical, 17)
@@ -31,7 +31,7 @@ struct FaultSteps: View {
     }
 }
 
-/// Opens the report. The code stays visible so it can be read out or searched.
+/// 查看诊断报告按钮。
 struct FaultDetailsButton: View {
     let fault: FlightFault
     let report: String
@@ -39,13 +39,13 @@ struct FaultDetailsButton: View {
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing: 6) {
-                Text("Details")
+                Text("详情")
                 Text(fault.label).font(.footnote.weight(.semibold).monospaced())
                     .foregroundStyle(FlightPalette.detail)
             }
         }
         .buttonStyle(FlightTextButton())
-        .accessibilityLabel("Details, code \(fault.label)")
+        .accessibilityLabel("详情，代码 \(fault.label)")
         .accessibilityIdentifier("flight.fault.details")
         .sheet(isPresented: $showing) { FaultSheet(fault: fault, report: report) }
     }
@@ -63,16 +63,8 @@ struct FaultSheet: View {
                 Text(fault.message).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
             }
             .padding(.horizontal, 6)
-            FlightSection {
-                Link(destination: fault.link) {
-                    FlightRow(title: "How to fix \(fault.label)", note: "Open the troubleshooting guide", icon: "book.fill", hue: .sky) {
-                        RowArrow(leaves: true)
-                    }
-                }
-                .buttonStyle(RowButton()).accessibilityIdentifier("flight.fault.guide")
-            }
-            FlightSection(title: "Report",
-                footer: "Setup steps, simple counts, sound levels, screen sizes, iPhone model and iOS version only. No names, addresses, account details or screen contents. Nothing is sent unless you share it.") {
+            FlightSection(title: "诊断报告",
+                footer: "仅包含连接阶段、统计计数、音量、屏幕尺寸、机型与系统版本，不含密钥或屏幕内容，也不会自动上传。") {
                 ScrollView(.horizontal) {
                     Text(verbatim: report).font(.caption.monospaced()).lineSpacing(3).textSelection(.enabled).padding(16)
                         .accessibilityIdentifier("flight.fault.report")
@@ -80,7 +72,6 @@ struct FaultSheet: View {
                 .scrollIndicators(.visible)
             }
         } bottom: {
-            // Always in view, also on a short screen.
             HStack(spacing: 12) {
                 Button {
                     UIPasteboard.general.string = report
@@ -88,14 +79,14 @@ struct FaultSheet: View {
                 } label: {
                     let symbol = copied ? "checkmark" : "doc.on.doc"
                     ViewThatFits(in: .horizontal) {
-                        Label(copied ? "Copied" : "Copy report", systemImage: symbol)
-                        Label(copied ? "Copied" : "Copy", systemImage: symbol)
+                        Label(copied ? "已复制" : "复制报告", systemImage: symbol)
+                        Label(copied ? "已复制" : "复制", systemImage: symbol)
                     }
                     .lineLimit(1)
                 }
                 .buttonStyle(FlightButton())
-                .accessibilityLabel(copied ? "Copied" : "Copy report").accessibilityIdentifier("flight.fault.copy")
-                ShareLink(item: report) { Label("Share", systemImage: "square.and.arrow.up").lineLimit(1) }
+                .accessibilityLabel(copied ? "已复制" : "复制报告").accessibilityIdentifier("flight.fault.copy")
+                ShareLink(item: report) { Label("分享", systemImage: "square.and.arrow.up").lineLimit(1) }
                     .buttonStyle(FlightButton(.quiet)).accessibilityIdentifier("flight.fault.share")
             }
             .padding(.horizontal, 18).padding(.vertical, 10)

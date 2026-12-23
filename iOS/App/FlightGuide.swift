@@ -1,16 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// Each screen follows a real setup milestone. Only the owner can approve
-/// pairing, the local VPN, installation or account access.
+/// 引导流程：配对本机 → 检查控制通道 → 配置火山引擎。
 struct FlightGuide: View {
     @ObservedObject var model: FlightLive
     @ObservedObject var device: FlightModel
     @ObservedObject private var language = LanguageStore.shared
     let finish: () -> Void
     let test: () -> Void
-    /// Opens the page about OpenRouter, the other account that works.
-    let router: () -> Void
+    /// 打开火山引擎配置页。
+    let configure: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.scenePhase) private var scene
@@ -18,7 +17,6 @@ struct FlightGuide: View {
     @State private var recheck = false
     private var busy: Bool { device.pairing || device.busy || model.phase != .idle || model.signingIn }
     private var repair: Bool { model.needsPairing || device.repairSuggested }
-    /// The latest failure from pairing, the tap test or the connection check.
     private var fault: FlightFault? { busy ? nil : device.fault ?? model.fault }
     private var report: String { device.fault != nil ? device.report : model.report }
     private var error: Bool { fault != nil }
@@ -29,49 +27,44 @@ struct FlightGuide: View {
     private var title: String {
         if device.pairing || device.busy { return L(device.title) }
         if let fault { return L(fault.title) }
-        if repair && !busy { return L("Pair this iPhone again") }
-        if model.signingIn { return L("Finish signing in") }
+        if repair && !busy { return "重新配对本机" }
         if let t = model.supportStep.title { return L(t) }
-        if model.phase == .stopping { return L(model.status.isEmpty ? "Finishing up" : "Checking controls") }
-        if model.phase != .idle { return L("Checking controls") }
-        if !device.paired { return device.title.isEmpty ? L("Your iPhone, by voice") : L(device.title) }
-        if verified { return L("Controls verified") }
-        return L("Check this iPhone")
+        if model.phase == .stopping { return model.status.isEmpty ? "正在收尾" : "正在检查控制通道" }
+        if model.phase != .idle { return "正在检查控制通道" }
+        if !device.paired { return device.title.isEmpty ? "用语音操控你的 iPhone" : L(device.title) }
+        if verified { return "控制通道已就绪" }
+        return "检查本机控制"
     }
     private var subtitle: String {
         if device.pairing || device.busy { return L(device.info) }
         if let fault { return L(fault.message) }
         if repair && !busy {
-            return L("iOS didn’t accept the saved pairing. Pair again on Wi-Fi. Your ChatGPT sign-in stays in place.")
+            return "iOS 不再信任已保存的配对，请在 Wi-Fi 下重新配对。你的火山引擎密钥不受影响。"
         }
-        if model.signingIn { return L("Return here after approving in Safari.") }
-        if offer { return L("One small download lets Skydive tap, type and switch apps.") }
-        if busy { return model.status.isEmpty ? L("Keep Mobile Dive open.") : L(model.status) }
+        if offer { return "需要下载一份小文件以启用点击、滑动、中文输入和切换 App 能力。" }
+        if busy { return model.status.isEmpty ? "请保持 Mobile Dive 处于前台。" : L(model.status) }
         if !device.paired {
             return device.info.isEmpty
-                ? L("Ask Skydive to open apps, tap and type. Pair this iPhone on Wi-Fi to get started.")
+                ? "连接可信 Wi-Fi 并配对本机后，豆包即可帮你打开 App、点击、滑动和输入中文。"
                 : L(device.info)
         }
         if complete {
-            return L("Try a tap here, or finish setup and start talking to Skydive.")
+            return "可以先测试一次点击，或完成设置开始语音操控。"
         }
         if verified {
-            return model.brain.isDoubao ? "配置火山引擎以启用豆包全链路。" : model.brain.routed ? L("Connect OpenRouter to use your own models.") : L("Connect ChatGPT to use Skydive.")
+            return "本机控制已验证通过，请配置火山引擎密钥以启用豆包全链路。"
         }
-        return L("You’re paired. Let’s make sure Skydive can control your iPhone.")
+        return "已完成配对，接下来验证系统能否正常接收点击和切换 App。"
     }
     private var note: String {
-        if busy { return "" }
-        if fault != nil { return "" }
-        if repair { return "Approve Mobile Dive in Settings → Privacy & Security → Developer Mode." }
-        let files = "Setup may download 20.5\u{00A0}MB and send device details to Apple."
-        if !device.paired { return "Pairing stays on your iPhone. " + files }
-        if offer { return "20.5 MB from GitHub or jsDelivr. Apple receives device details to approve setup." }
-        if verified && !model.signedIn {
-            return "Independent app. Sign-in may say Codex."
-        }
-        if complete { return "You’ll approve the mic and screen before each call." }
-        return "Uses a local VPN, which may disconnect yours. " + files
+        if busy || fault != nil { return "" }
+        if repair { return "请在系统“设置 → 隐私与安全性 → 开发者模式”中选择 Mobile Dive 完成信任。" }
+        let files = "首次初始化可能需要下载约 20.5 MB 组件并向 Apple 验证签名。"
+        if !device.paired { return "配对信息仅保存在本机。" + files }
+        if offer { return "组件约 20.5 MB，下载时会向 Apple 请求签名授权。" }
+        if verified && !model.signedIn { return "密钥仅保存在本机，直连你的火山引擎账号。" }
+        if complete { return "每次开始通话前都需要你手动允许麦克风与屏幕共享。" }
+        return "检查时会启用临时本地 VPN，可能会短暂断开你的其他 VPN。" + files
     }
     var body: some View {
         GeometryReader { bounds in
@@ -97,7 +90,7 @@ struct FlightGuide: View {
                             let value = model.checked ? 1 : progress
                             ProgressView(value: value)
                                 .progressViewStyle(SetupTrack())
-                                .accessibilityLabel("Setup progress")
+                                .accessibilityLabel("配置进度")
                                 .accessibilityIdentifier("flight.preparation.progress")
                                 .frame(maxWidth: 230).padding(.horizontal, 28).padding(.top, 24)
                                 .animation(reduced ? nil : .easeOut(duration: 0.23), value: value)
@@ -109,11 +102,9 @@ struct FlightGuide: View {
                                 FaultSteps(fault: fault).padding(.horizontal, 22).padding(.top, 20)
                             }
                             if device.pairing {
-                                Text(
-                                    "If iOS needs a restart, confirm Developer Mode after unlocking, then pair again."
-                                )
-                                .foregroundStyle(FlightPalette.detail).font(.subheadline).padding(.horizontal, 32)
-                                .padding(.top, 18)
+                                Text("如果系统提示重启，解锁后请确认开启开发者模式，再重新配对。")
+                                    .foregroundStyle(FlightPalette.detail).font(.subheadline).padding(.horizontal, 32)
+                                    .padding(.top, 18)
                             } else if busy {
                                 ProgressView().tint(FlightPalette.action).padding(.top, 20)
                             }
@@ -129,20 +120,20 @@ struct FlightGuide: View {
                         HStack(spacing: 28) {
                             FaultDetailsButton(fault: fault, report: report)
                             if fault.fix == .appSettings {
-                                Button("Try again") { device.paired ? check() : device.pair() }
+                                Button("重试") { device.paired ? check() : device.pair() }
                                     .accessibilityIdentifier("flight.recheck")
                             } else if device.paired && fault.fix != .retry && fault.fix != .prepare {
-                                Button("Check again", action: check)
+                                Button("重新检查", action: check)
                                     .accessibilityIdentifier("flight.recheck")
                             }
                         }
                     } else if repair && !busy {
-                        Button("Check again", action: check)
+                        Button("重新检查", action: check)
                             .accessibilityIdentifier("flight.recheck")
                     } else if complete {
-                        Button("Test one tap", action: test).accessibilityIdentifier("flight.guide.tap")
+                        Button("单次点击测试", action: test).accessibilityIdentifier("flight.guide.tap")
                     } else if offer {
-                        Button("Setup details") { showingDetails = true }
+                        Button("安装说明") { showingDetails = true }
                             .accessibilityIdentifier("flight.details")
                     } }.buttonStyle(FlightTextButton())
                     mainButton
@@ -161,16 +152,16 @@ struct FlightGuide: View {
                 if recheck && offer && scene == .active { model.checkConnection() }
             }
         ) {
-            FlightPage(title: "Setup details", id: "flight.details.done", close: { showingDetails = false }) {
+            FlightPage(title: "安装说明", id: "flight.details.done", close: { showingDetails = false }) {
                 FlightSection {
-                    info("What it is", "iphone", .sky,
-                        "Apple’s Developer Disk Image adds the controls Skydive needs. Use it only if you’re authorized to use Apple’s developer tools.")
-                    info("Where it comes from", "arrow.down", .mint,
-                        "Mobile Dive downloads 20.5 MB over Wi-Fi from doronz88’s DeveloperDiskImage mirror on GitHub, or its copy on jsDelivr, and checks every file against Xcode 27C47. It downloads before starting the local VPN, so your own VPN stays on until then.")
-                    info("What Apple receives", "lock.shield.fill", .lilac,
-                        "For signing, Mobile Dive sends device identifiers directly to Apple. Your screen and microphone stay private during setup.")
+                    info("这是什么", "iphone", .sky,
+                        "Apple 开发者磁盘镜像为本机提供受信任的触控与界面控制服务。")
+                    info("文件来源", "arrow.down", .mint,
+                        "Mobile Dive 通过 Wi-Fi 下载约 20.5 MB 组件并校验完整性，下载完成前不会断开你自己的 VPN。")
+                    info("签名验证", "lock.shield.fill", .lilac,
+                        "安装时仅向 Apple 签名服务器校验设备标识，不上传屏幕或麦克风数据。")
                 }
-                Button("Check again") {
+                Button("重新检查") {
                     recheck = true
                     showingDetails = false
                 }
@@ -194,11 +185,9 @@ struct FlightGuide: View {
             if model.supportStep == .installing || model.phase == .stopping {
                 Color.clear.frame(height: 60).accessibilityHidden(true)
             } else {
-                button("Cancel", "stop", secondary: true) {
+                button("取消", "stop", secondary: true) {
                     if device.pairing || device.busy {
                         device.stop()
-                    } else if model.signingIn {
-                        model.cancelSignIn()
                     } else {
                         model.stop()
                     }
@@ -206,46 +195,28 @@ struct FlightGuide: View {
             }
         } else if let fault, fault.fix != .none {
             switch fault.fix {
-            case .pair: button("Pair again", "repair", action: device.pair)
-            case .appSettings: button("Open Settings", "settings.open", action: AppSettings.open)
-            case .signIn: accounts
+            case .pair: button("重新配对", "repair", action: device.pair)
+            case .appSettings: button("打开系统设置", "settings.open", action: AppSettings.open)
+            case .signIn: button("配置火山引擎", "connect", action: configure)
             case .prepare where model.supportStep == .offer:
-                button("Try again", "prepare", action: model.prepareControls)
+                button("重试", "prepare", action: model.prepareControls)
             default:
-                if device.paired { button("Try again", "verify", action: check) }
-                else { button("Pair this iPhone", "pair", action: device.pair) }
+                if device.paired { button("重试", "verify", action: check) }
+                else { button("配对本机", "pair", action: device.pair) }
             }
         } else if repair {
-            button("Pair again", "repair", action: device.pair)
+            button("重新配对", "repair", action: device.pair)
         } else if !device.paired {
-            button("Pair this iPhone", "pair", action: device.pair)
+            button("配对本机", "pair", action: device.pair)
         } else if offer {
-            button("Download and install", "prepare", action: model.prepareControls)
+            button("下载并安装", "prepare", action: model.prepareControls)
         } else if !verified {
-            button("Check connection", "verify", action: check)
+            button("检查连接", "verify", action: check)
         } else if !model.signedIn {
-            accounts
+            button("配置火山引擎", "connect", action: configure)
         } else {
-            button("Finish setup", "finish", action: finish)
+            button("完成设置", "finish", action: finish)
         }
-    }
-    /// Either account is enough.
-    @ViewBuilder private var accounts: some View {
-        if model.brain.isDoubao {
-            button("配置火山引擎", "connect") { model.signIn(.doubao) }
-            other("Use OpenRouter instead", action: router)
-        } else if model.brain.routed {
-            button("Connect OpenRouter", "connect", action: router)
-            other("Use ChatGPT instead") { model.signIn(.skydive) }
-        } else {
-            button("Connect ChatGPT", "connect") { model.signIn() }
-            other("Use OpenRouter instead", action: router)
-        }
-    }
-    private func other(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(label, action: action).font(.subheadline.weight(.medium)).foregroundStyle(FlightPalette.action)
-            .buttonStyle(.plain).frame(minHeight: 44).contentShape(Rectangle())
-            .accessibilityIdentifier("flight.connect.other")
     }
     private func check() {
         device.repairSuggested = false
@@ -257,7 +228,7 @@ struct FlightGuide: View {
     {
         Button(action: action) {
             HStack(spacing: 10) {
-                Text(L(label)).font(.headline)
+                Text(label).font(.headline)
                 if !secondary { Image(systemName: "arrow.right").font(.callout.bold()).accessibilityHidden(true) }
             }
         }.buttonStyle(FlightButton(secondary ? .quiet : .primary))
@@ -265,14 +236,13 @@ struct FlightGuide: View {
     }
 }
 
-/// The whole of setup at a glance, so nobody wonders how much is left.
 private struct SetupSteps: View {
     let step: Int
     let finished: Bool
     @Environment(\.dynamicTypeSize) private var type
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(Array(["Pair", "Check", "Connect"].enumerated()), id: \.element) { index, name in
+            ForEach(Array(["配对", "检查", "配置"].enumerated()), id: \.element) { index, name in
                 let done = finished || index + 1 < step, now = !finished && index + 1 == step
                 if index > 0 {
                     Capsule().fill(FlightPalette.ink.opacity(done || now ? 0.35 : 0.12)).frame(width: 16, height: 2)
@@ -292,11 +262,10 @@ private struct SetupSteps: View {
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .accessibilityElement(children: .ignore).accessibilityLabel(finished ? "Setup complete" : "Step \(step) of 3")
+        .accessibilityElement(children: .ignore).accessibilityLabel(finished ? "配置完成" : "第 \(step) 步，共 3 步")
     }
 }
 
-/// Keep a single native progress element. The track itself is decoration.
 private struct SetupTrack: ProgressViewStyle {
     func makeBody(configuration: Configuration) -> some View {
         let fraction = configuration.fractionCompleted ?? 0

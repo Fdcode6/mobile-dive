@@ -2,8 +2,7 @@ import AVFAudio
 import SwiftUI
 import UIKit
 
-/// A single owner-initiated path from local setup to live sharing. Opening a
-/// sheet, closing Safari or returning from Settings never starts a session.
+/// 主页面：仅由用户手动触发连接与共享屏幕，界面精简纯中文，直连豆包全链路。
 struct LiveView: View {
     @ObservedObject var model: FlightLive
     @ObservedObject var setup: FlightModel
@@ -12,21 +11,18 @@ struct LiveView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: Panel?
-    @State private var page: AuthorizationPage?
     @State private var afterSheet: SettingsStep?
     @State private var showTest = false
     @AppStorage("flight.completedSetup") private var completedSetup = false
     @State private var pendingCheck = false
     @State private var draft = ""
-    /// Whole spins of the cloud, one for each tap.
     @State private var turns = 0.0
     @FocusState private var writing: Bool
     @State private var micDenied = AVAudioApplication.shared.recordPermission == .denied
 
     private enum Panel: String, Identifiable {
-        case settings = "Settings"
-        case help = "How it works"
-        case router = "OpenRouter"
+        case settings = "设置"
+        case help = "使用说明"
         case doubao = "火山引擎"
         var id: String { rawValue }
     }
@@ -48,14 +44,13 @@ struct LiveView: View {
     private var level: Double {
         model.level.isFinite ? max(0, min(1, Double(model.level))) : 0
     }
-    private var paused: Bool { sheet != nil || page != nil || showTest || scene != .active }
+    private var paused: Bool { sheet != nil || showTest || scene != .active }
     private var answer: String? {
         guard idle, setup.paired, model.signedIn, !interrupted, !micDenied,
             let text = model.lastAnswer, !text.isEmpty
         else { return nil }
         return text
     }
-    /// What Skydive said last, while the call is open.
     private var said: String? {
         guard live, model.ask == nil, let text = model.lastAnswer, !text.isEmpty else { return nil }
         return text
@@ -66,7 +61,6 @@ struct LiveView: View {
         draft = ""
         writing = false
     }
-    /// Set up, between calls, with nothing to fix.
     private var settled: Bool {
         idle && !interrupted && setup.paired && model.signedIn && !micDenied
     }
@@ -85,9 +79,8 @@ struct LiveView: View {
                             pendingCheck = false
                             model.dismissError()
                             completedSetup = true
-                        }, test: { showTest = true }, router: { sheet = .router })
+                        }, test: { showTest = true }, configure: { sheet = .doubao })
                 } else {
-                    if settled { MakerLinks().padding(.top, 12) }
                     ScrollView {
                         VStack(spacing: 32) {
                             orb
@@ -112,11 +105,9 @@ struct LiveView: View {
             .background { FlightSky() }
             .animation(reduced ? nil : .smooth(duration: 0.32), value: model.phase)
             .toolbar(.hidden, for: .navigationBar)
-            // The touch probe requires its window's root controller to be free
-            // of presented controllers. Push it only after the sheet is gone.
             .navigationDestination(isPresented: $showTest) {
                 FlightView(model: setup)
-                    .navigationTitle("Test one tap")
+                    .navigationTitle("单次点击测试")
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(setup.busy || setup.pairing)
                     .toolbar(.visible, for: .navigationBar)
@@ -129,22 +120,13 @@ struct LiveView: View {
                 switch panel {
                 case .settings:
                     SettingsPage(
-                        paired: setup.paired, signedIn: model.signedIn, canSignIn: setup.paired && (model.readyForLogin || model.brain.routed),
+                        paired: setup.paired, signedIn: model.signedIn, canSignIn: setup.paired,
                         brain: model.brain, use: model.use,
                         go: { step in
                             afterSheet = step
                             sheet = nil
                         }, signOut: model.signOut, close: { sheet = nil })
                 case .help: HelpPage { sheet = nil }
-                case .router:
-                    RouterPage(connect: {
-                        afterSheet = .router
-                        sheet = nil
-                    }, paste: { key in
-                        let trouble = await model.connect(key: key)
-                        if trouble == nil { sheet = nil }
-                        return trouble
-                    }, close: { sheet = nil })
                 case .doubao:
                     DoubaoPage(save: { config in
                         let trouble = await model.connect(doubao: config)
@@ -161,12 +143,9 @@ struct LiveView: View {
             completedSetup = false
         }
         .onAppear {
-            // Setup often ends in a restart. Pick it up where it stopped.
             if setup.paired && !completedSetup { pendingCheck = true }
         }
         .onChange(of: setup.pairingRevision) { _, _ in
-            // A successful replacement keeps paired == true. It must still
-            // invalidate the previous session and verify the new trust.
             model.pairingChanged()
             completedSetup = false
             pendingCheck = true
@@ -176,7 +155,6 @@ struct LiveView: View {
         }
         .task(id: pendingCheck && scene == .active && idle && sheet == nil && !showTest) {
             guard pendingCheck, setup.paired, scene == .active, idle, sheet == nil, !showTest else { return }
-            // Returning from Settings can produce more than one activation.
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard pendingCheck, setup.paired, scene == .active, idle, sheet == nil, !showTest,
                 UIApplication.shared.isProtectedDataAvailable
@@ -192,17 +170,6 @@ struct LiveView: View {
         }
         .onChange(of: scene) { _, phase in
             if phase == .active { micDenied = AVAudioApplication.shared.recordPermission == .denied }
-        }
-        .onChange(of: model.account.browserURL) { _, url in
-            page = url.map { AuthorizationPage(url: $0) }
-        }
-        .sheet(
-            item: $page,
-            onDismiss: {
-                if model.account.browserURL != nil { model.cancelSignIn() }
-            }
-        ) { login in
-            LoginSheet(url: login.url).ignoresSafeArea()
         }
     }
 
@@ -228,7 +195,7 @@ struct LiveView: View {
                         width: 46, height: 46)
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle())
                     .disabled(!idle).opacity(idle ? 1 : 0).accessibilityHidden(!idle)
-                    .accessibilityLabel("Close setup").accessibilityIdentifier("flight.skip")
+                    .accessibilityLabel("关闭引导").accessibilityIdentifier("flight.skip")
             } else {
                 tool(.help, "questionmark")
             }
@@ -262,7 +229,6 @@ struct LiveView: View {
         .modifier(FlightBob(on: idle && !interrupted && !paused))
         .padding(.bottom, 10)
     }
-    /// Put away the last answer, error or check and return to "Ready when you are".
     private func reset() {
         guard idle else { return }
         withAnimation(reduced ? nil : .smooth(duration: 0.32)) { model.clear() }
@@ -270,47 +236,45 @@ struct LiveView: View {
 
     private var headline: String {
         if setup.pairing || setup.busy { return L(setup.title) }
-        if model.signingIn { return L("Finish signing in") }
         switch model.phase {
         case .idle:
             if interrupted, let fault = model.fault { return L(fault.title) }
-            if !setup.paired { return setup.title.isEmpty ? L("Your iPhone, by voice") : L(setup.title) }
-            if model.checked { return L("Controls verified") }
-            if shouldCheck { return L("Check iPhone controls") }
-            if !model.signedIn { return L("Connect your account") }
-            if micDenied { return L("Microphone is off") }
-            return L("Ready when you are")
-        case .waking, .connecting: return L(model.checking ? "Checking controls" : "Warming up")
-        case .sharing: return L("Share your screen")
-        case .live: return L(model.ask != nil ? "Allow this step?" : model.userPaused ? "Paused" : "I’m listening")
-        case .testing: return L("Checking controls")
-        case .stopping: return L(model.status.isEmpty ? "Ending session" : "Warming up")
+            if !setup.paired { return setup.title.isEmpty ? "用语音操控你的 iPhone" : L(setup.title) }
+            if model.checked { return "控制通道已就绪" }
+            if shouldCheck { return "检查 iPhone 控制通道" }
+            if !model.signedIn { return "配置火山引擎" }
+            if micDenied { return "麦克风已关闭" }
+            return "准备就绪"
+        case .waking, .connecting: return model.checking ? "正在检查控制通道" : "正在准备"
+        case .sharing: return "共享你的屏幕"
+        case .live: return model.ask != nil ? "允许执行此操作？" : model.userPaused ? "已暂停" : "正在聆听"
+        case .testing: return "正在检查控制通道"
+        case .stopping: return model.status.isEmpty ? "正在结束通话" : "正在准备"
         }
     }
     private var detail: String {
         if setup.pairing || setup.busy { return L(setup.info) }
-        if model.signingIn { return L("Return here after approving in Safari.") }
         if interrupted { return model.fault.map { L($0.message) } ?? "" }
         if !model.status.isEmpty && model.phase != .idle { return L(model.status) }
         switch model.phase {
         case .idle:
             if !setup.paired {
                 return setup.info.isEmpty
-                    ? L("Join trusted Wi-Fi. Pair this iPhone to let Skydive tap, swipe and type.") : L(setup.info)
+                    ? "请连接可信 Wi-Fi，配对本机以启用点击、滑动和中文输入。" : L(setup.info)
             }
-            if shouldCheck { return L("Check that iOS can open apps and handle taps before you sign in.") }
-            if !model.signedIn { return L("This iPhone is ready. Connect your account to use Skydive.") }
-            if micDenied { return L("Allow microphone access for Mobile Dive in Settings.") }
-            if model.checked { return L("Your iPhone is ready. The local VPN is off.") }
-            return L("Say what you need when the Home Screen appears.")
-        case .sharing: return L("Turn on Microphone, choose Share Entire Screen, then close the panel.")
+            if shouldCheck { return "先确认 iOS 可以打开 App 并接收点击操作。" }
+            if !model.signedIn { return "iPhone 已就绪，请配置火山引擎密钥后开始使用。" }
+            if micDenied { return "请在系统设置中允许 Mobile Dive 使用麦克风。" }
+            if model.checked { return "iPhone 已准备就绪，本地 VPN 已关闭。" }
+            return "回到主屏幕后，直接说出你的需求即可。"
+        case .sharing: return "打开麦克风，选择“共享整个屏幕”，然后轻点空白处关闭面板。"
         case .live:
             return model.userPaused
-                ? L("Screen share stays ready. Tap Resume when you need me.")
-                : L("Use any app while I work. Come back here to reply or stop.")
-        case .waking, .connecting: return L("Keep Mobile Dive open.")
-        case .testing: return L("Keep this screen visible.")
-        case .stopping: return L("Closing the microphone and screen share.")
+                ? "屏幕共享保持就绪，需要时点击“继续”即可。"
+                : "可在灵动岛实时查看进度，长按灵动岛或回到这里可暂停/结束。"
+        case .waking, .connecting: return "请保持 Mobile Dive 处于前台。"
+        case .testing: return "请保持当前页面可见。"
+        case .stopping: return "正在关闭麦克风和屏幕共享。"
         }
     }
     @ViewBuilder private var message: some View {
@@ -323,7 +287,7 @@ struct LiveView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24).padding(.vertical, 20)
                     .flightCard()
-                    .accessibilityAction(named: "Clear answer", reset)
+                    .accessibilityAction(named: "清除回复", reset)
                     .accessibilityIdentifier("flight.answer")
             } else {
                 Text(headline).font(.largeTitle.weight(.bold)).tracking(-1.15)
@@ -351,7 +315,7 @@ struct LiveView: View {
                     FaultSteps(fault: fault).padding(.top, 10)
                     HStack(spacing: 28) {
                         FaultDetailsButton(fault: fault, report: model.report)
-                        Button("Dismiss", action: model.dismissError)
+                        Button("关闭", action: model.dismissError)
                             .buttonStyle(FlightTextButton()).accessibilityIdentifier("flight.dismiss")
                     }
                 } else if live {
@@ -371,9 +335,9 @@ struct LiveView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("flight.ask")
             HStack(spacing: 12) {
-                Button("Don’t Allow") { model.allow(false) }.buttonStyle(FlightButton(.quiet))
+                Button("不允许") { model.allow(false) }.buttonStyle(FlightButton(.quiet))
                     .accessibilityIdentifier("flight.deny")
-                Button("Allow") { model.allow(true) }.buttonStyle(FlightButton())
+                Button("允许") { model.allow(true) }.buttonStyle(FlightButton())
                     .accessibilityIdentifier("flight.allow")
             }
         }
@@ -382,7 +346,7 @@ struct LiveView: View {
     }
     private var answering: some View {
         HStack(spacing: 8) {
-            TextField("Reply to \(model.brain.name)", text: $draft, axis: .vertical).lineLimit(1...4)
+            TextField("给豆包发文字指令", text: $draft, axis: .vertical).lineLimit(1...4)
                 .focused($writing).submitLabel(.send).multilineTextAlignment(.leading)
                 .onChange(of: draft) { _, text in
                     if text.hasSuffix("\n") { send() }
@@ -396,7 +360,7 @@ struct LiveView: View {
             }
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
-            .accessibilityLabel("Send").accessibilityIdentifier("flight.send").padding(.trailing, 4)
+            .accessibilityLabel("发送").accessibilityIdentifier("flight.send").padding(.trailing, 4)
         }
         .background(.white.opacity(0.9), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(FlightPalette.ink.opacity(0.1), lineWidth: 1))
@@ -409,7 +373,7 @@ struct LiveView: View {
                 Button(action: model.togglePause) {
                     HStack(spacing: 8) {
                         Image(systemName: model.userPaused ? "play.fill" : "pause.fill").accessibilityHidden(true)
-                        Text(L(model.userPaused ? "Resume" : "Pause"))
+                        Text(model.userPaused ? "继续" : "暂停")
                     }
                 }
                 .buttonStyle(FlightButton(model.userPaused ? .primary : .quiet))
@@ -417,39 +381,35 @@ struct LiveView: View {
                 Button(action: model.stop) {
                     HStack(spacing: 8) {
                         Image(systemName: "stop.fill").foregroundStyle(Color(red: 1, green: 0.49, blue: 0.55)).accessibilityHidden(true)
-                        Text(L("End sharing"))
+                        Text("结束共享")
                     }
                 }
                 .buttonStyle(FlightButton(.primary))
                 .accessibilityIdentifier("flight.stop")
             }
         } else if !idle {
-            primary(
-                "Cancel", icon: "xmark", id: "stop", secondary: true
-            ) {
+            primary("取消", icon: "xmark", id: "stop", secondary: true) {
                 if setup.pairing || setup.busy {
                     setup.stop()
-                } else if model.signingIn {
-                    model.cancelSignIn()
                 } else {
                     model.stop()
                 }
             }.disabled(model.phase == .stopping || model.supportStep == .installing)
         } else if interrupted, let fault = model.fault, fault.fix == .appSettings {
-            primary("Open Settings", icon: "gearshape", id: "settings.open", perform: AppSettings.open)
+            primary("打开系统设置", icon: "gearshape", id: "settings.open", perform: AppSettings.open)
         } else if interrupted, let fault = model.fault, fault.fix == .pair {
-            primary("Pair again", icon: "link", id: "repair", perform: setup.pair)
+            primary("重新配对", icon: "link", id: "repair", perform: setup.pair)
         } else if !setup.paired {
-            primary("Pair this iPhone", icon: "iphone", id: "pair", perform: setup.pair)
+            primary("配对本机", icon: "iphone", id: "pair", perform: setup.pair)
         } else if shouldCheck {
-            primary("Check connection", icon: "checkmark.circle", id: "verify", perform: model.checkConnection)
+            primary("检查连接", icon: "checkmark.circle", id: "verify", perform: model.checkConnection)
         } else if !model.signedIn {
-            primary("Connect \(model.brain.account)", icon: "arrow.up.right", id: "connect") { model.signIn() }
+            primary("配置火山引擎", icon: "key.fill", id: "connect") { sheet = .doubao }
         } else if micDenied {
-            primary("Open Settings", icon: "gearshape", id: "microphone", perform: AppSettings.open)
+            primary("打开系统设置", icon: "gearshape", id: "microphone", perform: AppSettings.open)
         } else {
             Button(action: model.start) {
-                Label(interrupted ? "Try again" : model.brain.routed ? "Start talking" : "Start Skydive", systemImage: interrupted ? "arrow.clockwise" : "mic.fill")
+                Label(interrupted ? "重试" : "开始语音操控", systemImage: interrupted ? "arrow.clockwise" : "mic.fill")
             }
             .buttonStyle(FlightButton(large: true)).accessibilityIdentifier("flight.start")
         }
@@ -464,7 +424,7 @@ struct LiveView: View {
                     live ? Color(red: 1, green: 0.49, blue: 0.55) : secondary ? FlightPalette.ink : .white
                 )
                 .accessibilityHidden(true)
-                Text(L(name))
+                Text(name)
             }
         }
         .buttonStyle(FlightButton(secondary && !live ? .quiet : .primary))
@@ -473,29 +433,25 @@ struct LiveView: View {
     private var disclosure: some View {
         Group {
             if idle && !setup.paired {
-                Text("Setup uses a local VPN, which may disconnect yours.")
+                Text("配对与检查会使用临时本地 VPN，可能会短暂断开你的其他 VPN。")
             } else if idle && shouldCheck {
-                Text("This check uses a local VPN, which may disconnect yours.")
+                Text("检查时会使用临时本地 VPN，可能会短暂断开你的其他 VPN。")
             } else if idle && !model.signedIn {
-                Text("Independent app. Sign-in may say Codex.")
+                Text("密钥仅保存在本机，直连你的火山引擎账号。")
             } else if idle && !micDenied {
-                Text(model.brain.isDoubao ? "豆包（火山方舟）查看屏幕，豆包语音处理识别与播报。"
-                    : model.brain.routed ? "\(RouterSetup.saved.hands.maker) gets your screen and ElevenLabs your voice during a call."
-                    : "OpenAI sees your screen and hears you during a call.")
+                Text("豆包（火山方舟）查看屏幕，豆包语音处理识别与播报。")
             }
         }.font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2).frame(maxWidth: 325)
     }
 
-    /// The Action button or Siri. Unfinished setup just stays on screen.
     private func pressed() async {
         if live { model.stop(); return }
         afterSheet = nil
         sheet = nil
-        // A page may be closing, or the last call.
         for _ in 0..<50 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
-        guard !guided, idle, page == nil, !showTest else { return }
+        guard !guided, idle, !showTest else { return }
         model.start()
     }
 
@@ -503,14 +459,10 @@ struct LiveView: View {
         let action = afterSheet
         afterSheet = nil
         guard scene == .active, UIApplication.shared.isProtectedDataAvailable,
-            idle, !showTest, page == nil
+            idle, !showTest
         else { return }
         switch action {
-        case .signIn:
-            if model.brain.isDoubao { sheet = .doubao }
-            else if model.brain.routed { sheet = .router }
-            else { model.signIn() }
-        case .router: model.signIn(.mix)
+        case .signIn: sheet = .doubao
         case .pair: setup.pair()
         case .guide:
             model.pairingChanged()
@@ -520,66 +472,5 @@ struct LiveView: View {
         case .forget: setup.forget()
         case nil: break
         }
-    }
-}
-
-/// Two equal links across the top. On a wide screen they stop growing.
-private struct MakerLinks: View {
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) { links }
-            VStack(spacing: 8) { links }
-        }
-        .frame(maxWidth: 420).padding(.horizontal, 18)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-    }
-    @ViewBuilder private var links: some View {
-        MakerLink(page: URL(string: "https://x.com/pallavmac")!, fill: .black, ink: .white, id: "x") {
-            Text("Follow me on")
-            XMark().fill(style: FillStyle(eoFill: true)).frame(width: 15, height: 15)
-        }
-        .accessibilityLabel("Follow me on X")
-        MakerLink(page: URL(string: "https://buymeacoffee.com/pallavag")!, fill: Color(red: 1, green: 0.867, blue: 0), id: "coffee") {
-            Image(systemName: "cup.and.saucer.fill").font(.footnote.weight(.semibold))
-            Text("Buy me a coffee")
-        }
-        .accessibilityLabel("Buy me a coffee")
-    }
-}
-
-private struct MakerLink<Words: View>: View {
-    let page: URL
-    let fill: Color
-    var ink = FlightPalette.ink
-    let id: String
-    @ViewBuilder let words: Words
-    var body: some View {
-        Link(destination: page) {
-            HStack(spacing: 7) { words }
-                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
-                .foregroundStyle(ink)
-                .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 46)
-                .background(fill, in: Capsule()).contentShape(Capsule())
-        }
-        .accessibilityIdentifier("flight." + id)
-    }
-}
-
-/// X's logo, which isn't among Apple's symbols.
-private struct XMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        func part(_ points: [(Double, Double)]) -> Path {
-            Path { p in
-                p.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
-                p.closeSubpath()
-            }
-        }
-        var mark = part([(18.244, 2.25), (21.552, 2.25), (14.325, 10.51), (22.827, 21.75), (16.17, 21.75), (10.956, 14.933),
-                         (4.99, 21.75), (1.68, 21.75), (9.41, 12.915), (1.254, 2.25), (8.08, 2.25), (12.793, 8.481)])
-        mark.addPath(part([(17.083, 19.77), (18.916, 19.77), (7.084, 4.126), (5.117, 4.126)]))
-        let size = 21.6
-        return mark.applying(CGAffineTransform(translationX: -1.24, y: -1.2)
-            .concatenating(CGAffineTransform(scaleX: rect.width / size, y: rect.height / size))
-            .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)))
     }
 }
