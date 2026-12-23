@@ -104,6 +104,9 @@ extension SessionNotices {
             case .answer(let value):
                 key = "answer"
                 let question = value.hasSuffix("?") || value.hasSuffix("？")
+                // 已开启语音播报且已有灵动岛状态时，普通回复不再弹出顶部横幅遮挡界面；
+                // 仅在提问需要回复或用户关闭了语音播报时才推送横幅。
+                guard question || !SpeechChoice.aloud else { return }
                 content.title = question ? "\(Brain.chosen.name) asks" : Brain.chosen.name
                 content.body = value
                 content.categoryIdentifier = NoticeDesk.reply

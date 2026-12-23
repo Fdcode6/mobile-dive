@@ -24,7 +24,7 @@ targets:
   MobileDive:
     type: application
     platform: iOS
-    sources: [App]
+    sources: [App, Shared]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -60,6 +60,8 @@ targets:
         NSCameraUsageDescription: "The WebRTC library supports camera video. Mobile Dive shares only your screen and microphone during a session and does not request camera access."
         NSMicrophoneUsageDescription: Your voice and the entire shared screen go to OpenAI during your Skydive session.
         UIBackgroundModes: [audio, screen-capture]
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         NSBonjourServices: ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"]
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*"]
         VolcArkAPIKey: "$(VOLC_ARK_API_KEY)"
@@ -68,6 +70,8 @@ targets:
         VolcSpeechSpeaker: "$(VOLC_SPEECH_SPEAKER)"
     dependencies:
       - target: MobileDiveRoute
+        embed: true
+      - target: MobileDiveLive
         embed: true
       - package: DiveVoice
       - sdk: SystemConfiguration.framework
@@ -102,6 +106,30 @@ targets:
         SKIP_INSTALL: YES
     dependencies:
       - sdk: NetworkExtension.framework
+  MobileDiveLive:
+    type: app-extension
+    platform: iOS
+    sources: [Live, Shared]
+    info:
+      path: LiveInfo.plist
+      properties:
+        CFBundleDisplayName: Mobile Dive Live
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.fight.mobiledive.widget
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DIVE_FLIGHT"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
 schemes:
   MobileDive:
     build:

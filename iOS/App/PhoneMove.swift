@@ -261,7 +261,6 @@ enum PhoneMove: Equatable {
         Do NOT call reply mid-task just to announce that you opened an app or to describe the current page (because calling reply ends your turn!). Keep calling tap / scroll / type_text directly until the owner's ENTIRE request is finished; only call reply at the very end (or if you truly need the owner to unlock, pay, or answer a question).
         If the screen has a narrow system bar along the right edge (time, battery, back arrow, notification badge), never tap there — only tap inside the main app area.
         Important typing rule: type_text directly supports Chinese, English, numbers, punctuation and emoji via clipboard paste (do NOT type pinyin!). Tap the text field first, then call type_text with the exact target text. Wait for the next screenshot after type_text before pressing Return or tapping Send. If iOS shows an "允许粘贴" / "Allow Paste" prompt for the text you just pasted, tap the button labeled "允许粘贴" / "Allow Paste" (NOT "不允许粘贴" / "Don't Allow Paste"), then confirm the text appeared in the field before submitting.
-        If a small dark floating caption window labeled "Mobile Dive" appears in a corner of the screen, completely ignore it — never tap, drag, or close it.
         """
     }
 

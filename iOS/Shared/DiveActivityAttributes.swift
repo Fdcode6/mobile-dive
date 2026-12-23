@@ -1,0 +1,58 @@
+import ActivityKit
+import AppIntents
+import Foundation
+
+/// 主 App 与灵动岛 Widget Extension 共享的实时活动数据结构。
+struct DiveActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        enum Mode: String, Codable, Hashable {
+            case listening
+            case working
+            case paused
+        }
+
+        var mode: Mode
+        /// 灵动岛收起态右侧短词（2~4 字），如“聆听 / 思考 / 点击 / 暂停”。
+        var compactLabel: String
+        /// 长按展开态顶部状态说明，如“第 2 步思考中…”。
+        var detailState: String
+        /// 用户最新说的话。
+        var heard: String
+        /// AI 最新回复。
+        var reply: String
+    }
+
+    var startedAt: Date
+}
+
+enum DiveControlSignal {
+    static let togglePause = "com.fight.mobiledive.togglePause" as CFString
+    static let stopSession = "com.fight.mobiledive.stopSession" as CFString
+
+    static func post(_ name: CFString) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name), nil, nil, true)
+    }
+}
+
+/// 灵动岛展开面板里的「暂停 / 继续」按钮（不拉起主 App，后台直接生效）。
+struct TogglePauseDiveIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "暂停或继续 Mobile Dive"
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        DiveControlSignal.post(DiveControlSignal.togglePause)
+        return .result()
+    }
+}
+
+/// 灵动岛展开面板里的「结束共享」按钮（不拉起主 App，直接结束通话）。
+struct StopDiveIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "结束 Mobile Dive 共享"
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        DiveControlSignal.post(DiveControlSignal.stopSession)
+        return .result()
+    }
+}

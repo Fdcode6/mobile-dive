@@ -11,7 +11,7 @@ enum ActionButton {
 
 /// How answers sound. Kept on this phone.
 enum SpeechChoice {
-    static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking", captionsKey = "flight.captions"
+    static let speaks = "flight.speaks", better = "flight.betterVoice", listens = "flight.listensWhileSpeaking"
     static var aloud: Bool {
         if let saved = UserDefaults.standard.object(forKey: speaks) as? Bool { return saved }
         // 本机打包内置了豆包语音密钥时，默认开启 Vivi 2.0 语音播报。
@@ -20,8 +20,6 @@ enum SpeechChoice {
     }
     /// The microphone stays open while Mobile Dive speaks so owners can barge in (hardened DoubaoEcho filters speaker echo).
     static var open: Bool { UserDefaults.standard.object(forKey: listens) as? Bool ?? true }
-    /// Compact Picture-in-Picture floating caption window showing live transcript & replies.
-    static var captions: Bool { UserDefaults.standard.object(forKey: captionsKey) as? Bool ?? true }
 }
 
 struct SettingsPage: View {
@@ -191,14 +189,12 @@ private struct SettingsLanguage: View {
 private struct SettingsVoice: View {
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
-    @AppStorage(SpeechChoice.captionsKey) private var captions = true
     var body: some View {
         FlightSection(title: "Voice") {
             SpeakSwitch()
             if speaks {
                 Switch(title: "Listen while speaking", note: "开启后外放也支持随时开口打断（已增强回声过滤）", icon: "ear.fill", hue: .rose, on: $listens)
             }
-            Switch(title: "悬浮字幕窗（画中画）", note: "实时显示你说的话和 AI 回复，可拖动到角落", icon: "pip", hue: .sky, on: $captions)
         }
     }
 }

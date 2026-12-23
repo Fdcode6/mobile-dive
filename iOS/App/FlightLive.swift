@@ -10,7 +10,7 @@ import AVFAudio
     private let desk = NoticeDesk()
     private lazy var notices = SessionNotices.local(desk) { [weak self] words in self?.speak(words) }
     private lazy var voice = SpokenReply(microphone)
-    private let pip = LivePiP()
+    private let island = LiveIsland()
     private func speak(_ words:String){if phase == .live {session?.noteSpoken(words);voice.say(words)}}
     @Published private(set) var signedIn=false
     @Published private(set) var signingIn=false
@@ -97,6 +97,8 @@ import AVFAudio
         desk.onPause={ [weak self] in self?.pause() }
         desk.onResume={ [weak self] in self?.resumeListening() }
         desk.onStop={ [weak self] in self?.stop() }
+        island.onTogglePause={ [weak self] in self?.togglePause() }
+        island.onStop={ [weak self] in self?.stop() }
         voice.onSpoken={ [weak self] note in
             guard let self,self.spoken<12 else {return}
             self.spoken+=1
@@ -149,7 +151,7 @@ import AVFAudio
         guard phase == .live, !userPaused else { return }
         userPaused=true; pausedAt=now
         voice.stop()
-        pip.setPaused(true)
+        island.setPaused(true)
         session?.fence()
         session?.setPaused(true)
         audit("paused")
@@ -158,7 +160,7 @@ import AVFAudio
     func resumeListening(){
         guard phase == .live, userPaused else { return }
         userPaused=false; pausedAt=0; askedAt=now
-        pip.setPaused(false)
+        island.setPaused(false)
         session?.setPaused(false)
         session?.arm()
         audit("live")
@@ -596,7 +598,6 @@ import AVFAudio
             guard let self,self.ticket==id,let service,let screen else {return}
             self.phase = .connecting;self.status="Tap outside the sharing panel to continue."
             self.voice.prepare()
-            self.pip.prepare()
             self.audit("sharing")
             self.call=Task{
                 do {
@@ -628,22 +629,22 @@ import AVFAudio
         service.onAnswer={ [weak self] value in
             guard let self,self.ticket==id else {return}
             self.lastAnswer=value
-            self.pip.updateReply(value)
+            self.island.updateReply(value)
             self.notices.answer(value)
         }
         service.onHeard={ [weak self] words,isFinal in
             guard let self,self.ticket==id else {return}
             // 用户一开口就立刻打断当前 AI 播报，专心听完再执行。
             if self.voice.talking { self.voice.stop() }
-            self.pip.updateHeard(words,final:isFinal)
+            self.island.updateHeard(words,final:isFinal)
         }
         service.onWorking={ [weak self] busy in
             guard let self,self.ticket==id else {return}
-            self.pip.setWorking(busy)
+            self.island.setWorking(busy)
         }
         service.onStepNote={ [weak self] note in
             guard let self,self.ticket==id else {return}
-            self.pip.setStepNote(note)
+            self.island.setStepNote(note)
         }
         service.onCue={ [weak self] words in
             guard let self,self.ticket==id else {return}
@@ -665,8 +666,8 @@ import AVFAudio
         service.onAsk={ [weak self] request in
             guard let self,self.ticket==id,self.phase == .live else {return false}
             self.ask=request
-            self.pip.setStepNote("等你点允许确认…")
-            self.pip.updateReply(request.text)
+            self.island.setStepNote("等你点允许确认…")
+            self.island.updateReply(request.text)
             self.speak(L("Allow this step?")+" "+request.text)
             if self.app.applicationState != .active,await !self.desk.show(request) {await self.comeForward()}
             return self.ticket==id
@@ -728,6 +729,8 @@ import AVFAudio
         guard let driver,let capture,let session,phase == .connecting else {throw CancellationError()}
         if app.applicationState != .active {try await waitActive(id,limit:6)}
         guard capture.latestFrame != nil,now-capture.lastAudioAt<2 else {throw FlightFault.noMedia}
+        // ActivityKit 必须趁 App 还在前台时启动，切到桌面后在后台持续实时更新。
+        island.start()
         audit("opening-home")
         let departed=now
         guard await driver.issueHomeFromFlight(before:now+1.4,stranger:stranger) == .sent else {throw FlightFault.home}
@@ -747,7 +750,6 @@ import AVFAudio
                 phase = .live;status=""
                 session.changeView(revision,after:departed)
                 session.arm()
-                self.pip.startIfNeeded()
                 if self.brain.isDoubao { self.speak("好了，请说") }
                 Task { await self.desk.showControls(paused: false) }
                 audit("live")
@@ -943,7 +945,7 @@ import AVFAudio
         }
         userPaused=false;pausedAt=0
         voice.finish()
-        pip.stop()
+        island.stop()
         ticket=UUID()
         app.isIdleTimerDisabled=false
         phase = .stopping
