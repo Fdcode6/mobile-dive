@@ -53,6 +53,7 @@ enum RouterProbe {
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]],
         ] as [[String: Any]]]], hands: hands, folds: false)
         body["stream"] = false
+        body.removeValue(forKey: "stream_options")
         var request = URLRequest(url: setup.provider.chatURL, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")

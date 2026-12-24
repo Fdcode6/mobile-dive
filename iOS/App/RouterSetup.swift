@@ -87,11 +87,11 @@ struct RouterSetup: Codable, Equatable, Sendable {
     var eager = true
     /// Do "Open Maps" or "Go home" without a model.
     var instant = true
-    /// 豆包专用：是否默认走专属低延迟（Fast）极速接入点，默认开启。
-    private var fastTier: Bool?
-    var fast: Bool {
-        get { fastTier ?? true }
-        set { fastTier = newValue }
+    /// 火山方舟专用：是否开启「智能自动调度」（日常 DeepSeek V4.1 先锋极速省钱，复杂长链路或点偏卡壳自动阶梯升档 2.2 Turbo / 2.1 Pro）。默认开启。
+    private var autoRoute: Bool?
+    var autoRouting: Bool {
+        get { autoRoute ?? true }
+        set { autoRoute = newValue }
     }
     /// Optional, so a setup saved by an earlier build still opens.
     private var tuned: RouterTuning?
@@ -114,6 +114,11 @@ struct RouterSetup: Codable, Equatable, Sendable {
         }
     }
 
+    /// 当前模型显示名（开启智能自动调度时展示「智能自动调度」）。
+    var doubaoModelTitle: String {
+        autoRouting ? "智能自动调度" : hands.name
+    }
+
     /// 供顶部标签/设置摘要展示的简短思考后缀（自动模式不额外占字数）。
     var doubaoThinkingBadge: String? {
         switch tuning.thinking {
@@ -128,26 +133,33 @@ struct RouterSetup: Codable, Equatable, Sendable {
     /// How many of the settings under Advanced its owner has changed.
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
+    /// 部分火山方舟模型（2.2 Turbo、DeepSeek V4.1 Flash）的 reasoning_effort 枚举为 none/low/high，不支持 minimal/medium。
+    static func usesNoneReasoningScale(_ modelID: String) -> Bool {
+        modelID == "doubao-seed-2-2-turbo-261215" || modelID.hasPrefix("deepseek-v4-1-flash")
+    }
+
     /// Everything in a request but its words, picture and tools.
-    /// `boostThinking`: 守卫检测到卡壳或连续失败时，临时抬升思考深度（minimal -> low）以破局。
+    /// `boostThinking`: 守卫检测到卡壳或连续失败时，临时抬升思考深度（none/minimal -> low）以破局。
     func options(for hands: RouterModel, boostThinking: Bool = false) -> [String: Any] {
         if provider == .doubao {
-            let fastEndpoint = RouterModel.doubaoFastEndpoints[hands.id]
-            let useFast = fast && fastEndpoint != nil
+            let dedicatedEndpoint = RouterModel.doubaoDedicatedEndpoints[hands.id]
+            let usesNoneScale = Self.usesNoneReasoningScale(hands.id)
             var body: [String: Any] = [
-                "model": useFast ? fastEndpoint! : hands.id, "stream": true, "temperature": tuning.temperature ?? 0,
+                "model": dedicatedEndpoint ?? hands.id, "stream": true,
+                "stream_options": ["include_usage": true],
+                "temperature": tuning.temperature ?? 0,
                 "max_tokens": 1200, "tool_choice": "auto",
             ]
-            if useFast {
-                body["service_tier"] = "fast"
-            } else if fastEndpoint != nil {
-                body["service_tier"] = "default"
-            }
             if let reasoning = RouterTuning.object(hands.reasoning), let effort = reasoning["effort"] as? String {
-                body["reasoning_effort"] = effort
+                if usesNoneScale && effort == "minimal" {
+                    body["reasoning_effort"] = "none"
+                } else if usesNoneScale && effort == "medium" {
+                    body["reasoning_effort"] = "high"
+                } else {
+                    body["reasoning_effort"] = effort
+                }
             }
             if let thinking = tuning.thinking {
-                let usesNoneScale = hands.id == "doubao-seed-2-2-turbo-261215"
                 let effort: String
                 switch thinking {
                 case .off, .minimal:
@@ -164,8 +176,8 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 }
                 body["reasoning_effort"] = effort
             } else if boostThinking {
-                // 用户未手动锁死思考档位时，卡壳破局窗口临时从 minimal 抬升至 low
-                let current = body["reasoning_effort"] as? String ?? "minimal"
+                // 用户未手动锁死思考档位时，卡壳破局窗口临时从 none/minimal 抬升至 low
+                let current = body["reasoning_effort"] as? String ?? (usesNoneScale ? "none" : "minimal")
                 if current == "none" || current == "minimal" {
                     body["reasoning_effort"] = "low"
                     body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
@@ -227,12 +239,29 @@ struct RouterSetup: Codable, Equatable, Sendable {
     @MainActor static var doubaoSaved: Self {
         get {
             if let keptDoubao { return keptDoubao }
+            var migrated = false
             let read = UserDefaults.standard.data(forKey: doubaoSlot).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }.map { setup in
                 var setup = setup
                 setup.provider = .doubao
-                if let known = RouterModel.doubaoTested.first(where: { $0.id == setup.hands.id }) { setup.hands = known }
+                // 思考深度全程自动托管（平时零思考极速，卡壳自动升模型 + 临时开启轻度思考破局）
+                if setup.tuning.thinking != nil {
+                    var t = setup.tuning
+                    t.thinking = nil
+                    setup.tuning = t
+                    migrated = true
+                }
+                if let known = RouterModel.doubaoTested.first(where: { $0.id == setup.hands.id }) {
+                    setup.hands = known
+                } else {
+                    // 已下线的旧版 Lite / Mini / 2.1 Turbo 配置自动升级到当前主力推荐模型
+                    setup.hands = Preset.balanced.doubaoModel
+                    migrated = true
+                }
                 return setup
             } ?? Self(hands: Preset.balanced.doubaoModel, provider: .doubao)
+            if migrated {
+                UserDefaults.standard.set(try? JSONEncoder().encode(read), forKey: doubaoSlot)
+            }
             keptDoubao = read
             return read
         }
@@ -325,9 +354,9 @@ enum RouterCatalog {
     }
 }
 
-/// 校验火山方舟 API Key 是否有效（最小请求，不传 Fast 档）。
+/// 校验火山方舟 API Key 是否有效（最小请求）。
 enum DoubaoCatalog {
-    static func accepts(_ arkKey: String, model: String = "doubao-seed-2-0-mini-260428") async throws -> Bool {
+    static func accepts(_ arkKey: String, model: String = "doubao-seed-2-2-turbo-261215") async throws -> Bool {
         var request = URLRequest(url: RouterSetup.Provider.doubao.chatURL, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("Bearer " + arkKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
@@ -336,7 +365,7 @@ enum DoubaoCatalog {
             "model": model,
             "messages": [["role": "user", "content": "OK"]],
             "max_tokens": 4,
-            "reasoning_effort": "minimal",
+            "reasoning_effort": RouterSetup.usesNoneReasoningScale(model) ? "none" : "minimal",
         ] as [String: Any])
         let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
         return (response as? HTTPURLResponse)?.statusCode == 200

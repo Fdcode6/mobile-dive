@@ -795,6 +795,11 @@ import AVFAudio
             self.history.appendStep(note)
             self.island.setStepNote(note)
         }
+        service.onTurnReceipt={ [weak self] receipt in
+            guard let self,self.ticket==id else {return}
+            UsageLedgerStore.shared.record(receipt)
+            self.history.attachReceipt(receipt)
+        }
         service.onCue={ [weak self] words in
             guard let self,self.ticket==id else {return}
             self.island.updateReply(words)

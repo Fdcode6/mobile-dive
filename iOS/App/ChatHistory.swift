@@ -13,6 +13,7 @@ import Foundation
         let role: Role
         var text: String
         var steps: [String]
+        var receipt: TurnUsageReceipt?
         var isDraft: Bool
         let createdAt: Date
 
@@ -21,6 +22,7 @@ import Foundation
             role: Role,
             text: String,
             steps: [String] = [],
+            receipt: TurnUsageReceipt? = nil,
             isDraft: Bool = false,
             createdAt: Date = Date()
         ) {
@@ -28,6 +30,7 @@ import Foundation
             self.role = role
             self.text = text
             self.steps = steps
+            self.receipt = receipt
             self.isDraft = isDraft
             self.createdAt = createdAt
         }
@@ -37,6 +40,7 @@ import Foundation
 
     private var activeUserID: UUID?
     private var activeAssistantID: UUID?
+    private var lastTurnAssistantID: UUID?
     private let fileURL: URL
     private let persistEnabled: Bool
     private static let maxEntries = 400
@@ -83,6 +87,7 @@ import Foundation
         }
         activeUserID = nil
         activeAssistantID = nil
+        lastTurnAssistantID = nil
         trimAndSave()
     }
 
@@ -107,8 +112,23 @@ import Foundation
         let idx = ensureAssistantEntry()
         entries[idx].text = text
         entries[idx].isDraft = false
+        lastTurnAssistantID = entries[idx].id
         activeAssistantID = nil
         trimAndSave()
+    }
+
+    /// 将本轮精确 Token 与花费计费小票挂载到当前 AI 回复卡片上。
+    func attachReceipt(_ receipt: TurnUsageReceipt) {
+        if let targetID = activeAssistantID ?? lastTurnAssistantID,
+           let idx = entries.lastIndex(where: { $0.id == targetID }) {
+            entries[idx].receipt = receipt
+            trimAndSave()
+            return
+        }
+        if let idx = entries.lastIndex(where: { $0.role == .assistant }) {
+            entries[idx].receipt = receipt
+            trimAndSave()
+        }
     }
 
     /// 本轮执行结束：如果 AI 仅做了点击/打开等操作未调用 reply，也收口保留步骤记录。
@@ -171,7 +191,8 @@ import Foundation
                 return "[\(time)] 我：\(entry.text)"
             case .assistant:
                 let stepNote = entry.steps.isEmpty ? "" : "（步骤：\(entry.steps.joined(separator: " → "))）\n"
-                return "[\(time)] 小白助手：\(stepNote)\(entry.text)"
+                let billNote = entry.receipt.map { "\n（计费：\($0.cardBadgeText)）" } ?? ""
+                return "[\(time)] 小白助手：\(stepNote)\(entry.text)\(billNote)"
             case .system:
                 return "[\(time)] — \(entry.text) —"
             }
@@ -181,6 +202,7 @@ import Foundation
     func clearAll() {
         activeUserID = nil
         activeAssistantID = nil
+        lastTurnAssistantID = nil
         entries.removeAll()
         if persistEnabled {
             try? FileManager.default.removeItem(at: fileURL)
@@ -189,10 +211,12 @@ import Foundation
 
     private func ensureAssistantEntry() -> Int {
         if let id = activeAssistantID, let idx = entries.lastIndex(where: { $0.id == id }) {
+            lastTurnAssistantID = id
             return idx
         }
         let entry = Entry(role: .assistant, text: "", steps: [], isDraft: true)
         activeAssistantID = entry.id
+        lastTurnAssistantID = entry.id
         entries.append(entry)
         return entries.count - 1
     }

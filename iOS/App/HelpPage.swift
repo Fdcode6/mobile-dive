@@ -16,22 +16,33 @@ struct Suggestion: Identifiable {
 struct HelpPage: View {
     var embedded: Bool = false
     let close: () -> Void
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
         FlightPage(title: "使用说明", embedded: embedded, close: close) {
             FlightSection(title: "快速开始") {
-                HelpStep(number: 1, title: "开启共享", words: "点“开始语音操控”，在系统面板打开麦克风并选择“共享整个屏幕”。")
-                HelpStep(number: 2, title: "直接说话", words: "听到“好了，请说”后说出需求，AI 会看屏自动操作并保存对话。")
-                HelpStep(number: 3, title: "灵动岛控制", words: "长按灵动岛可暂停、继续或结束；2 分钟无指令自动暂停待机。")
+                HelpStep(number: 1, title: "一键开启", words: "在应用内点“开始语音操控”，或直接从控制中心、机身操作按钮原地静默开启屏幕共享。")
+                HelpStep(number: 2, title: "自然说话", words: "喊唤醒词（如“小白”）后说出需求，支持中间换气停顿与中英混说，AI 会看屏自动执行。")
+                HelpStep(number: 3, title: "随时接管", words: "执行中喊“小白停”立刻刹停，喊“小白，点下面那个”可中途补充指引；长按灵动岛可暂停或结束。")
             }
-            FlightSection(title: "常见问题") {
-                HelpTopic(title: "快捷启动（Siri / 控制中心 / 轻点背面）", icon: "command", hue: .mint,
-                    words: "可直接喊“嘿 Siri，启动小白助手”或“暂停小白助手”；下拉控制中心点“+”搜“小白助手”可放一键开关；在“快捷指令 → 所有快捷指令”新建动作并改名，即可自定义任意唤醒词，或绑定到系统“轻点背面”双击唤起。")
-                HelpTopic(title: "外放打断", icon: "waveform", hue: .rose,
-                    words: "播报时直接说“停下 / 等一下”或下新指令即可打断；噪杂环境可在“设置 → 语音”关闭播报时收音。")
-                HelpTopic(title: "数据与隐私", icon: "eye.fill", hue: .lilac,
-                    words: "仅通话期间通过你的火山引擎账号进行看屏与语音识别；暂停或结束共享后立刻停止上传。")
-                HelpTopic(title: "本地 VPN 与蜂窝网络", icon: "lock.shield.fill", hue: .sky,
-                    words: "通话时本地通道会临时接管 VPN，结束后自动关闭。纯蜂窝网络若无法连接，开关一次飞行模式即可。")
+            FlightSection(title: "快捷启动与技巧") {
+                HelpTopic(title: "控制中心原地启停（推荐）", icon: "switch.2", hue: .mint,
+                    words: "下拉系统控制中心 → 点左上角“+” → 添加控制 → 搜“小白助手”。以后在任意 App 里下拉点一下就能原地开启或挂断，不切走当前画面。")
+                HelpTopic(title: "操作按钮 / 轻点背面 / Siri", icon: "command", hue: .sky,
+                    words: "可在系统“设置 → 操作按钮 → 快捷指令”选择小白助手一键启停；也可在“快捷指令”新建一条“启动或结束小白助手”，绑定到“设置 → 辅助功能 → 触控 → 轻点背面”，敲两下手机背面即可唤起。")
+                Button {
+                    if let url = URL(string: "shortcuts://") { openURL(url) }
+                } label: {
+                    FlightRow(title: "打开系统「快捷指令」", note: "前往配置轻点背面或自定义 Siri 口令", icon: "arrow.up.forward.app", hue: .sky) {
+                        RowArrow(leaves: true)
+                    }
+                }
+                .buttonStyle(RowButton())
+                .accessibilityIdentifier("flight.shortcuts")
+                HelpTopic(title: "三级智能调度与实时账单", icon: "yensign.circle", hue: .lilac,
+                    words: "默认开启“智能自动调度”：日常任务由 DeepSeek V4.1 Flash 极速完成，遇到跨 App 复杂指令或点偏卡壳时自动升档至 Doubao-Seed 2.2 Turbo / 2.1 Pro。每轮气泡底部直接展示真实花费，点击可查看逐步计费小票。")
+                HelpTopic(title: "本地通道与蜂窝网络", icon: "lock.shield.fill", hue: .rose,
+                    words: "操控期间本地通道会临时接管 VPN，结束后自动恢复。纯蜂窝数据下若首次建连受阻，开关一次飞行模式即可恢复。")
             }
         }
     }

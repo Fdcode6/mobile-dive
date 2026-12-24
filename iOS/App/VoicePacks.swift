@@ -79,6 +79,12 @@ enum VoicePackKind: String, Sendable {
         return map
     }()
 
+    /// O(1) 判断播报文本是否命中内置本地语音包（命中时不走云端 TTS 计费）。
+    static func hasBundledClip(matching text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return textToID[trimmed] != nil
+    }
+
     /// 若播报文本精确命中内置 Vivi 2.0 预生成语音，直接返回本地解码后的 PCM（0ms 零网络延迟）。
     static func localSamples(matching text: String) -> [Float]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

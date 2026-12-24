@@ -64,20 +64,15 @@ struct LiveView: View {
         String(format: "%d:%02d", model.activeSeconds / 60, model.activeSeconds % 60)
     }
     private var shortModelTag: String {
-        let name: String
+        if doubao.autoRouting {
+            return "智能自动"
+        }
         switch doubao.hands.id {
-        case "doubao-seed-2-0-lite-260428": name = "2.0 Lite"
-        case "doubao-seed-2-1-lite-260915": name = "2.1 Lite"
-        case "doubao-seed-2-0-mini-260428": name = "2.0 Mini"
-        case "doubao-seed-2-2-turbo-261215": name = "2.2 Turbo"
-        case "doubao-seed-2-1-turbo-260628": name = "2.1 Turbo"
-        default: name = doubao.hands.name
+        case "doubao-seed-2-2-turbo-261215": return "2.2 Turbo"
+        case "deepseek-v4-1-flash-261214": return "DeepSeek V4.1"
+        case "doubao-seed-2-1-pro-260915": return "2.1 Pro"
+        default: return doubao.hands.name
         }
-        let tier = doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准"
-        if let badge = doubao.doubaoThinkingBadge {
-            return "\(name) · \(tier) · \(badge)"
-        }
-        return "\(name) · \(tier)"
     }
 
     private func send() {
@@ -88,23 +83,16 @@ struct LiveView: View {
         writing = false
     }
 
+    private func selectAutoRouting() {
+        doubao.autoRouting = true
+        RouterSetup.doubaoSaved = doubao
+        softPulse += 1
+    }
+
     private func selectQuickModel(_ id: String) {
         guard let picked = RouterModel.doubaoTested.first(where: { $0.id == id }) else { return }
+        doubao.autoRouting = false
         doubao.hands = picked
-        RouterSetup.doubaoSaved = doubao
-        softPulse += 1
-    }
-
-    private func setQuickFast(_ fast: Bool) {
-        doubao.fast = fast
-        RouterSetup.doubaoSaved = doubao
-        softPulse += 1
-    }
-
-    private func setQuickThinking(_ thinking: RouterTuning.Thinking?) {
-        var t = doubao.tuning
-        t.thinking = thinking
-        doubao.tuning = t
         RouterSetup.doubaoSaved = doubao
         softPulse += 1
     }
@@ -180,7 +168,7 @@ struct LiveView: View {
         }
         .sheet(isPresented: $showModelSheet) {
             quickModelSheet
-                .presentationDetents([.height(510), .large])
+                .presentationDetents([.height(455), .large])
                 .presentationDragIndicator(.visible)
         }
         .alert("管理历史对话（共 \(history.entries.count) 条）", isPresented: $confirmingClear) {
@@ -323,16 +311,9 @@ struct LiveView: View {
                                 .foregroundStyle(FlightPalette.quiet)
                         }
                     }
-                    HStack(spacing: 3) {
-                        if doubao.fast && doubao.hands.supportsDoubaoFast {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(FlightPalette.action)
-                        }
-                        Text(shortModelTag)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(FlightPalette.quiet)
-                    }
+                    Text(shortModelTag)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(FlightPalette.quiet)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
@@ -340,7 +321,7 @@ struct LiveView: View {
             }
             .buttonStyle(.plain)
             .disabled(!idle)
-            .accessibilityLabel("切换豆包模型与推理通道")
+            .accessibilityLabel("切换视觉模型与说话停顿")
             .accessibilityIdentifier("flight.modelPill")
             Spacer(minLength: 0)
         }
@@ -355,85 +336,13 @@ struct LiveView: View {
 
     private var quickModelSheet: some View {
         let quickModels: [(id: String, title: String, sub: String)] = [
-            ("doubao-seed-2-0-lite-260428", "Doubao-Seed 2.0 Lite（推荐）", "GUI 专精 · 识别与点击均衡（支持高速）"),
-            ("doubao-seed-2-1-turbo-260628", "Doubao-Seed 2.1 Turbo (GUI)", "旗舰 GUI Agent · 复杂界面推理更强"),
-            ("doubao-seed-2-1-lite-260915", "Doubao-Seed 2.1 Lite", "新一代轻量多模态 · 反应快（支持高速）"),
-            ("doubao-seed-2-0-mini-260428", "Doubao-Seed 2.0 Mini", "极速轻量 · 更低消耗（支持高速）"),
+            ("deepseek-v4-1-flash-261214", "DeepSeek V4.1 Flash (VLM)", "固定极速 · 约 1.5s 响应（闲时 ¥1/¥4）"),
+            ("doubao-seed-2-2-turbo-261215", "Doubao-Seed 2.2 Turbo", "固定主力 · 规划稳认图准（¥3/¥15）"),
+            ("doubao-seed-2-1-pro-260915", "Doubao-Seed 2.1 Pro", "固定旗舰 · 跨 App 疑难任务最稳（¥6/¥30）"),
         ]
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("推理通道")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(FlightPalette.detail)
-                            .padding(.horizontal, 4)
-
-                        HStack(spacing: 10) {
-                            tierOptionButton(
-                                title: "高速 Fast",
-                                note: "约 1 秒响应",
-                                icon: "bolt.fill",
-                                selected: doubao.fast
-                            ) { setQuickFast(true) }
-
-                            tierOptionButton(
-                                title: "常规标准",
-                                note: "更省费用",
-                                icon: "leaf.fill",
-                                selected: !doubao.fast
-                            ) { setQuickFast(false) }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("思考深度")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(FlightPalette.detail)
-                            .padding(.horizontal, 4)
-
-                        let thinkingItems: [(label: String, value: RouterTuning.Thinking?)] = [
-                            ("自动", nil),
-                            ("轻度", .low),
-                            ("中度", .medium),
-                            ("深度", .high),
-                        ]
-                        HStack(spacing: 8) {
-                            ForEach(thinkingItems, id: \.label) { item in
-                                let picked: Bool = {
-                                    if item.value == nil {
-                                        return doubao.tuning.thinking == nil || doubao.tuning.thinking == .off || doubao.tuning.thinking == .minimal
-                                    }
-                                    return doubao.tuning.thinking == item.value
-                                }()
-                                Button {
-                                    setQuickThinking(item.value)
-                                } label: {
-                                    Text(item.label)
-                                        .font(.subheadline.weight(picked ? .semibold : .regular))
-                                        .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(picked ? FlightPalette.actionSoft : FlightPalette.card)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .strokeBorder(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border, lineWidth: 1)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Text(doubao.tuning.thinking == nil
-                             ? "自动：平时极速响应，卡壳时自动升档到轻度破局"
-                             : "已固定为\(doubao.doubaoThinkingTitle)思考，下次开始操控生效")
-                            .font(.caption2)
-                            .foregroundStyle(FlightPalette.detail)
-                            .padding(.horizontal, 4)
-                    }
-
                     VStack(alignment: .leading, spacing: 8) {
                         Text("说话停顿等待")
                             .font(.caption.weight(.semibold))
@@ -472,20 +381,50 @@ struct LiveView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("常用豆包模型")
+                        Text("选择视觉模型")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(FlightPalette.detail)
                             .padding(.horizontal, 4)
 
                         VStack(spacing: 0) {
-                            ForEach(Array(quickModels.enumerated()), id: \.element.id) { idx, item in
-                                if idx > 0 {
-                                    Rectangle()
-                                        .fill(FlightPalette.border.opacity(0.7))
-                                        .frame(height: 0.75)
-                                        .padding(.leading, 16)
+                            Button {
+                                selectAutoRouting()
+                                showModelSheet = false
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text("智能自动调度")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(FlightPalette.ink)
+                                            Text("推荐")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(FlightPalette.sea, in: Capsule())
+                                        }
+                                        Text("日常 DeepSeek 极速省钱 · 复杂或点偏自动升档豆包 2.2 / 2.1 Pro")
+                                            .font(.caption)
+                                            .foregroundStyle(FlightPalette.detail)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: doubao.autoRouting ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(doubao.autoRouting ? FlightPalette.action : FlightPalette.border)
                                 }
-                                let active = doubao.hands.id == item.id
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(quickModels, id: \.id) { item in
+                                Rectangle()
+                                    .fill(FlightPalette.border.opacity(0.7))
+                                    .frame(height: 0.75)
+                                    .padding(.leading, 16)
+                                let active = !doubao.autoRouting && doubao.hands.id == item.id
                                 Button {
                                     selectQuickModel(item.id)
                                     showModelSheet = false
@@ -546,7 +485,7 @@ struct LiveView: View {
                 .padding(.bottom, 20)
             }
             .background(FlightPalette.sheet.ignoresSafeArea())
-            .navigationTitle("切换模型与通道")
+            .navigationTitle("切换模型与停顿")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -560,36 +499,6 @@ struct LiveView: View {
                 }
             }
         }
-    }
-
-    private func tierOptionButton(title: String, note: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(selected ? FlightPalette.action : FlightPalette.detail)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? FlightPalette.action : FlightPalette.ink)
-                    Text(note)
-                        .font(.caption2)
-                        .foregroundStyle(selected ? FlightPalette.action.opacity(0.8) : FlightPalette.detail)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(
-                selected ? FlightPalette.actionSoft : FlightPalette.card,
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(selected ? FlightPalette.action : FlightPalette.border.opacity(0.75), lineWidth: selected ? 1.5 : 0.75)
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 统一居中单栏布局（外屏 466×678 / 内屏竖屏 669×951 / 内屏横屏 951×669 / 直板机）
@@ -1155,6 +1064,7 @@ private struct ChatBubbleRow: View {
     let onCopy: () -> Void
     let onDelete: () -> Void
     @State private var expanded = false
+    @State private var showingReceipt = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -1213,6 +1123,12 @@ private struct ChatBubbleRow: View {
                             .lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if !entry.isDraft, let receipt = entry.receipt {
+                        TurnReceiptPill(receipt: receipt) {
+                            showingReceipt = true
+                        }
+                        .padding(.top, 2)
+                    }
                 }
                 .padding(.horizontal, 15)
                 .padding(.vertical, 12)
@@ -1220,6 +1136,13 @@ private struct ChatBubbleRow: View {
                     FlightPalette.surface,
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                 )
+                .sheet(isPresented: $showingReceipt) {
+                    if let receipt = entry.receipt {
+                        TurnReceiptSheet(receipt: receipt)
+                            .presentationDetents([.medium, .large])
+                            .presentationDragIndicator(.visible)
+                    }
+                }
                 .contextMenu {
                     if !entry.text.isEmpty {
                         Button(action: onCopy) { Label("复制回复", systemImage: "doc.on.doc") }

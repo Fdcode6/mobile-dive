@@ -39,7 +39,7 @@ enum VoiceTriggerChoice {
 
         var title: String {
             switch self {
-            case .compact: return "紧凑"
+            case .compact: return "标准"
             case .relaxed: return "从容（推荐）"
             case .long: return "超长"
             }
@@ -47,7 +47,7 @@ enum VoiceTriggerChoice {
 
         var shortTitle: String {
             switch self {
-            case .compact: return "紧凑"
+            case .compact: return "标准"
             case .relaxed: return "从容"
             case .long: return "超长"
             }
@@ -55,45 +55,45 @@ enum VoiceTriggerChoice {
 
         var note: String {
             switch self {
-            case .compact: return "说完约 0.9 秒即执行，适合干脆短指令"
-            case .relaxed: return "说完约 1.2 秒响应；停在半截词尾自动多等至 ~2 秒续接"
-            case .long: return "边想边说容忍约 2.0~3.1 秒，从容组织长指令不抢话"
+            case .compact: return "说完停顿约 1.5 秒响应，半截句等 2.3 秒，适合干脆指令"
+            case .relaxed: return "说完停顿约 2.1 秒响应，半截句自动等足 3.0 秒，换气想词不抢话"
+            case .long: return "说完停顿约 2.9 秒响应，半截句等足 4.0 秒，慢慢组织长指令也稳接"
             }
         }
 
         /// 豆包流式 ASR 云端静音判停窗口（毫秒）。
         var endWindowMs: Int {
             switch self {
-            case .compact: return 700
-            case .relaxed: return 950
-            case .long: return 1400
+            case .compact: return 1100
+            case .relaxed: return 1400
+            case .long: return 1800
             }
         }
 
         /// 豆包流式 ASR 强制切语音时长（毫秒）。
         var forceToSpeechMs: Int {
             switch self {
-            case .compact: return 600
-            case .relaxed: return 800
-            case .long: return 1100
+            case .compact: return 850
+            case .relaxed: return 1000
+            case .long: return 1250
             }
         }
 
-        /// 本地收到云端定稿后的常规句尾续接窗口（秒）：既能接住 ~200ms 内的云端二遍英文精修包，又不拖慢完整句响应。
+        /// 本地收到云端定稿后的常规句尾续接窗口（秒）：给足自然换气与分段交代的缓冲时间。
         var completeHoldSeconds: Double {
             switch self {
-            case .compact: return 0.20
-            case .relaxed: return 0.28
-            case .long: return 0.55
+            case .compact: return 0.45
+            case .relaxed: return 0.75
+            case .long: return 1.15
             }
         }
 
-        /// 本地检测到句尾停在“看一下我的 / 然后 / 输入 / 发给”等未完悬空词时的延长续接窗口（秒）。
+        /// 本地检测到句尾停在“看一下我的 / 然后 / 先… / 输入 / 发给”等未完悬空词时的延长续接窗口（秒）。
         var incompleteHoldSeconds: Double {
             switch self {
-            case .compact: return 0.75
-            case .relaxed: return 1.05
-            case .long: return 1.65
+            case .compact: return 1.20
+            case .relaxed: return 1.65
+            case .long: return 2.20
             }
         }
     }
@@ -608,16 +608,21 @@ enum WakeWordMatcher {
             "切换到", "切到", "滑到", "拖到",
             "输入", "填写", "发给", "发送给", "发消息给", "发微信说", "发消息说",
             "对他说", "跟他说", "打电话给", "拨打", "告诉", "说",
+            "那个", "这个", "一下那个", "一下这个",
         ]
         for suffix in danglingSuffixes where s.hasSuffix(suffix) {
             return true
         }
 
         // 2. 及物动作词仅在前面还没有任何宾语/主题（如只说了“帮我打开”“帮我看一下”“搜索”）时才算未说完；
-        //    若前面已有宾语（如“帮我打开 Telegram 看一下”“我喜欢吃川菜，帮我找一下”），属于完整句，立即按常规速度响应！
+        //    另外若带有“先…”（如“先帮我打开微信”）且后半句“再/然后”尚未出现，也明确属于前半截话。
         var core = s
         for prefix in ["请帮我", "麻烦帮我", "麻烦你", "帮我", "麻烦", "请", "现在"] where core.hasPrefix(prefix) {
             core = String(core.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if (s.hasPrefix("先") || core.hasPrefix("先")),
+           !s.contains("再"), !s.contains("然后"), !s.contains("接着") {
+            return true
         }
         let bareVerbs: Set<String> = [
             "打开", "启动", "进入", "去打开", "去看看",

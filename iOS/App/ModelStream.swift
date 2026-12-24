@@ -35,6 +35,34 @@ struct ModelStep {
     }
 }
 
+/// 火山方舟 / OpenAI 兼容流式响应末尾 `usage` 字段的精确 Token 统计。
+struct ModelTokenUsage: Codable, Equatable, Sendable {
+    let promptTokens: Int
+    let cachedTokens: Int
+    let completionTokens: Int
+    let reasoningTokens: Int
+
+    var uncachedPromptTokens: Int { max(0, promptTokens - cachedTokens) }
+    var totalTokens: Int { promptTokens + completionTokens }
+
+    static func parse(_ dict: [String: Any]) -> ModelTokenUsage? {
+        let prompt = dict["prompt_tokens"] as? Int
+        let completion = dict["completion_tokens"] as? Int
+        guard prompt != nil || completion != nil else { return nil }
+        let p = max(0, prompt ?? 0)
+        let c = max(0, completion ?? 0)
+        let rawCached = (dict["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+        let cached = min(p, max(0, rawCached))
+        let reasoning = max(0, (dict["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0)
+        return ModelTokenUsage(
+            promptTokens: p,
+            cachedTokens: cached,
+            completionTokens: c,
+            reasoningTokens: reasoning
+        )
+    }
+}
+
 /// Per-request state. Both URLSession readers and both timers enter on the main actor.
 @MainActor final class ModelStream {
     struct Piece: Sendable {
@@ -55,6 +83,7 @@ struct ModelStep {
     typealias Reader = @MainActor (Int, URLSession, @MainActor (String) throws -> Bool) async throws -> Void
     private let read: Reader
     private let cost: (Double) -> Void
+    private let usage: (ModelTokenUsage) -> Void
     private let moved: () -> Bool
     private let feed: Stream.Continuation
     private var sessions = [Int: URLSession]()
@@ -69,18 +98,22 @@ struct ModelStep {
     private var receivedFinish = false
 
     private init(feed: Stream.Continuation, cost: @escaping (Double) -> Void,
+                 usage: @escaping (ModelTokenUsage) -> Void,
                  moved: @escaping () -> Bool, read: @escaping Reader) {
         self.feed = feed
         self.cost = cost
+        self.usage = usage
         self.moved = moved
         self.read = read
     }
 
     static func start(backupDelay: Duration = .milliseconds(2800), silence: Duration = .milliseconds(6500),
-                      cost: @escaping (Double) -> Void = { _ in }, moved: @escaping () -> Bool = { false },
+                      cost: @escaping (Double) -> Void = { _ in },
+                      usage: @escaping (ModelTokenUsage) -> Void = { _ in },
+                      moved: @escaping () -> Bool = { false },
                       read: @escaping Reader) -> Stream {
         let (stream, feed) = Stream.makeStream()
-        let race = ModelStream(feed: feed, cost: cost, moved: moved, read: read)
+        let race = ModelStream(feed: feed, cost: cost, usage: usage, moved: moved, read: read)
         feed.onTermination = { [weak race] _ in Task { @MainActor in race?.stop() } }
         race.launch(0)
         race.backupTimer = Task {
@@ -173,7 +206,10 @@ struct ModelStep {
         }
         if winnerID == id {
             if (choice?["finish_reason"] as? String)?.isEmpty == false { receivedFinish = true }
-            if let amount = (event["usage"] as? [String: Any])?["cost"] as? Double { cost(amount) }
+            if let usageDict = event["usage"] as? [String: Any] {
+                if let amount = usageDict["cost"] as? Double { cost(amount) }
+                if let parsedUsage = ModelTokenUsage.parse(usageDict) { usage(parsedUsage) }
+            }
         }
         return true
     }

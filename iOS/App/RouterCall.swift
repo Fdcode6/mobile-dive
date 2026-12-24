@@ -26,6 +26,7 @@ import Foundation
     var onHeard: ((String, Bool) -> Void)?
     var onWorking: ((Bool) -> Void)?
     var onStepNote: ((String) -> Void)?
+    var onTurnReceipt: ((TurnUsageReceipt) -> Void)?
     var onAsk: ((OwnerAsk) async -> Bool)?
     var onAsked: ((OwnerAsk) -> Void)?
     var onStep: ((SessionStep) -> Void)?
@@ -70,6 +71,7 @@ import Foundation
         var segments: [String]
         var committed: String
         var latestPartial: String = ""
+        var micExtensions: Int = 0
         var task: Task<Void, Never>?
     }
     /// 豆包语音句尾续接缓冲：防止用户句中换气或停在“看一下我的…”半截时被抢断，自动将后续开口拼成完整一句。
@@ -86,6 +88,7 @@ import Foundation
     private(set) var timings = [String]()
     private var quietAt = 0.0
     private var firsts = [Double](), paces = [Double](), answers = 0, requests = 0
+    private var currentTurnTTSChars = 0
     /// An app its owner named while still talking.
     private var ahead: (app: String, done: Task<Bool, Never>)?
 
@@ -294,7 +297,8 @@ import Foundation
                     let preview = WakeWordMatcher.joinUtteranceSegments(pending.committed, tail)
                     onHeard?(preview, false)
                 }
-                let watchdog = max(2.8, VoiceTriggerChoice.speechPause.incompleteHoldSeconds + 1.2)
+                pending.micExtensions = 0
+                let watchdog = max(3.6, VoiceTriggerChoice.speechPause.incompleteHoldSeconds + 1.6)
                 pending.task = makePendingFlushTask(after: watchdog)
                 pendingSpeech = pending
                 return
@@ -369,6 +373,7 @@ import Foundation
             }
             pending.committed = Self.joinAllSegments(pending.segments)
             pending.latestPartial = ""
+            pending.micExtensions = 0
             onHeard?(pending.committed, false)
             let hold = speechHold(pending.committed, kind: pending.kind)
             pending.task = makePendingFlushTask(after: hold)
@@ -404,6 +409,7 @@ import Foundation
                 pending.committed = Self.joinAllSegments(pending.segments)
             }
             pending.latestPartial = ""
+            pending.micExtensions = 0
             onHeard?(pending.committed, false)
             let hold = speechHold(pending.committed, kind: pending.kind)
             pending.task = makePendingFlushTask(after: hold)
@@ -480,9 +486,6 @@ import Foundation
 
     private func speechHold(_ text: String, kind: PendingSpeech.Kind) -> Double {
         let pause = VoiceTriggerChoice.speechPause
-        if kind == .start, setup.instant, !line.waiting, asked == nil, !apps.labels.isEmpty, case .open = PhoneMove.instant(text, apps: apps) {
-            return 0.20
-        }
         return WakeWordMatcher.looksIncompleteCommand(text) ? pause.incompleteHoldSeconds : pause.completeHoldSeconds
     }
 
@@ -496,6 +499,7 @@ import Foundation
             segments: [text],
             committed: text,
             latestPartial: "",
+            micExtensions: 0,
             task: makePendingFlushTask(after: hold)
         )
     }
@@ -510,7 +514,14 @@ import Foundation
     }
 
     private func flushPendingSpeech() {
-        guard let pending = pendingSpeech else { return }
+        guard var pending = pendingSpeech else { return }
+        // 本地麦克风发声防抢断保护：若倒计时到期前 450ms 内检测到用户刚开口发声（云端首字尚未回传），自动顺延等待，绝不半途截胡！
+        if now - microphone.lastLoud < 0.45 && pending.micExtensions < 3 {
+            pending.micExtensions += 1
+            pending.task = makePendingFlushTask(after: 0.55)
+            pendingSpeech = pending
+            return
+        }
         pendingSpeech = nil
         let finalWords: String
         if !pending.latestPartial.isEmpty && !WakeWordMatcher.isTrivialNoise(pending.latestPartial) {
@@ -686,6 +697,7 @@ import Foundation
         work = Task { [weak self] in
             await before?.value
             guard let self, !Task.isCancelled else { return }
+            currentTurnTTSChars = 0
             onWorking?(true)
             onStepNote?("快捷执行中…")
             defer { onWorking?(false) }
@@ -697,6 +709,15 @@ import Foundation
                 history.append(["role": "assistant", "content": doneText])
                 onStep?(.success)
                 tell(doneText)
+                if chinese {
+                    onTurnReceipt?(TurnUsageReceipt(
+                        command: words,
+                        autoRouted: setup.autoRouting,
+                        stepBills: [],
+                        actionSteps: 1,
+                        ttsCharacters: currentTurnTTSChars
+                    ))
+                }
             } else if !Task.isCancelled {
                 speakStartAck()
                 await serve(words, gate: Gate(open: true))
@@ -749,18 +770,22 @@ import Foundation
 
     private func serve(_ words: String, gate: Gate) async {
         if quietAt == 0 { quietAt = now }
+        currentTurnTTSChars = 0
         let chinese = setup.provider == .doubao
         let maxSteps = 28
         var guardState = OperationGuard(maxSteps: maxSteps)
+        var routerSession = SmartModelRouter.TurnSession(command: words, setup: setup)
+        var stepBills = [TurnStepBill]()
+        var receiptEmitted = false
 
         let screenInfo = currentScreenInfo()
         let formFactor = screenInfo.formFactor
-        let tierPart = setup.fast && hands.supportsDoubaoFast ? " · 高速" : ""
         let thinkPart = setup.doubaoThinkingBadge.map { " · \($0)" } ?? ""
+        let initialModelLabel = setup.autoRouting ? "智能自动（\(VolcPricing.shortModelName(routerSession.currentModel.id)) 起步）" : hands.name
         let logRunID: UUID? = chinese
             ? ExecutionLogStore.shared.startRun(
                 command: words,
-                modelName: "\(hands.name)\(tierPart)\(thinkPart)",
+                modelName: "\(initialModelLabel)\(thinkPart)",
                 formFactor: formFactor,
                 screenSizeText: screenInfo.sizeText
             )
@@ -815,6 +840,20 @@ import Foundation
             if history.count > 24 { trim() }
         }
 
+        func emitReceiptIfNeeded() {
+            guard chinese, !ignored, !receiptEmitted else { return }
+            guard !stepBills.isEmpty || loggedStepCount > 0 || currentTurnTTSChars > 0 else { return }
+            receiptEmitted = true
+            let receipt = TurnUsageReceipt(
+                command: activeGoal,
+                autoRouted: setup.autoRouting,
+                stepBills: stepBills,
+                actionSteps: max(loggedStepCount, stepBills.count),
+                ttsCharacters: currentTurnTTSChars
+            )
+            onTurnReceipt?(receipt)
+        }
+
         func finalizeRun(succeeded: Bool, status: ExecutionLogRun.Status, finalReply: String, closeoutReason: String? = nil) {
             guard !logFinalized else { return }
             logFinalized = true
@@ -822,6 +861,7 @@ import Foundation
             if let logRunID {
                 ExecutionLogStore.shared.finishRun(runID: logRunID, status: status, finalReply: finalReply, closeoutReason: closeoutReason)
             }
+            emitReceiptIfNeeded()
         }
 
         defer {
@@ -835,6 +875,7 @@ import Foundation
             if !logFinalized, let logRunID {
                 ExecutionLogStore.shared.finishRun(runID: logRunID, status: .cancelled, finalReply: lastSpokenReply.isEmpty ? "任务已被中断或停止" : lastSpokenReply)
             }
+            emitReceiptIfNeeded()
         }
         func keep() { if !kept { kept = true; taskMessages.append(request) } }
         var talked = false
@@ -852,8 +893,10 @@ import Foundation
 
         for turn in 0..<maxSteps {
             guard active, !Task.isCancelled else { return }
+            var steeredThisTurn = false
             // 处理用户在干活中途发出的温和插话（Steer），顺着当前上下文继续做而非暴力砍掉重来。
             if !pendingSteers.isEmpty {
+                steeredThisTurn = true
                 let steers = pendingSteers
                 pendingSteers.removeAll()
                 let joined = steers.joined(separator: "；")
@@ -929,12 +972,49 @@ import Foundation
                 outcomes.append(result)
                 return true
             }
+            let selection = chinese
+                ? routerSession.selectModel(
+                    turn: turn,
+                    boostActive: boostActive,
+                    hadMissedOrUnchanged: lastUnchanged || pendingMissedTap != nil,
+                    strikes: strikes,
+                    steered: steeredThisTurn
+                )
+                : (model: hands, escalatedFrom: nil, reason: nil)
+            let stepModel = chinese ? selection.model : hands
+            let modelShort = VolcPricing.shortModelName(stepModel.id)
+            let logModelPrefix = (chinese && setup.autoRouting) ? "[\(modelShort)] " : ""
+            var latestUsage: ModelTokenUsage? = nil
+
             do {
-                onStepNote?(restarts > 0 ? "画面变动，重看…" : (boostActive ? "深度思考破局中…" : "第 \(turn + 1) 步思考中…"))
+                if restarts > 0 {
+                    onStepNote?("画面变动，重看…")
+                } else if chinese {
+                    if selection.escalatedFrom != nil {
+                        onStepNote?("已升档 \(modelShort) 思考中…")
+                    } else if boostActive {
+                        onStepNote?("\(modelShort) 深度思考中…")
+                    } else {
+                        onStepNote?("第 \(turn + 1) 步 · \(modelShort) 思考中…")
+                    }
+                } else {
+                    onStepNote?("第 \(turn + 1) 步思考中…")
+                }
                 let contextMessages = history + taskMessages + (kept ? [] : [request]) + [pictureMessage]
-                for try await piece in try ask(contextMessages, watch: restarts == 0, boostThinking: boostActive, allowTools: true) {
+                for try await piece in try ask(
+                    contextMessages,
+                    model: stepModel,
+                    watch: restarts == 0,
+                    boostThinking: boostActive,
+                    allowTools: true,
+                    onUsage: { latestUsage = $0 }
+                ) {
                     guard active, !Task.isCancelled else { return }
                     if !pendingSteers.isEmpty { break }
+                    if over {
+                        if outcomes.contains(where: { $0.step.name == "hang_up" && $0.ok }) { break }
+                        continue
+                    }
                     if let words = piece.text { text += words }
                     for call in piece.calls {
                         try Step.append(call, to: &steps)
@@ -943,10 +1023,10 @@ import Foundation
                             let next = outcomes.count
                             guard !outcomes.contains(where: { $0.step.id == steps[next].id }) else { throw URLError(.cannotParseResponse) }
                             guard await act(next) else { return }
+                            if over { break }
                         }
                         if over { break }
                     }
-                    if over { break }
                 }
                 if !over, pendingSteers.isEmpty, outcomes.count != steps.count { throw URLError(.cannotParseResponse) }
                 strikes = 0
@@ -957,6 +1037,10 @@ import Foundation
                 actedAt = nil
                 continue
             } catch {
+                if let usage = latestUsage {
+                    stepBills.append(TurnStepBill(stepIndex: stepBills.count + 1, actionSummary: "异常重试", modelID: stepModel.id, usage: usage))
+                    latestUsage = nil
+                }
                 guard active, !Task.isCancelled else { return }
                 errors += 1
                 strikes += 1
@@ -984,6 +1068,13 @@ import Foundation
             }
             outcomes = Step.paired(outcomes, step: \.step)
             steps = outcomes.map(\.step)
+            if let usage = latestUsage {
+                let summary = outcomes.isEmpty
+                    ? "文字回复"
+                    : outcomes.map { $0.actionDetail.isEmpty ? $0.step.name : $0.actionDetail }.joined(separator: " + ")
+                stepBills.append(TurnStepBill(stepIndex: stepBills.count + 1, actionSummary: summary, modelID: stepModel.id, usage: usage))
+                latestUsage = nil
+            }
             if !pendingSteers.isEmpty && steps.isEmpty { continue }
             restarts = 0
             guard await gate.wait(), active, !Task.isCancelled else { return }
@@ -1010,7 +1101,7 @@ import Foundation
                 if let logRunID {
                     ExecutionLogStore.shared.appendStep(
                         runID: logRunID,
-                        step: ExecutionLogStep(index: loggedStepCount, action: "reply", detail: "文本交付", thought: nil, ok: true, toolNote: "已传达给用户。", boosted: boostActive)
+                        step: ExecutionLogStep(index: loggedStepCount, action: "reply", detail: "\(logModelPrefix)文本交付", thought: nil, ok: true, toolNote: "已传达给用户。", boosted: boostActive)
                     )
                 }
                 if !talked { tell(replyText) }
@@ -1029,10 +1120,11 @@ import Foundation
             if over && (moved == 0 || denied) {
                 for outcome in outcomes {
                     loggedStepCount += 1
+                    let baseDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                     let logStep = ExecutionLogStep(
                         index: loggedStepCount,
                         action: outcome.step.name,
-                        detail: outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail,
+                        detail: "\(logModelPrefix)\(baseDetail)",
                         thought: outcome.thought,
                         ok: outcome.ok,
                         toolNote: outcome.note.isEmpty ? nil : outcome.note,
@@ -1103,10 +1195,11 @@ import Foundation
                 }
 
                 loggedStepCount += 1
+                let baseDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                 let logStep = ExecutionLogStep(
                     index: loggedStepCount,
                     action: outcome.step.name,
-                    detail: outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail,
+                    detail: "\(logModelPrefix)\(baseDetail)",
                     thought: outcome.thought,
                     ok: outcome.ok,
                     toolNote: outcome.note.isEmpty ? nil : outcome.note,
@@ -1174,13 +1267,14 @@ import Foundation
             words: words,
             reason: finalReason,
             chinese: chinese,
-            taskMessages: taskMessages
+            taskMessages: taskMessages,
+            stepBills: &stepBills
         )
         finalizeRun(succeeded: false, status: .closeout, finalReply: closeoutReply, closeoutReason: finalReason)
     }
 
     /// 任务到达上限或守卫叫停后的纯文字收尾：禁止再点按屏幕，把已经看到的内容汇总汇报给用户。
-    private func closeout(words: String, reason: String, chinese: Bool, taskMessages: [[String: Any]]) async -> String {
+    private func closeout(words: String, reason: String, chinese: Bool, taskMessages: [[String: Any]], stepBills: inout [TurnStepBill]) async -> String {
         onStepNote?("正在整理已有结果…")
         let fallback = chinese ? "本轮任务暂未完全完成（\(reason)），已停止继续操作。" : "Stopped after reaching the limit (\(reason))."
         let prompt = chinese
@@ -1196,13 +1290,25 @@ import Foundation
                 ] as [[String: Any]]]
             }
         }
+        let summaryModel = (chinese && setup.autoRouting) ? SmartModelRouter.model(for: .flash) : hands
+        var closeoutUsage: ModelTokenUsage? = nil
         var summary = ""
         do {
-            for try await piece in try ask(history + taskMessages + [message], watch: false, boostThinking: false, allowTools: false) {
+            for try await piece in try ask(
+                history + taskMessages + [message],
+                model: summaryModel,
+                watch: false,
+                boostThinking: false,
+                allowTools: false,
+                onUsage: { closeoutUsage = $0 }
+            ) {
                 if let chunk = piece.text { summary += chunk }
             }
         } catch {
             // 收尾网络异常时退回清晰中文兜底提示
+        }
+        if let usage = closeoutUsage {
+            stepBills.append(TurnStepBill(stepIndex: stepBills.count + 1, actionSummary: "收尾汇总", modelID: summaryModel.id, usage: usage))
         }
         let finalReply = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let spokenReply = finalReply.isEmpty ? fallback : finalReply
@@ -1218,6 +1324,9 @@ import Foundation
     }
     private func tell(_ words: String) {
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if setup.provider == .doubao, SpeechChoice.aloud, !trimmed.isEmpty, !VoicePacks.hasBundledClip(matching: trimmed) {
+            currentTurnTTSChars += VolcPricing.ttsCharacters(trimmed)
+        }
         line.said(words, question: trimmed.hasSuffix("?") || trimmed.hasSuffix("？"))
         if SpeechChoice.aloud { noteSpoken(words) }
         // 推荐模式下，每次 AI 汇报完后自动开启 12 秒连续追问窗（扣除本次播报预计时长，保证听完后有完整 12 秒可追问）。
@@ -1623,7 +1732,15 @@ import Foundation
 
     /// With `watch`, a screen that moves on ends this with `Moved`, so a new
     /// picture can go out at once instead of an answer to an old one.
-    private func ask(_ messages: [[String: Any]], watch: Bool, boostThinking: Bool = false, allowTools: Bool = true) throws -> ModelStream.Stream {
+    private func ask(
+        _ messages: [[String: Any]],
+        model: RouterModel? = nil,
+        watch: Bool,
+        boostThinking: Bool = false,
+        allowTools: Bool = true,
+        onUsage: @escaping (ModelTokenUsage) -> Void = { _ in }
+    ) throws -> ModelStream.Stream {
+        let activeModel = model ?? hands
         var request = URLRequest(url: setup.provider.chatURL, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -1631,7 +1748,7 @@ import Foundation
         if setup.provider == .openRouter { request.setValue("Mobile Dive", forHTTPHeaderField: "X-Title") }
         request.networkServiceType = .responsiveData
         request.httpBody = try JSONSerialization.data(
-            withJSONObject: setup.body(messages, hands: hands, folds: capture?.pose?.folds == true, boostThinking: boostThinking, allowTools: allowTools)
+            withJSONObject: setup.body(messages, hands: activeModel, folds: capture?.pose?.folds == true, boostThinking: boostThinking, allowTools: allowTools)
         )
         let looked = seen, started = now, sent = request
         #if DEBUG
@@ -1639,7 +1756,7 @@ import Foundation
         #else
         let meter: Meter? = nil
         #endif
-        return ModelStream.start(cost: { [weak self] in self?.spent += $0 }, moved: { [weak self] in
+        return ModelStream.start(cost: { [weak self] in self?.spent += $0 }, usage: onUsage, moved: { [weak self] in
             guard let self else { return false }
             if !pendingSteers.isEmpty { return true }
             guard watch else { return false }

@@ -39,6 +39,7 @@ enum VoiceChimeKind: Sendable {
     var onHeard: ((String, Bool) -> Void)? { get set }
     var onWorking: ((Bool) -> Void)? { get set }
     var onStepNote: ((String) -> Void)? { get set }
+    var onTurnReceipt: ((TurnUsageReceipt) -> Void)? { get set }
     var onAsk: ((OwnerAsk) async -> Bool)? { get set }
     var onAsked: ((OwnerAsk) -> Void)? { get set }
     var onStep: ((SessionStep) -> Void)? { get set }
@@ -74,6 +75,7 @@ extension PhoneCall {
     var onHeard: ((String, Bool) -> Void)? { get { nil } set {} }
     var onWorking: ((Bool) -> Void)? { get { nil } set {} }
     var onStepNote: ((String) -> Void)? { get { nil } set {} }
+    var onTurnReceipt: ((TurnUsageReceipt) -> Void)? { get { nil } set {} }
 }
 extension PhoneSession: PhoneCall {
     var voice: any VoiceInput { input }

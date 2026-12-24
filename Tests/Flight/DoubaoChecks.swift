@@ -144,32 +144,37 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(PhoneMove.opening("在设置里，") == "设置")
         precondition(PhoneMove.farewell("挂断", heard: "挂断吧"))
 
-        // 10. Doubao RouterSetup request body (no OpenRouter-only keys, default GUI Lite Fast endpoint, manual standard toggle, 0-1000 coords)
-        var doubao = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "doubao-seed-2-0-lite-260428")
-        precondition(doubao.fast, "fast tier defaults to true")
-        let fastOpts = doubao.options(for: doubao.hands)
-        precondition(fastOpts["provider"] == nil && fastOpts["usage"] == nil, "no openrouter fields")
-        precondition(fastOpts["model"] as? String == "ep-20261223125749-bsdsh" && fastOpts["service_tier"] as? String == "fast", "default fast endpoint")
-        precondition(fastOpts["reasoning_effort"] as? String == "minimal", "reasoning_effort minimal")
+        // 10. Doubao RouterSetup request body (curated 3 high-IQ models, dedicated isolated endpoints, 0-1000 coords, legacy config compatibility)
+        precondition(
+            RouterModel.doubaoTested.map(\.id) == [
+                "doubao-seed-2-2-turbo-261215",
+                "deepseek-v4-1-flash-261214",
+                "doubao-seed-2-1-pro-260915",
+            ],
+            "only the 3 curated high-IQ models remain in doubaoTested"
+        )
+        let doubao = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
+        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "doubao-seed-2-2-turbo-261215", "balanced default is Doubao-Seed 2.2 Turbo")
+        let defaultTurboOpts = doubao.options(for: doubao.hands)
+        precondition(defaultTurboOpts["provider"] == nil && defaultTurboOpts["usage"] == nil, "no openrouter fields")
+        precondition(defaultTurboOpts["model"] as? String == "ep-20261224183837-kkwsf" && defaultTurboOpts["service_tier"] == nil && defaultTurboOpts["reasoning_effort"] as? String == "none", "2.2-turbo routes to dedicated endpoint")
 
-        doubao.fast = false
-        let stdOpts = doubao.options(for: doubao.hands)
-        precondition(stdOpts["model"] as? String == "doubao-seed-2-0-lite-260428" && stdOpts["service_tier"] as? String == "default", "standard toggle")
         let enc = try JSONEncoder().encode(doubao)
         let dec = try JSONDecoder().decode(RouterSetup.self, from: enc)
-        precondition(dec == doubao && dec.provider == .doubao && !dec.fast, "setup codable roundtrip preserves standard")
+        precondition(dec == doubao && dec.provider == .doubao, "setup codable roundtrip")
 
-        // Legacy saved config without fastTier defaults to Fast enabled.
-        let legacyJSON = Data(#"{"vendor":"doubao","ears":"elevenlabs/scribe-v3-live","eager":true,"instant":true,"hands":{"id":"doubao-seed-2-0-mini-260428","name":"Mini","maker":"火山方舟","pixels":false}}"#.utf8)
+        // Legacy saved config containing obsolete fastTier key still decodes cleanly without failing.
+        let legacyJSON = Data(#"{"vendor":"doubao","fastTier":true,"ears":"elevenlabs/scribe-v3-live","eager":true,"instant":true,"hands":{"id":"doubao-seed-2-0-lite-260428","name":"Lite","maker":"火山方舟","pixels":false}}"#.utf8)
         let legacy = try JSONDecoder().decode(RouterSetup.self, from: legacyJSON)
-        precondition(legacy.fast && legacy.options(for: legacy.hands)["model"] as? String == "ep-20261223125638-pgjmd", "legacy defaults fast")
+        precondition(legacy.provider == .doubao, "legacy JSON with retired fastTier key decodes safely")
 
-        // Models without a dedicated fast endpoint (e.g. 2.2-turbo) never send service_tier: "fast".
-        doubao.fast = true
-        doubao.hands = RouterModel.doubaoTested.first { $0.id == "doubao-seed-2-2-turbo-261215" }!
-        let turboOpts = doubao.options(for: doubao.hands)
-        precondition(turboOpts["model"] as? String == "doubao-seed-2-2-turbo-261215" && turboOpts["service_tier"] == nil && turboOpts["reasoning_effort"] as? String == "none", "2.2-turbo falls back cleanly")
+        // Verify Doubao-Seed 2.1 Pro & DeepSeek V4.1 Flash (VLM) dedicated endpoints & presets
+        let pro21 = RouterSetup.Preset.careful.doubaoModel
+        let proOpts = doubao.options(for: pro21)
+        precondition(pro21.id == "doubao-seed-2-1-pro-260915" && proOpts["model"] as? String == "ep-20261224184155-mzwkv" && proOpts["service_tier"] == nil && proOpts["reasoning_effort"] as? String == "minimal", "2.1-pro uses dedicated endpoint")
+        let ds41 = RouterSetup.Preset.fastest.doubaoModel
+        let dsOpts = doubao.options(for: ds41)
+        precondition(ds41.id == "deepseek-v4-1-flash-261214" && dsOpts["model"] as? String == "ep-20261224184304-b98kw" && dsOpts["service_tier"] == nil && dsOpts["reasoning_effort"] as? String == "none", "deepseek-v4-1-flash uses dedicated endpoint and effort=none")
         precondition(RouterModel.doubaoTested.allSatisfy { !$0.pixels && $0.extra == nil }, "all doubao 0-1000 without hardcoded extra")
 
         // 11. Real Chinese input via clipboard paste (`rr_device_paste`) in Doubao mode.
@@ -298,17 +303,25 @@ enum RouterVault { static func read() -> String? { nil } }
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
-        precondition(calmOpts["reasoning_effort"] as? String == "minimal" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates minimal -> low")
+        precondition(calmOpts["reasoning_effort"] as? String == "none" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates 2.2-turbo none -> low")
+        let proCalm = boostSetup.options(for: pro21, boostThinking: false)
+        let proBoost = boostSetup.options(for: pro21, boostThinking: true)
+        precondition(proCalm["reasoning_effort"] as? String == "minimal" && proBoost["reasoning_effort"] as? String == "low", "boostThinking elevates 2.1-pro minimal -> low")
+        let dsBoost = boostSetup.options(for: ds41, boostThinking: true)
+        precondition(dsBoost["reasoning_effort"] as? String == "low" && (dsBoost["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates deepseek-v4-1-flash none -> low")
         precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
+        boostSetup.tuning.thinking = .minimal
+        precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none" && boostSetup.options(for: pro21)["reasoning_effort"] as? String == "minimal", "minimal maps to none on DeepSeek V4.1 Flash and minimal on 2.1 Pro")
         boostSetup.tuning.thinking = .low
         let lowOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         precondition(lowOpts["reasoning_effort"] as? String == "low" && (lowOpts["max_tokens"] as? Int ?? 0) >= 2400 && boostSetup.doubaoThinkingBadge == "轻度思考", "manual low thinking bumps max_tokens")
         boostSetup.tuning.thinking = .medium
-        let medOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
-        precondition(medOpts["reasoning_effort"] as? String == "medium" && (medOpts["max_tokens"] as? Int ?? 0) == 8000, "manual medium thinking")
+        let proMedOpts = boostSetup.options(for: pro21, boostThinking: false)
+        precondition(proMedOpts["reasoning_effort"] as? String == "medium" && (proMedOpts["max_tokens"] as? Int ?? 0) == 8000, "2.1-pro supports native medium thinking")
         let turboModel = RouterModel.doubaoTested.first { $0.id == "doubao-seed-2-2-turbo-261215" }!
         let turboMedOpts = boostSetup.options(for: turboModel, boostThinking: false)
-        precondition(turboMedOpts["reasoning_effort"] as? String == "high", "2.2-turbo maps medium -> high safely")
+        let dsMedOpts = boostSetup.options(for: ds41, boostThinking: false)
+        precondition(turboMedOpts["reasoning_effort"] as? String == "high" && dsMedOpts["reasoning_effort"] as? String == "high", "2.2-turbo and deepseek-v4-1-flash map medium -> high safely")
         boostSetup.tuning.thinking = .high
         let lockedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
         precondition(lockedOpts["reasoning_effort"] as? String == "high", "manual thinking setting is respected")
@@ -554,9 +567,11 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(volDown == [.volumeDown] && volDown.allSatisfy(FlightPolicy.supports), "volume_down")
         precondition(PhoneMove.instant("调大音量") == .volumeUp && PhoneMove.instant("声音小一点") == .volumeDown, "instant Chinese volume commands")
 
-        // 27. SpeechPause presets, incomplete-utterance detection & seamless multi-segment stitching
-        precondition(VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs == 950 && VoiceTriggerChoice.SpeechPause.relaxed.incompleteHoldSeconds > VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds, "relaxed speech pause defaults")
-        precondition(VoiceTriggerChoice.SpeechPause.long.endWindowMs > VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.endWindowMs < VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs, "3-tier speech pause ordering")
+        // 27. SpeechPause presets (shifted human-friendly intervals), incomplete-utterance detection & seamless multi-segment stitching
+        precondition(VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs == 1400 && VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds >= 0.70 && VoiceTriggerChoice.SpeechPause.relaxed.incompleteHoldSeconds > VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds, "relaxed speech pause gives ~2.15s complete / ~3.05s incomplete tolerance")
+        precondition(VoiceTriggerChoice.SpeechPause.long.endWindowMs > VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.endWindowMs < VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.shortTitle == "标准", "3-tier speech pause ordering (标准 / 从容 / 超长)")
+        precondition(WakeWordMatcher.looksIncompleteCommand("先帮我打开微信") && !WakeWordMatcher.looksIncompleteCommand("先打开微信再看一下朋友圈"), "leading '先...' without '再/然后' detected as incomplete first half")
+        precondition(WakeWordMatcher.looksIncompleteCommand("帮我点一下那个"), "dangling demonstrative '那个' detected as incomplete")
         precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开我的微信，看一下我的"), "dangling possessive '我的' detected as incomplete")
         precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开微信，然后。"), "dangling conjunction '然后' detected as incomplete")
         precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开计算器，输入"), "dangling verb '输入' detected as incomplete")
@@ -847,6 +862,92 @@ enum RouterVault { static func read() -> String? { nil } }
               hwKeyType == [.text("Abc!123"), .enter] else {
             preconditionFailure("use_keyboard=true falls back to hardware HID strokes")
         }
+
+        // 31. SmartModelRouter 3-tier monotonic escalation, VolcPricing peak/off-peak & cache savings, SSE usage capture, ChatHistory receipt & UsageLedgerStore
+        var autoSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
+        precondition(autoSetup.autoRouting && autoSetup.doubaoModelTitle == "智能自动调度", "autoRouting defaults to enabled")
+        let streamOpts = autoSetup.options(for: autoSetup.hands)["stream_options"] as? [String: Any]
+        precondition(streamOpts?["include_usage"] as? Bool == true, "stream_options.include_usage enabled for Doubao/Ark")
+
+        autoSetup.autoRouting = false
+        let manualRoundtrip = try JSONDecoder().decode(RouterSetup.self, from: try JSONEncoder().encode(autoSetup))
+        precondition(!manualRoundtrip.autoRouting && manualRoundtrip.doubaoModelTitle == "Doubao-Seed 2.2 Turbo", "manual model lock persists cleanly")
+        autoSetup.autoRouting = true
+
+        // Routine single-app commands start on DeepSeek V4.1 Flash, escalate to 2.2 Turbo on missed tap, stay monotonic, and escalate to 2.1 Pro on boost
+        for simpleCmd in ["打开微信看一下朋友圈", "打开通知栏，帮我清理第一条通知", "帮我打开 QQ 邮箱，看一下最新一封邮件"] {
+            precondition(!SmartModelRouter.isComplexCommand(simpleCmd), "simple command must start on Flash: \(simpleCmd)")
+        }
+        for complexCmd in ["去京东复制最新订单号发给微信张三", "帮我对比美团和淘宝哪个更便宜"] {
+            precondition(SmartModelRouter.isComplexCommand(complexCmd), "cross-app command starts on 2.2 Turbo: \(complexCmd)")
+        }
+        var routeTurn = SmartModelRouter.TurnSession(command: "打开微信看一下朋友圈", setup: autoSetup)
+        let s0 = routeTurn.selectModel(turn: 0, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
+        precondition(s0.model.id == "deepseek-v4-1-flash-261214" && s0.escalatedFrom == nil, "step 1 starts on DeepSeek V4.1 Flash")
+        let s1 = routeTurn.selectModel(turn: 1, boostActive: false, hadMissedOrUnchanged: true, strikes: 0, steered: false)
+        precondition(s1.model.id == "doubao-seed-2-2-turbo-261215" && s1.escalatedFrom == .flash, "missed tap escalates Flash -> 2.2 Turbo")
+        let s2 = routeTurn.selectModel(turn: 2, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
+        precondition(s2.model.id == "doubao-seed-2-2-turbo-261215" && s2.escalatedFrom == nil, "monotonic within turn preserves 2.2 Turbo prefix cache")
+        let s3 = routeTurn.selectModel(turn: 3, boostActive: true, hadMissedOrUnchanged: true, strikes: 0, steered: false)
+        precondition(s3.model.id == "doubao-seed-2-1-pro-260915" && s3.escalatedFrom == .turbo, "guard boost escalates 2.2 Turbo -> 2.1 Pro")
+
+        var lockedSetup = autoSetup
+        lockedSetup.autoRouting = false
+        lockedSetup.hands = RouterSetup.Preset.fastest.doubaoModel
+        var lockedTurn = SmartModelRouter.TurnSession(command: "去京东复制最新订单号发给微信张三", setup: lockedSetup)
+        precondition(lockedTurn.selectModel(turn: 3, boostActive: true, hadMissedOrUnchanged: true, strikes: 2, steered: true).model.id == "deepseek-v4-1-flash-261214", "manual lock never switches model")
+
+        // Verify VolcPricing peak vs off-peak Beijing timestamps & cache savings
+        let bjCal = VolcPricing.beijingCalendar
+        let wedPeak = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 10, minute: 30))! // Wed 10:30
+        let wedEvening = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 20, minute: 15))! // Wed 20:15
+        let satMorning = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 10, minute: 30))! // Sat 10:30
+        precondition(VolcPricing.isBeijingWorkdayPeak(at: wedPeak) && !VolcPricing.isBeijingWorkdayPeak(at: wedEvening) && !VolcPricing.isBeijingWorkdayPeak(at: satMorning), "Beijing workday peak hours")
+        let sampleUsage = ModelTokenUsage(promptTokens: 10_000, cachedTokens: 6_000, completionTokens: 200, reasoningTokens: 40)
+        let dsOffCost = VolcPricing.calculateStepCost(modelID: "deepseek-v4-1-flash-261214", usage: sampleUsage, at: wedEvening)
+        let dsPeakCost = VolcPricing.calculateStepCost(modelID: "deepseek-v4-1-flash-261214", usage: sampleUsage, at: wedPeak)
+        // Off-peak: 4,000*1/1M (0.004) + 6,000*0.02/1M (0.00012) + 200*4/1M (0.0008) = 0.00492; saved = 6,000*(1-0.02)/1M = 0.00588
+        precondition(dsOffCost.isOffPeak == true && abs(dsOffCost.costRMB - 0.00492) < 1e-7 && abs(dsOffCost.savedByCacheRMB - 0.00588) < 1e-7, "DeepSeek off-peak exact RMB formula")
+        precondition(dsPeakCost.isOffPeak == false && abs(dsPeakCost.costRMB - 0.00984) < 1e-7, "DeepSeek peak is 2x off-peak")
+
+        // Verify ModelStream SSE usage callback on trailing empty-choices chunk (2.1-pro shape) & combined finish_reason chunk (2.2-turbo/ds41 shape)
+        var capturedUsage: ModelTokenUsage? = nil
+        let usageStream = ModelStream.start(usage: { capturedUsage = $0 }) { _, _, accept in
+            _ = try accept(#"data: {"choices":[{"delta":{"content":"好"}}]}"#)
+            _ = try accept(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            _ = try accept(#"data: {"choices":[],"usage":{"prompt_tokens":3400,"completion_tokens":85,"prompt_tokens_details":{"cached_tokens":2100},"completion_tokens_details":{"reasoning_tokens":20}}}"#)
+            _ = try accept("data: [DONE]")
+        }
+        for try await _ in usageStream {}
+        precondition(capturedUsage == ModelTokenUsage(promptTokens: 3400, cachedTokens: 2100, completionTokens: 85, reasoningTokens: 20), "trailing SSE usage chunk parsed cleanly")
+
+        // Verify ChatHistory.attachReceipt attaches onto finalized assistant bubble & UsageLedgerStore aggregates today/yesterday/lifetime
+        let billHist = ChatHistory(persist: false)
+        billHist.commitUser("打开微信看一下朋友圈")
+        billHist.appendStep("打开 微信")
+        billHist.commitAssistant("朋友圈最新一条是旅行照片。")
+        let turnReceipt = TurnUsageReceipt(
+            timestamp: wedEvening,
+            command: "打开微信看一下朋友圈",
+            autoRouted: true,
+            stepBills: [
+                TurnStepBill(stepIndex: 1, actionSummary: "打开 微信", modelID: "deepseek-v4-1-flash-261214", usage: sampleUsage, at: wedEvening),
+                TurnStepBill(stepIndex: 2, actionSummary: "核验交付", modelID: "doubao-seed-2-2-turbo-261215", usage: sampleUsage, at: wedEvening),
+            ],
+            actionSteps: 2,
+            ttsCharacters: 13
+        )
+        billHist.attachReceipt(turnReceipt)
+        precondition(billHist.entries.last?.receipt == turnReceipt && turnReceipt.escalated && turnReceipt.cardBadgeText.hasPrefix("¥") && turnReceipt.cardBadgeText.contains("智能升档 DeepSeek→2.2 Turbo"), "receipt attaches after commitAssistant with price-first anti-truncation badge")
+
+        let ledgerFile = UUID().uuidString + "-billing.json"
+        defer { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: ledgerFile)) }
+        let ledger = UsageLedgerStore(persist: true, filename: ledgerFile)
+        ledger.record(turnReceipt)
+        let thuNow = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12, minute: 0))!
+        precondition(ledger.yesterdaySummary(now: thuNow).turns == 1 && ledger.todaySummary(now: thuNow).turns == 0, "Beijing day bucketing")
+        let reloadedLedger = UsageLedgerStore(persist: true, filename: ledgerFile)
+        precondition(reloadedLedger.lifetimeSummary.turns == 1 && reloadedLedger.sourceBreakdown().count == 4, "UsageLedgerStore persistence roundtrip")
 
         print("Passed SSE winner isolation, retry limits, silence watchdog and interrupted tool pairing")
     }

@@ -152,8 +152,8 @@ enum DoubaoASRProtocol {
     static func makeStartFrame(
         requestID: String,
         sequence: Int32 = 1,
-        endWindowMs: Int = 950,
-        forceToSpeechMs: Int = 800,
+        endWindowMs: Int = 1400,
+        forceToSpeechMs: Int = 1000,
         hotwords: [String] = []
     ) throws -> Data {
         var requestBody: [String: Any] = [
