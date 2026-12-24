@@ -63,20 +63,20 @@ enum PhoneMove: Equatable {
                 duration = horizontal ? 0.24 : 0.46
             }
             // The finger moves the other way: to see what is further down, it moves up.
-            // 极化保护：scroll 仅用于页面腹地滚内容，自动将落点钳制在远离四周边缘的安全腹地，杜绝擦碰左右屏幕边或顶/底系统手势带。
-            let safeX = min(max(part("x") ?? 0.5, 0.15), 0.85)
-            let safeY = min(max(part("y") ?? 0.5, 0.15), 0.85)
-            func line(_ centre: Double, _ forward: Bool) -> (Double, Double) {
-                let half = far / 2, middle = min(max(centre, 0.11 + half), 0.89 - half)
-                return forward ? (middle + half, middle - half) : (middle - half, middle + half)
+            // 极化保护 + 软键盘自适应避让：侧轴钳制在 [0.15, 0.85] 安全腹地；当传入上半屏 y (< 0.43) 时自动将起手点收拢在软键盘上方。
+            guard ["down", "up", "right", "left"].contains(direction) else {
+                return .refused("direction is down, up, left or right.")
             }
-            switch direction {
-            case "down": let (a, b) = line(safeY, true); return .gestures([.drag(safeX, a, safeX, b, duration)])
-            case "up": let (a, b) = line(safeY, false); return .gestures([.drag(safeX, a, safeX, b, duration)])
-            case "right": let (a, b) = line(0.5, true); return .gestures([.drag(a, safeY, b, safeY, duration)])
-            case "left": let (a, b) = line(0.5, false); return .gestures([.drag(a, safeY, b, safeY, duration)])
-            default: return .refused("direction is down, up, left or right.")
-            }
+            let rawX = part("x"), rawY = part("y")
+            let place: CGPoint? = (rawX != nil || rawY != nil) ? CGPoint(x: rawX ?? 0.5, y: rawY ?? 0.5) : nil
+            let (from, to) = Gesture.stroke(
+                far,
+                ahead: ["down", "right"].contains(direction),
+                sideways: horizontal,
+                at: place,
+                safeLane: 0.15...0.85
+            )
+            return .gestures([.drag(from.x, from.y, to.x, to.y, duration)])
         case "drag":
             guard let x = part("from_x"), let y = part("from_y"), let u = part("to_x"), let v = part("to_y"), x != u || y != v else {
                 return .refused("from and to must be two places on the picture.")
@@ -114,7 +114,8 @@ enum PhoneMove: Equatable {
                 .replacingOccurrences(of: "\u{200B}", with: "")
                 .replacingOccurrences(of: "\u{FEFF}", with: "")
             let send = (body["submit"] as? Bool) == true
-            if allowPaste {
+            let forceKeyboard = (body["use_keyboard"] as? Bool) == true
+            if allowPaste && !forceKeyboard {
                 let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleaned.isEmpty || send else { return .refused("There was no text.") }
                 if !cleaned.isEmpty {
@@ -186,7 +187,7 @@ enum PhoneMove: Equatable {
         for extra in ["please ", "okay ", "ok ", "hey ", "can you ", "could you ", "now "] where plain.hasPrefix(extra) { plain.removeFirst(extra.count) }
         for extra in [" please", " now", " for me"] where plain.hasSuffix(extra) { plain.removeLast(extra.count) }
         switch plain {
-        case "go home", "home", "go to the home screen", "go to home screen", "home screen": return .home
+        case "go home", "go to the home screen", "go to home screen": return .home
         case "go back", "back": return .drag(0.0, 0.5, 0.75, 0.5, 0.40)
         case "scroll down": return .drag(0.5, 0.72, 0.5, 0.28, 0.16)
         case "scroll up": return .drag(0.5, 0.28, 0.5, 0.72, 0.16)
@@ -339,6 +340,7 @@ enum PhoneMove: Equatable {
                 """
             return """
             你是「小白助手」，通过语音帮机主操作这台已解锁的 iPhone。你必须始终通过调用工具来执行操作或汇报结果。
+            通话可以从任何已打开的应用原地开始：除非机主的要求需要去别的应用，否则请直接停留在当前打开的应用中操作；只有机主明确要求回桌面时才调用 `press(home)`。
             坐标以画面左上角为原点，范围均为 \(coord)，点击请瞄准控件正中心。若消息中附带了【上一帧参考画面】，它仅用于帮你对比上一步是否生效，所有点击与拖动坐标必须读取【当前最新屏幕】！
             机主交代的事要一路办到底，无论涉及多少步或多少个 App：合理补全常识细节，直接动手去做，不要反问“要不要开始/继续/帮您查”；当前页没答案就自己去找，只做交代的事，办完即停。
 
@@ -371,7 +373,7 @@ enum PhoneMove: Equatable {
             4. 回到真正最顶部：如果顶部栏收起了，先 `scroll(up, amount="half")` 露一下顶栏，再点该列表正上方最顶边安全区（y≈18）一键弹回；若没弹回，就用 `fast` / `page` 继续向上滑，直到看到顶部搜索/筛选栏或滑后反馈画面无变化，才算真到顶。
             5. 找东西与清障碍：长列表或设置里找特定项优先下拉用搜索框；遇到开屏广告、弹窗、好评提示随手点「跳过/关闭」；汇报列表时跳过标注「广告/推广」的条目。
             6. 刚进新页面别误返：刚点入口进入新页面时，若顶部有大封面/头图且下方只露出 1 条内容，通常就是目标列表页顶部；拿不准时先微微下滑（scroll(down, little)）确认，不要刚进来就直接点返回。
-            7. 中文输入：先点输入框聚焦 → 调用 type_text 填入原文 → 等下一张截图确认；若系统弹出「允许粘贴」直接点允许；确认文字已显示在输入框后再点发送或回车。
+            7. 中文与密码输入：先点输入框聚焦 → 调用 type_text 填入原文 → 等下一张截图确认；若系统弹出「允许粘贴」直接点允许；确认文字已显示在输入框后再点发送或回车。若遇到禁止粘贴的英文/数字密码框（粘贴后无弹窗且输入框无变化），改用 `type_text(..., use_keyboard=true)` 走底层硬件按键逐键敲入。
             8. 长按、缩放与硬件键：
                - 需要长按弹出菜单（如微信消息复制/转发/语音转文字/撤回、保存图片、桌面长按图标、长按卡片看详情）直接用 `long_press`（默认 0.8 秒）；
                - 需要放大/缩小照片、地图或网页用 `pinch`（`scale > 1` 放大，`scale < 1` 缩小）；
@@ -396,6 +398,7 @@ enum PhoneMove: Equatable {
         }
         return """
         You are Mobile Dive, a capable, hands-on assistant that runs this unlocked iPhone for its owner by voice. You see the whole screen as it is now and answer only with tool calls. You can use any app, website or setting on it.\(folds ? " This iPhone folds, so the picture can have black bars. Only tap the screen between them." : "")
+        The call can begin in any app. Stay in the app that is open unless the request needs another one. Go to the Home Screen only when the owner asks for it.
         Do what the owner asks, all the way to the end, however many steps, apps or screens it takes. Treat a request as permission for everything it reasonably involves needing to do. Fill gaps with sensible choices. Don't ask whether to start, continue or try another way. If the answer isn't on this screen, go and find it. Never offer to look: look. Do only what was asked, and stop when it is done.
         You only see the newest screen. Earlier ones aren't shown again, so rely on what you already said and did, and never take it back because you can't see it anymore. After your steps you get the new screen. Check that the last step did what you wanted. If it didn't, try another way: another button, a scroll, a search, a different app or the website. Never repeat a step that worked.
         Work fast. Send every step you already know in one answer, in order: all the keys of a keypad, or tapping a field, typing and pressing Return. A step that opens another page comes last, because you can't see that page yet.
@@ -447,13 +450,15 @@ enum PhoneMove: Equatable {
             tool("scroll", scrollDesc,
                  ["direction": choice(["down", "up", "left", "right"]),
                   "amount": choice(["little", "half", "page", "fast"], chinese ? "little=轻轻微调约1/4屏；half=默认稳滑大半屏(~75%，阅读首选、少滑省步)；page=稳步翻整页(~100%)；fast=大力快速猛滑2~3屏(快速赶路/翻长列表)" : nil),
-                  "x": number(chinese ? "目标列表所在的横坐标（分栏界面必填），" + across : "where the list is horizontally, " + across),
-                  "y": number(chinese ? "目标列表所在的纵坐标，" + down : "where the list is, if it doesn't fill the screen, " + down)],
+                  "x": number(chinese ? "目标可滚动区域正中心的横坐标（分栏界面必填），" + across : "where the list is horizontally, " + across),
+                  "y": number(chinese ? "目标可滚动区域正中心的纵坐标（下半屏有软键盘、弹窗或半屏面板遮挡时必填，以便避开键盘），" + down : "the middle of what should scroll, if a keyboard, a panel or something else covers part of the screen, " + down)],
                  needs: ["direction", "amount"], withThought: true),
             tool("type_text", typeDesc,
-                 ["text": words("what to type"), "submit": ["type": "boolean", "description": "press Return afterwards"]], needs: ["text"], withThought: true),
+                 ["text": words("what to type"),
+                  "submit": ["type": "boolean", "description": "press Return afterwards"],
+                  "use_keyboard": ["type": "boolean", "description": chinese ? "仅在禁止粘贴的英文/数字/符号密码框中使用底层硬件键盘逐键输入（常规输入请勿开启）" : "type US ASCII characters via hardware keystrokes when paste is blocked"]], needs: ["text"], withThought: true),
             tool("open_app", chinese ? "按桌面图标名称直接打开或切换到任意已安装 App（秒表和计时器在「时钟」）。" : "Open or switch to an installed app by its name on the Home Screen, from anywhere. The stopwatch and timers are in Clock.", ["name": words("the app's name")], needs: ["name"], withThought: true),
-            tool("press", chinese ? "触发系统按键：home 回桌面，back 返回上一页，search 打开聚焦搜索，volume_up/volume_down 调节音量（或相机拍照）。" : "Press a button. back goes to the previous page. search opens Spotlight. volume_up and volume_down change volume.",
+            tool("press", chinese ? "触发系统按键：home 回桌面（会离开当前应用，仅在机主明确要求回主屏幕时使用），back 返回上一页，search 打开聚焦搜索，volume_up/volume_down 调节音量（或相机拍照）。" : "Press a button. back goes to the previous page. search opens Spotlight. home leaves the app, so only when the owner asks for the Home Screen.",
                  ["button": choice(["home", "back", "search", "app_switcher", "volume_up", "volume_down", "return", "delete"]), "times": number("for delete/volume: how many presses")],
                  needs: ["button"], withThought: true),
             tool("drag", dragDesc,

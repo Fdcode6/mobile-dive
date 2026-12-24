@@ -77,6 +77,28 @@ enum Gesture:Codable, Equatable {
     var types:Bool {
         switch self {case .text,.paste,.enter,.erase:return true;default:return false}
     }
+    /// 生成围绕目标区域 `place` 的安全滚动轨迹：当目标位于上半屏（`y < 0.43`，通常下半屏被软键盘或半屏面板遮挡）时，
+    /// 自动将起手点收拢在遮挡物上方可视区内，防止手指落在软键盘上导致 0 位移；侧轴钳制在 `[0.15, 0.85]` 安全腹地防擦边。
+    static func stroke(_ far:Double,ahead:Bool,sideways:Bool,at place:CGPoint?,safeLane:ClosedRange<Double> = 0.1...0.9)->(CGPoint,CGPoint) {
+        let middle=(sideways ? place?.x:place?.y).map { Double($0) } ?? 0.5
+        let lane=min(max((sideways ? place?.y:place?.x).map { Double($0) } ?? 0.5,safeLane.lowerBound),safeLane.upperBound)
+        let covered = !sideways && middle<0.43
+        let cap = far > 0.70 ? 0.89 : 0.85
+        let floor = far > 0.70 ? 0.11 : 0.12
+        let start=min(max((ahead ? middle:1-middle)+min(far/2,ahead && covered ? 0.13:(far > 0.70 ? 0.39:0.35)),floor+min(far,0.3)),cap)
+        let end=max(start-far,floor)
+        func point(_ v:Double)->CGPoint {
+            let v=ahead ? v:1-v
+            return sideways ? CGPoint(x:v,y:lane):CGPoint(x:lane,y:v)
+        }
+        return (point(start),point(end))
+    }
+    /// 普通拖拽若从屏幕最底边（`y > 0.955`）起手，会被 iOS 识别为底部 Home 横条手势而离开当前应用；自动抬至安全边界内。
+    var staying:Gesture {
+        let edge=0.955
+        guard case let .drag(x,y,u,v,d)=self,y>edge,x != u || v<edge else {return self}
+        return .drag(x,edge,u,min(v,edge),d)
+    }
     var valid:Bool {
         func good(_ x:Double,_ y:Double)->Bool {x.isFinite && y.isFinite && x>=0 && x<1 && y>=0 && y<1}
         switch self {

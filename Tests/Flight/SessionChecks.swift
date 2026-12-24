@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import CoreText
 
-@main struct SessionChecks {
+@main @MainActor struct SessionChecks {
     static func sample(_ lines: [(String, CGFloat)], light: Bool = false) -> CGImage {
         let context = CGContext(data: nil, width: 704, height: 1536, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -359,7 +359,7 @@ final class TestDriver {
     func resolve(_ name:String)async->String?{nil}
     func current()async->FlightScene?{ reads+=1;return FlightScene(ok:true,pid:42) }
 }
-final class TestSession {
+@MainActor final class TestSession {
     var counters=[String:Int]()
     var onStep:((SessionStep)->Void)?
     var scrolling=false

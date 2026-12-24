@@ -171,7 +171,7 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     var app=MockApp(), phase:State = .idle, signedIn = scenario != .signedOut, brain=Brain.skydive, signingIn=false, pending=false
     var checking=false,checked=false,restoreData=false,link:FlightPath?,connector:FlightConnector?
     enum Follow {case retry, prepare, start}
-    var follow:Follow?,tries=0,prepared=false,resume=false,stranger:Int32?,stuck=false,rejoins=0,spoken=0,lastApp:String?,ask:Int?
+    var follow:Follow?,tries=0,prepared=false,resume=false,stranger:Int32?,stuck=false,rejoins=0,spoken=0,lastApp:String?,outside:Int32=0,ask:Int?
     var needsPairing=false, installedHere=false,preparing=false,readyForLogin=false,supportStep:SupportStep = .idle
     var retiredReads=[String:Int](),recoveryCount=0
     var ticket=UUID(), tunnel:RecoveryTunnel?, driver:FlightDriver?

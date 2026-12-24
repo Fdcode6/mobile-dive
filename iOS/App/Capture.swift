@@ -43,6 +43,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var changed: (@Sendable () -> Void)?
     private var firstTracks: AsyncStream<Void>.Continuation?
     private var shown: ScreenPose?
+    private var awaitingPose: Bool
     /// Sizes and turns of the newest frame on a phone that folds.
     private var detail: String?
     var note: String? { lock.withLock { detail } }
@@ -63,8 +64,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private let renderer = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    init(pose: ScreenPose?, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
+    init(pose: ScreenPose?, awaitsPose: Bool = false, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
         shown = pose
+        awaitingPose = awaitsPose
         sink = pcm
         self.fail = fail
         super.init()
@@ -72,11 +74,41 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var pose: ScreenPose? { lock.withLock { shown } }
     /// The phone was folded, opened or turned. Read the newest frame again.
     func follow(_ pose: ScreenPose) {
-        lock.withLock { shown = pose }
+        lock.withLock {
+            shown = pose
+            awaitingPose = false
+        }
         videoQueue.async { [self] in
             guard let (pixels, shape) = newest else { return }
             pending = (pixels, now, shape)
             render()
+        }
+    }
+
+    /// 后台启动连上控制通道并读回真实 `ScreenPose` 后同步裁正首帧（折叠屏按亮起屏幕裁切旋转，单屏直板机补做竖屏校验）。
+    func applyResolvedPose(_ pose: ScreenPose) async {
+        lock.withLock {
+            shown = pose
+            awaitingPose = false
+        }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            videoQueue.async { [self] in
+                defer { done.resume() }
+                guard live else { return }
+                if pose.folds {
+                    if let (pixels, shape) = newest {
+                        pending = (pixels, now, shape)
+                        render()
+                    }
+                } else if let (pixels, shape) = newest {
+                    newest = nil
+                    guard CVPixelBufferGetHeight(pixels) > CVPixelBufferGetWidth(pixels),
+                          shape.marked == 0 else {
+                        finish("请将 iPhone 竖直握持后再试。")
+                        return
+                    }
+                }
+            }
         }
     }
 
@@ -186,14 +218,15 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
         guard sample.dataReadiness == .ready, let pixels = sample.imageBuffer else { return }
         let orientation = (info?[.videoOrientation] as? NSNumber)?.uint32Value
+        let (folding, waiting) = lock.withLock { (shown?.folds == true, awaitingPose) }
         var shape = Shape()
-        if pose?.folds == true {
+        if folding || waiting {
             shape = Self.shape(info, orientation: orientation)
             newest = (pixels, shape)
         } else {
             guard CVPixelBufferGetHeight(pixels) > CVPixelBufferGetWidth(pixels),
                   orientation == nil || orientation == CGImagePropertyOrientation.up.rawValue else {
-                finish("Turn your iPhone upright, then start again.")
+                finish("请将 iPhone 竖直握持后再试。")
                 return
             }
         }
@@ -267,7 +300,8 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         if let pose, pose.folds {
             scaled = screen(image, shape, pose: pose)
         } else {
-            let ratio = min(1, 1536 / image.extent.height)
+            let maxSide = max(image.extent.width, image.extent.height)
+            let ratio = maxSide > 0 ? min(1, 1536 / maxSide) : 1
             scaled = image.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
         }
         guard let output = renderer.createCGImage(scaled, from: scaled.extent.integral,
@@ -321,14 +355,23 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     /// Set for a phone with two screens. Others stay as they are.
     private(set) var pose: ScreenPose?
-    init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) {
+    /// 后台控制中心/快捷指令首次启动且尚未缓存本机屏幕拓扑时，等待控制通道连上后再判定折叠/竖屏。
+    private(set) var awaitsPose: Bool
+    init(pose: ScreenPose? = nil, awaitsPose: Bool = false, pcm: @escaping (Data) -> Void) {
         self.pose = pose
+        self.awaitsPose = awaitsPose
         self.pcm = pcm
         super.init()
     }
     func follow(_ pose: ScreenPose) {
         self.pose = pose
+        self.awaitsPose = false
         media?.follow(pose)
+    }
+    func applyResolvedPose(_ pose: ScreenPose) async {
+        self.pose = pose.folds ? pose : nil
+        self.awaitsPose = false
+        await media?.applyResolvedPose(pose)
     }
     /// What iOS shares on this phone, for the report. Numbers only.
     private var content: String?
@@ -479,19 +522,20 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             let config = SCStreamConfiguration()
             config.capturesAudio = false
             let points = filter.contentRect.size
-            if pose?.folds == true || points.width >= points.height {
+            if pose?.folds == true || awaitsPose || points.width >= points.height {
                 content = "\(Int(points.width.rounded()))x\(Int(points.height.rounded())) at \(filter.pointPixelScale)x"
             }
-            if pose?.folds == true {
+            if pose?.folds == true || awaitsPose {
                 // Which screen this describes isn't certain, and the other one
-                // may light up later. Take whole frames and find it in them.
+                // may light up later (or control tunnel is still reading pose).
+                // Take whole frames and find the lit screen in them.
             } else if points.width > 0, points.height > 0 {
-                guard points.height > points.width else { end("Turn your iPhone upright and try again."); return }
+                guard points.height > points.width else { end("请将 iPhone 竖直握持后再试。"); return }
                 let scale = min(max(1, CGFloat(filter.pointPixelScale)), 1536 / points.height)
                 config.width = max(2, Int((points.width * scale / 2).rounded()) * 2)
                 config.height = max(2, Int((points.height * scale / 2).rounded()) * 2)
             }
-            let output = PhoneMedia(pose: pose, pcm: pcm) { [weak self] message, diagnostic in
+            let output = PhoneMedia(pose: pose, awaitsPose: awaitsPose, pcm: pcm) { [weak self] message, diagnostic in
                 Task { @MainActor in
                     guard let self, self.stage != .ended else { return }
                     self.streamError = diagnostic
@@ -523,7 +567,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                         unavailableSince = nil
                     }
                     // Folding switches one screen off and the other on.
-                    let gap: TimeInterval = pose?.folds == true ? 6 : 2
+                    let gap: TimeInterval = (pose?.folds == true || awaitsPose) ? 6 : 2
                     if (stage == .starting && now - start > 12) || now - (unavailableSince ?? now) > gap {
                         end("Screen sharing paused. Return to the app and try again.")
                         return
@@ -644,9 +688,11 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     let level: Float = 0
     let size: CGSize = .zero
     let pose: ScreenPose? = nil
+    let awaitsPose = false
     let note: String? = nil
-    init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) { super.init() }
+    init(pose: ScreenPose? = nil, awaitsPose: Bool = false, pcm: @escaping (Data) -> Void) { super.init() }
     func follow(_ pose: ScreenPose) {}
+    func applyResolvedPose(_ pose: ScreenPose) async {}
     func watch(_ change: @escaping @Sendable () -> Void) {}
     func present() { onEnd?("Use a physical iPhone to share the screen and microphone.") }
     func stop() async { onReady = nil; onEnd = nil }

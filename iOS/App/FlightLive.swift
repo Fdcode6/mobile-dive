@@ -70,6 +70,8 @@ import AVFAudio
     private let microphone=MicRoute()
     /// The app Skydive opened last, while it is still the one in front.
     private var lastApp:String?
+    /// The process in front before the owner came here.
+    private var outside:Int32=0
     private var link:FlightPath?
     private var restoreData=false
     private var connector:FlightConnector?
@@ -195,8 +197,11 @@ import AVFAudio
     /// Back to where Skydive was working, once the owner has answered here.
     private func goBack(){
         guard phase == .live,app.applicationState == .active,let driver else {return}
-        let place=lastApp
-        Task {_=await driver.issue(place==nil ? .home:.open("App"),app:place,before:now+3)}
+        let app=lastApp,pid=outside
+        Task {
+            if let app {_=await driver.issue(.open("App"),app:app,before:now+3)}
+            else {await driver.bringBack(pid)}
+        }
     }
     /// Without notifications there is no other way to show a question.
     private func comeForward() async {
@@ -316,7 +321,7 @@ import AVFAudio
         phase = .waking;status="正在启动本地控制通道…";fault=nil;lastAnswer=nil
         retiredReads.removeAll();recoveryCount=0
         pending=false;taps=0;events=0;switches=0;frames=0;rejected=0;latencies=[];activeSeconds=0
-        ask=nil;stranger=nil;stuck=false;spoken=0;rejoins=0;lastApp=nil
+        ask=nil;stranger=nil;stuck=false;spoken=0;rejoins=0;lastApp=nil;outside=0
         launched=now;started=0;lastContext=0;arriving=0;tapped=0;lastAudit=0;revision=0;pid=0
         audit("opening")
         app.isIdleTimerDisabled=test // Auto-Lock would end a download or check.
@@ -657,7 +662,9 @@ import AVFAudio
     private func present(_ id:UUID,fromControl:Bool=false){
         let service=dial(), sound=microphone
         sound.use(service.voice)
-        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil}){data in sound.push(data)}
+        let rememberedPose = fromControl ? ScreenPose.remembered() : nil
+        let initialPose = (driver?.pose ?? rememberedPose).flatMap { $0.folds ? $0 : nil }
+        let screen=PhoneCapture(pose:initialPose,awaitsPose:fromControl && driver?.pose == nil && rememberedPose == nil){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
         if fromControl {
             screen.onPicker={ [weak self,weak service] in
@@ -900,7 +907,7 @@ import AVFAudio
         guard capture.latestFrame != nil,now-capture.lastAudioAt<1.6 else {throw FlightFault.noMedia}
         recovery.restored();recoveryCount=0
         userPaused=false;pausedAt=0
-        pid=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
+        pid=top;outside=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
         askedAt=now;renewedAt=now
         phase = .live;status=""
         island.markConnected()
@@ -937,6 +944,7 @@ import AVFAudio
         let own=ProcessInfo.processInfo.processIdentifier
         if top != own,pid != own,now>=arriving {lastApp=nil}
         pid=top
+        if top != own,!stuck {outside=top}
         // The switch that asked for this app already began a new view.
         guard force || now>=arriving else {return}
         revision &+= 1;changed=start
@@ -1208,28 +1216,41 @@ import AVFAudio
             CallRequest.shared.ask(.start)
             return
         }
-        do {
-            guard !setup.repairSuggested else {throw FlightFault.pairSaved}
-            try await live.startFromControl(received:received)
-        } catch let fault as FlightFault {
+        if let fault=missing {
             live.tell(fault == .microphone ? fault.message : "请先打开「小白助手」完成配对与配置。")
             throw fault
         }
+        try await live.startFromControl(received:received)
     }
+
+    /// 操作按钮、快捷指令或 Siri 一键触发：在后台且配置齐全时原地启停（返回 true）；否则返回 false 由调用方拉起前台。
+    static func toggle() async throws -> Bool {
+        let next=live.controls.state.action
+        if next == .start {
+            guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing,missing == nil,
+                  UIApplication.shared.applicationState == .background else {return false}
+        }
+        try await press(next)
+        return true
+    }
+
+    private static var missing:FlightFault? {setup.repairSuggested ? .pairSaved:live.missing}
 }
 
 extension FlightLive {
     fileprivate func tell(_ words:String){notices.finish(words)}
+    fileprivate var missing:FlightFault? {
+        account.restoreIfNeeded();signedIn=connected
+        guard PairStore.present,!needsPairing else {return .pairSaved}
+        guard signedIn,supportStep == .idle,UserDefaults.standard.bool(forKey:"flight.completedSetup")
+        else {return .session("请先在「小白助手」内完成首次配置，再使用后台一键启动。")}
+        return AVAudioApplication.shared.recordPermission == .granted ? nil:.microphone
+    }
     fileprivate func startFromControl(received:Double) async throws {
         try Task.checkCancellation()
         guard phase == .idle,!signingIn,app.applicationState == .background,
               app.isProtectedDataAvailable else {throw CancellationError()}
-        account.restoreIfNeeded()
-        signedIn=connected
-        guard PairStore.present,!needsPairing else {throw FlightFault.pairSaved}
-        guard signedIn,supportStep == .idle,UserDefaults.standard.bool(forKey:"flight.completedSetup")
-        else {throw FlightFault.session("请先在「小白助手」内完成首次配置，再从控制中心一键启动。")}
-        guard AVAudioApplication.shared.recordPermission == .granted else {throw FlightFault.microphone}
+        if let fault=missing {throw fault}
         fresh()
         begin(test:false,fromControl:true,path:FlightPath(start:received))
         let id=ticket,screen=capture
@@ -1296,7 +1317,7 @@ extension FlightLive {
         try await opener.open(data,allowRecovery:false)
         try checkControl(id)
         audit("connected")
-        async let pose=control.readPose()
+        async let firstPose=control.readPose()
         let state=await control.support()
         try checkControl(id)
         path.mark(state.stage)
@@ -1304,10 +1325,15 @@ extension FlightLive {
             throw state.fault(afterInstall:false) ?? FlightFault.session("请先打开「小白助手」完成设备控制组件准备。")
         }
         prepare(control, id: id)
-        if let pose=await pose,pose.folds {
+        var resolvedPose=await firstPose
+        if resolvedPose == nil {resolvedPose=await control.readPose(budget:2000)}
+        if let resolvedPose {
             try checkControl(id)
-            capture?.follow(pose)
-            path.fact("Screens",pose.note)
+            await capture?.applyResolvedPose(resolvedPose)
+            try checkControl(id)
+            if resolvedPose.folds {
+                path.fact("Screens",resolvedPose.note)
+            }
         }
         _=try await controlFront(id)
         frontGate=ControlFrontGate()

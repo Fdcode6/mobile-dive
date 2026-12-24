@@ -48,6 +48,21 @@ mod tests {
             assert!(resolve(&listed(vec![a]),"Tide Guide").is_none());
         }
     }
+    #[test] fn a_process_belongs_to_one_app_or_the_home_screen(){
+        let at=|id:&str,label:&str,path:&str|{
+            let mut row=record(id,label,"User");
+            row.as_dictionary_mut().unwrap().insert("Path".into(),Value::String(path.into()));
+            row
+        };
+        let apps=listed(vec![at("a.tides","Tides","/private/var/containers/Bundle/Application/A1/Tides.app"),
+                             at("a.maps","Maps","/Applications/Maps.app"),record("a.none","None","User")]);
+        let app=|id:&str|Some(Place::App(id.into()));
+        assert_eq!(place(&apps,"/private/var/containers/Bundle/Application/A1/Tides.app/Tides"),app("a.tides"));
+        assert_eq!(place(&apps,"/var/containers/Bundle/Application/A1/Tides.app/PlugIns/Share.appex/Share"),app("a.tides"));
+        assert_eq!(place(&apps,"/private/Applications/Maps.app/Maps"),app("a.maps"));
+        assert_eq!(place(&apps,"/System/Library/CoreServices/SpringBoard.app/SpringBoard"),Some(Place::Home));
+        for other in ["/private/var/containers/Bundle/Application/A1/Tides.app2/X","/usr/libexec/backboardd",""] {assert_eq!(place(&apps,other),None);}
+    }
     #[test] fn missing_and_malformed_rows(){
         let bad=vec![Value::String("not an app".into()),Value::Dictionary(plist::Dictionary::new()),record("","Calendar","System")];
         assert!(resolve(&listed(bad),"Calendar").is_none());

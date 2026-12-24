@@ -158,10 +158,9 @@ struct PilotCursor {
             let horizontal = abs(dx) > abs(dy)
             let delta = horizontal ? dx : dy
             // A quick finger loses a little distance before the page follows it.
-            let distance = abs(delta) <= 3 ? 0.09 : (abs(delta) <= 12 ? 0.27 : 0.70)
-            let a = 0.5 + (delta < 0 ? distance : -distance) / 2
-            let from = horizontal ? CGPoint(x: a, y: 0.5) : CGPoint(x: 0.5, y: a)
-            let to = CGPoint(x: 1 - from.x, y: 1 - from.y)
+            let distance = abs(delta) <= 3 ? 0.09 : abs(delta) <= 12 ? 0.27 : abs(delta) <= 40 ? 0.70
+                : min(0.70, max(0.09, abs(delta) / Double(horizontal ? width : height)))
+            let (from, to) = Gesture.stroke(distance, ahead: delta < 0, sideways: horizontal, at: point)
             return .action(.drag(from, to, 0.16))
         default: throw Invalid.unsupported
         }

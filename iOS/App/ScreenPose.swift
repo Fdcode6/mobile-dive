@@ -3,7 +3,7 @@ import Foundation
 
 /// The lit screen of this phone. An iPhone Duo has two, each with a touch panel
 /// that keeps its own frame when the picture on it turns.
-struct ScreenPose: Equatable, Sendable, Decodable {
+struct ScreenPose: Equatable, Sendable, Codable {
     let id: Int
     /// The panel in pixels, in its own frame.
     let width: Int
@@ -12,6 +12,17 @@ struct ScreenPose: Equatable, Sendable, Decodable {
     let turn: Int
     /// The phone's own screens.
     let screens: Int
+
+    private static let rememberedKey = "flight.lastScreenPose"
+    static func remembered(in store: UserDefaults = .standard) -> ScreenPose? {
+        guard let data = store.data(forKey: rememberedKey) else { return nil }
+        return try? JSONDecoder().decode(ScreenPose.self, from: data)
+    }
+    func remember(in store: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            store.set(data, forKey: Self.rememberedKey)
+        }
+    }
 
     var folds: Bool { screens > 1 }
     var panel: CGSize { CGSize(width: width, height: height) }

@@ -40,7 +40,7 @@ class Feed {
     var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
     var retiredReads=[String:Int](),link:Report?=Report()
-    var lastApp:String?,stranger:Int32?,stuck=false,switches=0
+    var lastApp:String?,outside:Int32=0,stranger:Int32?,stuck=false,switches=0
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     var ask:Int?,voice=Voice(),controls=Controls(),level:Float=0,askedAt=0.0,renewedAt=0.0
@@ -87,9 +87,11 @@ class Feed {
         t.lastApp="a.b"
         t.adopt(FlightScene(ok:true,pid:own),since:12)
         t.adopt(FlightScene(ok:true,pid:51),since:12)
-        precondition(t.lastApp=="a.b")
+        precondition(t.lastApp=="a.b" && t.outside==51)
         t.adopt(FlightScene(ok:true,pid:52),since:12)
-        precondition(t.lastApp==nil)
+        t.adopt(FlightScene(ok:true,pid:own),since:12)
+        precondition(t.lastApp==nil && t.outside==52)
+        t.pid=52
         // A stale answer that stays after an app was opened is reported once.
         t.stranger=52;t.switches=1
         t.adopt(FlightScene(ok:true,pid:52),since:12)

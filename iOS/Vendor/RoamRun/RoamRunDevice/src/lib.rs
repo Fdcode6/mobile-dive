@@ -831,7 +831,7 @@ pub unsafe extern "C" fn rr_app_checked(path: *const c_char) -> *mut c_char {
 enum Input {
     /// What fingers do: a tap, a swipe, a pinch placed.
     Touch(Vec<Touch>),
-    Type(Vec<(u64, bool)>),
+    Type(Vec<Stroke>),
     Paste(String),
     Button(u64, u64, u64),
     AppSwitcher,
@@ -923,9 +923,41 @@ pub unsafe extern "C" fn rr_device_type(device: *mut RRDevice, text: *const c_ch
     // Every key is found before any is sent: half a text typed is worse than none.
     let input = text.ok_or("bad text".to_string()).and_then(|t| {
         if t.chars().count() > LONGEST_TYPED { return Err(format!("too long to type: {LONGEST_TYPED} characters at most (paste takes any length)")); }
-        t.chars().enumerate().map(|(i, c)| key(c).ok_or(format!("can't type character {} of the text: only what a US keyboard has (paste takes anything)", i + 1))).collect::<Result<Vec<_>, _>>()
+        t.chars().enumerate().map(|(i, c)| key(c).map(|(usage, shift)| Stroke { usage, shift, option: false }).ok_or(format!("can't type character {} of the text: only what a US keyboard has (paste takes anything)", i + 1))).collect::<Result<Vec<_>, _>>()
     });
     unsafe { run(device, input.map(Input::Type)) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stroke {
+    usage: u64,
+    shift: bool,
+    option: bool,
+}
+
+/// The low byte is a printable keyboard usage. Only Shift and Option are allowed.
+/// Validate the entire sequence before pressing anything, including modifiers.
+fn layout_strokes(words: &[u16]) -> Result<Vec<Stroke>, String> {
+    if words.is_empty() || words.len() > LONGEST_TYPED { return Err("invalid stroke count".into()); }
+    words.iter().map(|&word| {
+        let usage = u64::from(word & 0xff);
+        if word > 0x3ff || !matches!(usage, 0x04..=0x27 | 0x2c..=0x38 | 0x64 | 0x87 | 0x89) {
+            return Err("invalid keyboard stroke".into());
+        }
+        Ok(Stroke { usage, shift: word & 0x100 != 0, option: word & 0x200 != 0 })
+    }).collect()
+}
+
+/// # Safety
+/// Same device requirements as rr_device_type. words must point to count initialized u16s or be null.
+#[no_mangle]
+pub unsafe extern "C" fn rr_device_type_layout(device: *mut RRDevice, words: *const u16, count: usize) -> *mut c_char {
+    let input = if words.is_null() || count > LONGEST_TYPED {
+        Err("invalid keyboard input".into())
+    } else {
+        layout_strokes(unsafe { std::slice::from_raw_parts(words, count) }).map(Input::Type)
+    };
+    unsafe { run(device, input) }
 }
 
 /// # Safety
@@ -957,6 +989,7 @@ const BUTTONS: [(&str, u64, u64, u64); 4] = [
     ("volume-down", 0x0C, 0xEA, 80),
 ];
 const LEFT_SHIFT: u64 = 0xE1;
+const LEFT_OPTION: u64 = 0xE2;
 const LEFT_COMMAND: u64 = 0xE3;
 const KEY_V: u64 = 0x19;
 
@@ -1269,14 +1302,16 @@ const LONGEST_TYPED: usize = 2000;
 const STROKE_PAUSE: u64 = 8;
 
 /// A text as the keys it is typed with: each stroke whole, and the device's time after it.
-fn type_steps(strokes: &[(u64, bool)]) -> Vec<Step> {
+fn type_steps(strokes: &[Stroke]) -> Vec<Step> {
     let mut steps = Vec::with_capacity(strokes.len() * 5);
-    for &(usage, shift) in strokes {
+    for &Stroke { usage, shift, option } in strokes {
+        if option { steps.push(Step::Key(LEFT_OPTION, ButtonState::Down)); }
         if shift { steps.push(Step::Key(LEFT_SHIFT, ButtonState::Down)); }
         steps.push(Step::Key(usage, ButtonState::Down));
         steps.push(Step::Key(usage, ButtonState::Up));
         if shift { steps.push(Step::Key(LEFT_SHIFT, ButtonState::Up)); }
-        steps.push(Step::Wait(if shift { STROKE_PAUSE * 3 / 2 } else { STROKE_PAUSE }));
+        if option { steps.push(Step::Key(LEFT_OPTION, ButtonState::Up)); }
+        steps.push(Step::Wait(if shift || option { STROKE_PAUSE * 3 / 2 } else { STROKE_PAUSE }));
     }
     steps
 }
@@ -1370,6 +1405,7 @@ async fn let_go(link: &mut Link) {
                 None => {}
             }
             let _ = keys.send_keyboard(LEFT_SHIFT, ButtonState::Up).await;
+            let _ = keys.send_keyboard(LEFT_OPTION, ButtonState::Up).await;
             let _ = keys.send_keyboard(LEFT_COMMAND, ButtonState::Up).await;
         }).await;
     }
@@ -1640,7 +1676,7 @@ async fn press(link: &mut Link, steps: &[Step]) -> Result<(), String> {
             down = down_after(down, step);
             // Before it is sent: cut off while it is on its way, it may be down on the device.
             match *step {
-                Step::Key(usage, ButtonState::Down) if usage != LEFT_SHIFT && usage != LEFT_COMMAND => link.held = Some((false, 0, usage)),
+                Step::Key(usage, ButtonState::Down) if usage != LEFT_SHIFT && usage != LEFT_OPTION && usage != LEFT_COMMAND => link.held = Some((false, 0, usage)),
                 Step::Button(page, code, ButtonState::Down) => link.held = Some((true, page, code)),
                 _ => {}
             }
@@ -2785,15 +2821,16 @@ mod tests {
     /// Shift down), and no faster than the device takes it — within the time its length is given.
     #[test]
     fn a_text_is_typed_stroke_by_stroke_at_the_devices_pace() {
-        let steps = type_steps(&[(0x04, true), (0x05, false)]);   // "Ab"
+        let steps = type_steps(&layout_strokes(&[0x104, 0x05]).unwrap());   // "Ab"
         let mut down = 0;
         let free: Vec<bool> = steps.iter().map(|s| { let was = down == 0; down = down_after(down, s); was }).collect();
         assert_eq!(free, [true, false, false, false, true, true, false, true]);
         assert_eq!(down, 0);
         let waits: Vec<u64> = steps.iter().filter_map(|s| if let Step::Wait(ms) = s { Some(*ms) } else { None }).collect();
         assert_eq!(waits, [12, 8]);
-        let longest: u64 = type_steps(&vec![(0x04, true); LONGEST_TYPED]).iter().filter_map(|s| if let Step::Wait(ms) = s { Some(*ms) } else { None }).sum();
-        assert!(Duration::from_millis(longest) < input_time(&Input::Type(vec![(0x04, true); LONGEST_TYPED])));
+        let shifted = layout_strokes(&vec![0x104; LONGEST_TYPED]).unwrap();
+        let longest: u64 = type_steps(&shifted).iter().filter_map(|s| if let Step::Wait(ms) = s { Some(*ms) } else { None }).sum();
+        assert!(Duration::from_millis(longest) < input_time(&Input::Type(shifted)));
     }
 
     /// What the other side writes in a rejection can't make a failure read as one of the three
@@ -2821,9 +2858,9 @@ mod tests {
         assert_eq!(input_time(&Input::Touch(drag_steps((0, 0), (9, 9), 5000 / 16, 16))), ten + DISPLAY_WAIT * 2 + Duration::from_millis(4992));
         let pinch = pinch_steps(&Pinch { centre: (0.5, 0.5), scale: 2.0, degrees: 0.0, ms: 5000 }, (1.0, 1.0)).unwrap();
         assert_eq!(input_time(&Input::Touch(pinch)), ten + DISPLAY_WAIT * 2 + Duration::from_millis(4992));
-        let long = Input::Type(vec![(0x04, false); LONGEST_TYPED]);
+        let long = Input::Type(layout_strokes(&vec![0x04; LONGEST_TYPED]).unwrap());
         assert_eq!(input_time(&long), ten + Duration::from_secs(400));   // 2000 keys at 200 ms each
-        assert!(input_time(&Input::Type(vec![(0x04, false); 5])) < DEADLINE);
+        assert!(input_time(&Input::Type(layout_strokes(&[0x04; 5]).unwrap())) < DEADLINE);
         // A paste is sent three times over: 1 MiB is 3 MiB, at 50 KB/s.
         assert!(input_time(&Input::Paste("x".repeat(1 << 20))) > Duration::from_secs(60));
         assert!(input_time(&Input::Paste("a few words".into())) < Duration::from_secs(16));
@@ -3081,6 +3118,22 @@ mod tests {
         assert_eq!(key('?'), Some((0x38, true)));
         assert_eq!(key('あ'), None);
         assert_eq!(key('\t'), None);
+    }
+
+    #[test]
+    fn layout_input_only_accepts_printable_keys_and_releases_modifiers() {
+        for invalid in [0, 0x28, 0x29, 0x2a, 0x39, 0xe3, 0x404, 0xffff] {
+            assert!(layout_strokes(&[0x04, invalid]).is_err());
+        }
+        assert!(layout_strokes(&[]).is_err());
+        assert!(layout_strokes(&vec![4; LONGEST_TYPED + 1]).is_err());
+        let keys = layout_strokes(&[0x314, 0x34]).unwrap();
+        assert!(matches!(type_steps(&keys).as_slice(), [
+            Step::Key(LEFT_OPTION, ButtonState::Down), Step::Key(LEFT_SHIFT, ButtonState::Down),
+            Step::Key(0x14, ButtonState::Down), Step::Key(0x14, ButtonState::Up),
+            Step::Key(LEFT_SHIFT, ButtonState::Up), Step::Key(LEFT_OPTION, ButtonState::Up), Step::Wait(_),
+            Step::Key(0x34, ButtonState::Down), Step::Key(0x34, ButtonState::Up), Step::Wait(_)
+        ]));
     }
 
     /// Only a write to a connection that is no longer there is one nothing was sent on.

@@ -61,6 +61,7 @@ enum RouterProbe {
 @MainActor enum ControlHost {
     static let setup = FlightModel(), live = FlightLive()
     static func press(_ target: CallDestination) async throws {}
+    static func toggle() async throws -> Bool { false }
 }
 
 @MainActor final class FlightLive: ObservableObject {

@@ -258,6 +258,7 @@ import Foundation
         guard active, !paused, !words.isEmpty, words.utf8.count <= 4000 else { return false }
         pendingSpeech?.task?.cancel(); pendingSpeech = nil
         quietAt = now
+        line.moved()
         begin(words, gate: Gate(open: true))
         return true
     }
@@ -479,7 +480,7 @@ import Foundation
 
     private func speechHold(_ text: String, kind: PendingSpeech.Kind) -> Double {
         let pause = VoiceTriggerChoice.speechPause
-        if kind == .start, setup.instant, !apps.labels.isEmpty, case .open = PhoneMove.instant(text, apps: apps) {
+        if kind == .start, setup.instant, !line.waiting, asked == nil, !apps.labels.isEmpty, case .open = PhoneMove.instant(text, apps: apps) {
             return 0.20
         }
         return WakeWordMatcher.looksIncompleteCommand(text) ? pause.incompleteHoldSeconds : pause.completeHoldSeconds
@@ -565,6 +566,7 @@ import Foundation
                 quick = ""
                 early?.gate.shut(); early = nil
                 if !instantly(command) {
+                    line.moved()
                     speakStartAck()
                     begin(command, gate: Gate(open: true))
                 }
@@ -671,9 +673,10 @@ import Foundation
         }
     }
 
-    /// "Open Maps" or "go home" needs no model. Only a whole sentence counts.
+    /// "Open Maps" or "go home" needs no model. Only a whole sentence counts,
+    /// and not as the answer to a question.
     private func instantly(_ words: String) -> Bool {
-        guard setup.instant, let gesture = PhoneMove.instant(words, apps: apps) else { return false }
+        guard setup.instant, !line.waiting, asked == nil, let gesture = PhoneMove.instant(words, apps: apps) else { return false }
         pendingSteers.removeAll()
         counters["instant", default: 0] += 1
         let started = now
@@ -1214,7 +1217,8 @@ import Foundation
         history = rest
     }
     private func tell(_ words: String) {
-        line.said(words, question: words.hasSuffix("?"))
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        line.said(words, question: trimmed.hasSuffix("?") || trimmed.hasSuffix("？"))
         if SpeechChoice.aloud { noteSpoken(words) }
         // 推荐模式下，每次 AI 汇报完后自动开启 12 秒连续追问窗（扣除本次播报预计时长，保证听完后有完整 12 秒可追问）。
         if VoiceTriggerChoice.mode == .wakeFollowUp {

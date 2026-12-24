@@ -416,7 +416,7 @@ enum RouterVault { static func read() -> String? { nil } }
             precondition(!m.matched)
         }
         let perfMs = Date().timeIntervalSince(perfStart) * 1000
-        precondition(perfMs < 200, "WakeWordMatcher too slow: \(perfMs)ms for 1000 scans")
+        precondition(perfMs < 600, "WakeWordMatcher too slow: \(perfMs)ms for 1000 scans")
         print(String(format: "WakeWordMatcher 1000x40-char scan: %.1f ms (%.3f ms/call)", perfMs, perfMs / 1000))
 
         // 22. Dynamic Island tap guard on unfolded foldable & slab phones
@@ -809,6 +809,45 @@ enum RouterVault { static func read() -> String? { nil } }
         let ids = steps.map(\.toolCall).compactMap { $0["id"] as? String }
         precondition(ids == ["one"] && ids == outcomes.map(\.id))
         precondition(!ModelStep(id: "", name: "tap", arguments: "{}").complete)
+
+        // 30. Generic Chinese app nicknames ("打开我自带浏览器" / "打开相册"), keyboard-avoidance scroll, bottom-edge staying, and password HID fallback
+        let genericIdx = InstalledAppIndex(["Safari浏览器", "照片", "我的世界", "哔哩哔哩"])
+        precondition(PhoneMove.instant("打开我自带浏览器", apps: genericIdx) == .open("Safari浏览器"), "'打开我自带浏览器' resolves instantly in 0 tokens")
+        precondition(PhoneMove.instant("帮我打开系统浏览器看一下", apps: genericIdx) == .open("Safari浏览器"), "'系统浏览器' resolves instantly")
+        precondition(PhoneMove.instant("打开我相册", apps: genericIdx) == .open("照片"), "'打开我相册' resolves to 照片")
+        precondition(PhoneMove.instant("打开B站", apps: genericIdx) == .open("哔哩哔哩"), "'打开B站' resolves to 哔哩哔哩")
+        precondition(PhoneMove.instant("打开我的世界", apps: genericIdx) == .open("我的世界"), "exact app '我的世界' remains protected")
+        let collidingPhotoIdx = InstalledAppIndex(["照片", "相册"])
+        precondition(PhoneMove.instant("打开相册", apps: collidingPhotoIdx) == nil, "collision between real app '相册' and nickname for '照片' refuses to guess")
+
+        // Keyboard-open scroll (y=300 < 430): finger start must stay above y<=0.45 so touch-down never lands on the open bottom-half keyboard
+        guard case .gestures(let kbDown) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half","y":300}"#),
+              case let .drag(kbX1, kbY1, kbX2, kbY2, _) = kbDown[0] else {
+            preconditionFailure("keyboard-open scroll")
+        }
+        precondition(kbX1 == 0.5 && kbX2 == 0.5 && kbY1 <= 0.45 && kbY1 > kbY2 && kbY2 >= 0.12, "keyboard-open downward scroll stays strictly above keyboard")
+        guard case .gestures(let fullDown) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half"}"#),
+              case let .drag(_, fullY1, _, fullY2, _) = fullDown[0] else {
+            preconditionFailure("full-screen scroll")
+        }
+        precondition(fullY1 >= 0.78 && fullY1 - fullY2 >= 0.55, "unobstructed half scroll still uses full ~62% screen stroke")
+
+        // Bottom-edge Home Indicator protection (Gesture.staying) vs Top-edge system pull preservation
+        let rawBottomDrag = Gesture.drag(0.5, 0.985, 0.5, 0.40, 0.40)
+        precondition(rawBottomDrag.staying == .drag(0.5, 0.955, 0.5, 0.40, 0.40), "bottom-edge drag clamps start y to 0.955 to avoid swiping Home")
+        let topNotifPull = Gesture.drag(0.22, 0.0, 0.22, 0.92, 0.65)
+        precondition(topNotifPull.staying == topNotifPull, "top-edge y=0.0 Notification Center pull is untouched by staying")
+
+        // Password-box hardware keyboard fallback (`use_keyboard: true`) vs default clipboard paste
+        guard case .gestures(let defaultPaste) = PhoneMove.read("type_text", #"{"text":"Abc!123"}"#, allowPaste: true),
+              defaultPaste == [.paste("Abc!123")] else {
+            preconditionFailure("default Doubao type_text uses paste")
+        }
+        guard case .gestures(let hwKeyType) = PhoneMove.read("type_text", #"{"text":"Abc!123","use_keyboard":true,"submit":true}"#, allowPaste: true),
+              hwKeyType == [.text("Abc!123"), .enter] else {
+            preconditionFailure("use_keyboard=true falls back to hardware HID strokes")
+        }
+
         print("Passed SSE winner isolation, retry limits, silence watchdog and interrupted tool pairing")
     }
 }

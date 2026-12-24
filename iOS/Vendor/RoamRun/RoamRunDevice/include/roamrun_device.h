@@ -131,6 +131,9 @@ char *rr_device_pinch(RRDevice *device, double x, double y, double scale, double
  */
 char *rr_device_type(RRDevice *device, const char *text);
 
+/** Printable HID usages with optional Shift (0x100) and Option (0x200) flags. */
+char *rr_device_type_layout(RRDevice *device, const uint16_t *words, size_t count);
+
 /**
  * Any text, into whatever has the keyboard's focus: puts it on the device's pasteboard and
  * presses Command-V. It REPLACES what was on the device's pasteboard. iOS then ASKS, each

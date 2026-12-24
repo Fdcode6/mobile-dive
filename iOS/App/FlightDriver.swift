@@ -80,6 +80,7 @@ final class FlightDriver:@unchecked Sendable {
             let n=strnlen(raw,4097)
             guard n>0,n<=4096,let next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return nil}
             poseLock.withLock{shown=next}
+            next.remember()
             return next
         }
     }
@@ -200,6 +201,15 @@ final class FlightDriver:@unchecked Sendable {
             return TapReceipt.consume(rr_device_button(d,"home")){rr_string_free($0)} == .accepted ? .sent:.uncertain
         }
     }
+    /// Back to what was in front, known only by its process. The phone's own
+    /// record says which app that is. Without an answer nothing moves.
+    func bringBack(_ pid:Int32)async {
+        await run(on:labels) { [self] in
+            guard !stopped,pid>0,let device=link.device,
+                  let said=flight_bring_back(names.list,device,pid) else {return}
+            rr_string_free(said)
+        }
+    }
     /// Sends one gesture at once. The session follows the foreground app beside
     /// this and refuses commands meant for a previous one. Never sent twice.
     func issue(_ input:Gesture,app:String?=nil,before:TimeInterval)async ->Delivery {
@@ -207,7 +217,7 @@ final class FlightDriver:@unchecked Sendable {
         return await serial { [self] in
             guard !stopped,let d=link.device,ProcessInfo.processInfo.systemUptime<before else {return .changed}
             let p:UnsafeMutablePointer<CChar>?
-            switch input {
+            switch input.staying {
             case .open:
                 guard let app else {return .changed}
                 p=rr_device_activate(d,app)

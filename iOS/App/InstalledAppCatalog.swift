@@ -10,8 +10,13 @@ struct InstalledAppIndex {
     private static let nicknames = [
         "telegram": ["电报", "TG", "纸飞机"], "shadowrocket": ["小火箭"],
         "quantumultx": ["圈X"], "x": ["推特", "Twitter"], "youtube": ["油管"],
-        "chrome": ["谷歌浏览器"], "safari浏览器": ["Safari", "苹果浏览器"],
-        "safari": ["苹果浏览器"], "testflight": ["TF"], "appstore": ["应用商店", "苹果商店"]
+        "chrome": ["谷歌浏览器"],
+        "safari浏览器": ["Safari", "苹果浏览器", "自带浏览器", "苹果自带浏览器", "系统浏览器", "默认浏览器"],
+        "safari": ["苹果浏览器", "自带浏览器", "苹果自带浏览器", "系统浏览器", "默认浏览器"],
+        "testflight": ["TF"], "appstore": ["应用商店", "苹果商店", "软件商店"],
+        "照片": ["相册", "系统相册", "自带相册", "图库"], "相机": ["照相机"],
+        "bilibili": ["B站", "哔哩哔哩"], "哔哩哔哩": ["B站", "bilibili"],
+        "instagram": ["INS"], "discord": ["DC"], "chatgpt": ["GPT"]
     ]
     let labels: [String]
     let userAliases: [String: [String]]
@@ -51,8 +56,11 @@ struct InstalledAppIndex {
 
     static func trimmed(_ raw: String, removePrefix: Bool = true) -> String {
         var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["一下", "我的", "手机上的", "手机里的", "这个", "那个"] where removePrefix && name.hasPrefix(prefix) {
+        for prefix in ["一下", "我手机上的", "我手机里的", "我手机", "手机上的", "手机里的", "我的", "这个", "那个"] where removePrefix && name.hasPrefix(prefix) {
             name = String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if removePrefix, name.hasPrefix("我"), name.count >= 3 {
+            name = String(name.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         for suffix in ["应用", "软件"] where name.hasSuffix(suffix) { name.removeLast(suffix.count) }
         if name.lowercased().hasSuffix("app"), let before = name.dropLast(3).last,
