@@ -4,7 +4,9 @@ import Foundation
 enum RouterVault { static func read() -> String? { nil } }
 
 @main enum DoubaoChecks {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
+        try await catalogChecks()
+        try await streamChecks()
         // 1. Gzip roundtrip
         let sample = Data("你好，豆包流式语音识别 2.0！".utf8)
         let compressed = try DoubaoGzip.compress(sample)
@@ -17,6 +19,15 @@ enum RouterVault { static func read() -> String? { nil } }
         let startLen = Int(start.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
         let startJSON = try JSONSerialization.jsonObject(with: try DoubaoGzip.decompress(start.subdata(in: 12..<(12 + startLen)))) as! [String: Any]
         precondition((startJSON["audio"] as? [String: Any])?["rate"] as? Int == 16_000, "asr rate 16k")
+        let startReq = startJSON["request"] as? [String: Any]
+        precondition((startReq?["end_window_size"] as? Int ?? 0) >= 900 && (startReq?["force_to_speech_time"] as? Int ?? 0) >= 750, "calibrated cloud ASR VAD window prevents mid-sentence cutoff without sluggish wait")
+        precondition((startReq?["enable_accelerate_text"] as? Bool) == false, "disable first-char greedy rush to preserve mixed CN/EN accuracy")
+        let startWithHotwords = try DoubaoASRProtocol.makeStartFrame(requestID: "req-hw", hotwords: (1...30).map { "App\($0)" })
+        let hw30Len = Int(startWithHotwords.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+        let hw30JSON = try JSONSerialization.jsonObject(with: try DoubaoGzip.decompress(startWithHotwords.subdata(in: 12..<(12 + hw30Len)))) as! [String: Any]
+        let ctx30Str = ((hw30JSON["request"] as? [String: Any])?["corpus"] as? [String: Any])?["context"] as? String ?? ""
+        let ctx30Obj = try JSONSerialization.jsonObject(with: Data(ctx30Str.utf8)) as! [String: Any]
+        precondition(ctx30Obj["context_type"] as? String == "dialog_ctx" && (ctx30Obj["hotwords"] as? [[String: Any]])?.count == 30, "dialog_ctx and >12 hotwords transmitted cleanly")
 
         // 3. ASR Audio frame (normal & final negative sequence)
         let audio = try DoubaoASRProtocol.makeAudioFrame(audio: Data(repeating: 1, count: 1600), sequence: 2, isFinal: false)
@@ -183,10 +194,31 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("pinch")
             && cnPrompt.contains("左右分栏")
             && cnPrompt.contains("thought")
-            && cnPrompt.contains("验收单"),
+            && cnPrompt.contains("验收单")
+            && cnPrompt.contains("一路办到底")
+            && cnPrompt.contains("Face ID")
+            && cnPrompt.contains("只报结果")
+            && cnPrompt.contains("刚进新页面别误返")
+            && cnPrompt.contains("上一帧参考画面")
+            && cnPrompt.contains("两极分明法则")
+            && cnPrompt.contains("水平正中心与垂直正中心")
+            && cnPrompt.contains("一律跳过所有实时活动卡")
+            && cnPrompt.contains("自身实时活动面板禁区")
+            && cnPrompt.contains("原地顶替")
+            && cnPrompt.contains("整摞清理")
+            && cnPrompt.contains("直接一步清除卡片"),
             "first-principles chinese foldable prompt"
         )
-        let cnTools = PhoneMove.tools(pixels: false, chains: false, chinese: true)
+        precondition(RouterModel.doubaoTested.allSatisfy { $0.chains == true }, "all doubao models enable multi-tap chains")
+        let cnTools = PhoneMove.tools(pixels: false, chains: true, chinese: true)
+        let tapProps = ((cnTools.first { ($0["name"] as? String) == "tap" })?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
+        precondition(tapProps?["then"] != nil, "chinese tap tool exposes multi-tap then array")
+        let dragDesc = (cnTools.first { ($0["name"] as? String) == "drag" })?["description"] as? String ?? ""
+        precondition(dragDesc.contains("拨动滚轮") && dragDesc.contains("水平与垂直正中心"), "drag tool teaches wheel dragging and dead-center card swipe")
+        let scrollDesc = (cnTools.first { ($0["name"] as? String) == "scroll" })?["description"] as? String ?? ""
+        precondition(scrollDesc.contains("绝不能用来下拉系统通知栏"), "scroll tool prevents top-bar pull misuse")
+        let confirmDesc = (cnTools.first { ($0["name"] as? String) == "confirm" })?["description"] as? String ?? ""
+        precondition(confirmDesc.contains("提问请用 reply"), "confirm tool prevents open-question deadlock")
         let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
         let scrollParams = scrollTool?["parameters"] as? [String: Any]
         let scrollProps = scrollParams?["properties"] as? [String: Any]
@@ -262,11 +294,21 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
-        // 15. RouterSetup dynamic boostThinking
+        // 15. RouterSetup dynamic boostThinking & manual Doubao thinking level mapping
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
         precondition(calmOpts["reasoning_effort"] as? String == "minimal" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates minimal -> low")
+        precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
+        boostSetup.tuning.thinking = .low
+        let lowOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
+        precondition(lowOpts["reasoning_effort"] as? String == "low" && (lowOpts["max_tokens"] as? Int ?? 0) >= 2400 && boostSetup.doubaoThinkingBadge == "轻度思考", "manual low thinking bumps max_tokens")
+        boostSetup.tuning.thinking = .medium
+        let medOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
+        precondition(medOpts["reasoning_effort"] as? String == "medium" && (medOpts["max_tokens"] as? Int ?? 0) == 8000, "manual medium thinking")
+        let turboModel = RouterModel.doubaoTested.first { $0.id == "doubao-seed-2-2-turbo-261215" }!
+        let turboMedOpts = boostSetup.options(for: turboModel, boostThinking: false)
+        precondition(turboMedOpts["reasoning_effort"] as? String == "high", "2.2-turbo maps medium -> high safely")
         boostSetup.tuning.thinking = .high
         let lockedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
         precondition(lockedOpts["reasoning_effort"] as? String == "high", "manual thinking setting is respected")
@@ -329,7 +371,7 @@ enum RouterVault { static func read() -> String? { nil } }
         let hwRaw = try DoubaoGzip.decompress(hotwordFrame.subdata(in: 12..<(12 + hwPayloadSize)))
         let hwJSON = try JSONSerialization.jsonObject(with: hwRaw) as? [String: Any]
         let hwContext = ((hwJSON?["request"] as? [String: Any])?["corpus"] as? [String: Any])?["context"] as? String
-        precondition(hwContext?.contains("小爱同学") == true && hwContext?.contains("Telegram") == true && hwContext?.contains("hotwords") == true, "ASR start frame includes corpus.context.hotwords")
+        precondition(hwContext?.contains("小爱同学") == true && hwContext?.contains("暂停") == true && hwContext?.contains("Telegram") == false && hwContext?.contains("hotwords") == true, "wake words do not force uninstalled apps into the frame")
 
         // 19. Follow-up window extension while actively speaking + immediate lock upon accepting command + discardUserDraft
         gate.openFollowUp(at: 200, duration: 2)
@@ -383,43 +425,30 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(OperationGuard.systemOverlayBlockReason(x: 0.78, y: 0.125, folds: true, size: (669, 951)) == nil, "allows top-right inside app window (780,125)")
         precondition(OperationGuard.systemOverlayBlockReason(x: 0.50, y: 0.03, folds: false, size: (466, 678)) != nil, "blocks slab top-center Dynamic Island")
 
-        // 23. TaskPlanner: skip rules, fast endpoint selection, request body, response parsing & criteria summary
-        precondition(!TaskPlanner.shouldPlan("打开计算器"), "skip instant single-step open")
-        precondition(!TaskPlanner.shouldPlan("回到桌面"), "skip instant home")
-        precondition(!TaskPlanner.shouldPlan("好的"), "skip short filler")
-        precondition(TaskPlanner.shouldPlan("帮我打开QQ邮箱，看最顶部那封邮件的标题"), "plan multi-step request")
-        precondition(TaskPlanner.shouldPlan("把通知栏里的消息清一下"), "plan notification cleanup")
-
-        var fastPlannerSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        fastPlannerSetup.fast = true
-        let fastPlannerBody = TaskPlanner.makeRequestBody(
-            words: "帮我打开QQ邮箱看最顶部那封邮件标题",
-            userMemory: "【用户偏好记忆】常用邮箱是QQ邮箱",
-            preopenedApp: "QQ邮箱",
-            setup: fastPlannerSetup
-        )
-        precondition(fastPlannerBody["model"] as? String == "ep-20261223125638-pgjmd" && fastPlannerBody["service_tier"] as? String == "fast", "planner uses 2.0 Mini Fast endpoint")
-        precondition(fastPlannerBody["stream"] as? Bool == false && fastPlannerBody["reasoning_effort"] as? String == "minimal", "planner is non-stream minimal reasoning")
-        fastPlannerSetup.fast = false
-        let stdPlannerBody = TaskPlanner.makeRequestBody(words: "查看微信最新消息", userMemory: nil, preopenedApp: nil, setup: fastPlannerSetup)
-        precondition(stdPlannerBody["model"] as? String == "doubao-seed-2-0-mini-260428" && stdPlannerBody["service_tier"] as? String == "default", "planner respects standard tier")
-
-        let sampleBrief = """
-        ```
-        目标应用：QQ邮箱
-        最终状态：位于收件箱列表真正最顶部，清晰看到最新一封正常邮件的完整标题。
-        推进思路：若未在QQ邮箱则先打开；若停留在正文页先返回列表；若不确定是否到顶，先试顶边一键回顶，未弹回则向上滑动确认到顶。
-        验收条件（全部满足才可 reply）：
-        1. 当前处于 QQ 邮箱收件箱列表页
-        2. 已确认到达列表真正最顶部
-        3. 已读出顶部第一封非广告邮件完整标题
-        ```
-        """
-        let parsedPlan = TaskPlanner.parseResponse(sampleBrief, elapsed: 0.42)
-        precondition(parsedPlan != nil, "valid brief parses cleanly")
-        precondition(!parsedPlan!.brief.contains("```"), "strips markdown code fence")
-        precondition(parsedPlan!.criteriaSummary.contains("QQ 邮箱收件箱列表页") && parsedPlan!.criteriaSummary.contains("真正最顶部"), "extracts compact criteria summary")
-        precondition(TaskPlanner.parseResponse("太短了") == nil, "rejects broken short response for safe fallback")
+        // 23. OperationGuard in-place local updates (e.g., Calculator 8 consecutive digit taps) never false-alarm as revisit loop, & multi-tap chains parse cleanly
+        var calcGuard = OperationGuard(maxSteps: 28)
+        let calcBase = [UInt8](repeating: 45, count: 48 * 96)
+        calcGuard.observeInitialScreen(calcBase)
+        for digit in 1...8 {
+            var nextCalc = calcBase
+            // Simulate 8 cells in the top number display changing (< 45 cells, so screensSimilar == true, while screenChanged == true)
+            for cell in 0..<8 { nextCalc[digit * 10 + cell] = UInt8(180 + digit) }
+            let rep = calcGuard.recordStep(
+                actionName: "tap",
+                tapPoint: CGPoint(x: 0.3, y: 0.75),
+                toolSucceeded: true,
+                screenChanged: true,
+                afterOutline: nextCalc
+            )
+            precondition(rep.warnings.isEmpty && !rep.triggeredBoost && !rep.shouldCloseout, "in-place tap \(digit) on Calculator must never trigger false revisit loop")
+        }
+        guard case .taps(let chainedPoints) = PhoneMove.read(
+            "tap",
+            #"{"thought":"一次按完1+2+3","target":"1","x":150,"y":820,"then":[{"target":"+","x":880,"y":820},{"target":"2","x":380,"y":820},{"target":"+","x":880,"y":820},{"target":"3","x":610,"y":820}]}"#
+        ) else {
+            preconditionFailure("chained multi-tap with thought")
+        }
+        precondition(chainedPoints.count == 5, "chained multi-tap parses all 5 keypad taps in one turn")
 
         // 24. OperationGuard live-viewfinder bounce loop catch (A -> B1 -> A -> B2 -> A -> B3)
         let notifFrame = [UInt8](repeating: 30, count: 48 * 96)
@@ -437,78 +466,74 @@ enum RouterVault { static func read() -> String? { nil } }
         let b3 = bounceGuard.recordStep(actionName: "drag", toolSucceeded: true, screenChanged: true, afterOutline: camFrame3)
         precondition(b3.shouldCloseout && b3.closeoutReason?.contains("drag") == true, "3rd same-state drag bounce halts cleanly")
 
-        // 25. DeviceFormFactor, ExperienceStore (default auto-learn, form-factor retrieval, merge protection, auto-retire) & ExperienceReflector
+        // 24.5 Direction-aware geometric bucketing: different drag directions on the same screen (left-wallpaper -> down-top -> up-bottom expand) MUST NOT falsely halt, & top-edge drag snaps to y=0.0 @ 0.65s
+        var dirGuard = OperationGuard(maxSteps: 28)
+        dirGuard.observeInitialScreen(notifFrame)
+        let bucketLeft = OperationGuard.geometricBucket(actionName: "drag", dragLine: (0.90, 0.57, 0.15, 0.57))
+        let bucketLeftNear = OperationGuard.geometricBucket(actionName: "drag", dragLine: (0.80, 0.58, 0.15, 0.58))
+        precondition(bucketLeft == bucketLeftNear, "800 vs 900 at same height share the same horizontal bucket without border split")
+        let bucketDown = OperationGuard.geometricBucket(actionName: "drag", dragLine: (0.20, 0.0, 0.20, 0.92))
+        let bucketUpBottom = OperationGuard.geometricBucket(actionName: "drag", dragLine: (0.50, 0.95, 0.50, 0.28))
+        precondition(bucketLeft != bucketDown && bucketDown != bucketUpBottom && bucketLeft != bucketUpBottom, "distinct geometric buckets")
+
+        // Verify scroll clamps extreme edge coordinates safely into screen interior [0.15, 0.85], while press(back) snaps strictly to x=0.0 physical edge
+        guard case .gestures(let clampedScroll) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half","x":980,"y":10}"#),
+              case let .drag(sx1, _, sx2, _, _) = clampedScroll[0] else {
+            preconditionFailure("clamped scroll")
+        }
+        precondition(abs(sx1 - 0.85) < 0.001 && abs(sx2 - 0.85) < 0.001, "scroll clamps near-edge x safely into screen interior")
+        guard case .gestures(let edgeBack) = PhoneMove.read("press", #"{"button":"back"}"#),
+              case let .drag(bx1, by1, bx2, _, bdur) = edgeBack[0] else {
+            preconditionFailure("edge back")
+        }
+        precondition(bx1 == 0.0 && abs(by1 - 0.5) < 0.001 && bx2 >= 0.72 && bdur >= 0.40, "press(back) starts strictly at physical 0.0 left edge with >=24-sample bezel entry")
+        _ = dirGuard.recordStep(actionName: "drag", actionBucket: bucketLeft, toolSucceeded: true, screenChanged: true, afterOutline: camFrame1)
+        _ = dirGuard.recordStep(actionName: "press", actionBucket: "press:home", toolSucceeded: true, screenChanged: true, afterOutline: notifFrame)
+        _ = dirGuard.recordStep(actionName: "drag", actionBucket: bucketDown, toolSucceeded: true, screenChanged: true, afterOutline: camFrame2)
+        _ = dirGuard.recordStep(actionName: "press", actionBucket: "press:home", toolSucceeded: true, screenChanged: true, afterOutline: notifFrame)
+        let expandRep = dirGuard.recordStep(actionName: "drag", actionBucket: bucketUpBottom, toolSucceeded: true, screenChanged: true, afterOutline: camFrame3)
+        precondition(!expandRep.shouldCloseout && expandRep.warnings.isEmpty, "upward bottom-expand drag must not be killed by earlier left/down drags")
+
+        // 24.6 Consecutive forward list mutations (ListA -drag:left-> ListB -drag:left-> ListA -drag:left-> ListC) without an undo/back action MUST NOT falsely trigger bounce warnings
+        var listGuard = OperationGuard(maxSteps: 28)
+        listGuard.observeInitialScreen(notifFrame)
+        let ld1 = listGuard.recordStep(actionName: "drag", actionBucket: bucketLeft, toolSucceeded: true, screenChanged: true, afterOutline: camFrame1)
+        let ld2 = listGuard.recordStep(actionName: "drag", actionBucket: bucketLeft, toolSucceeded: true, screenChanged: true, afterOutline: notifFrame)
+        let ld3 = listGuard.recordStep(actionName: "drag", actionBucket: bucketLeft, toolSucceeded: true, screenChanged: true, afterOutline: camFrame2)
+        precondition(ld1.warnings.isEmpty && ld2.warnings.isEmpty && ld3.warnings.isEmpty && !ld3.shouldCloseout, "consecutive same-direction list deletions without undo return must not falsely warn bounce")
+
+        guard case .gestures(let topEdgePull) = PhoneMove.read("drag", #"{"thought":"顶边下拉通知中心","from_x":220,"from_y":5,"to_x":220,"to_y":900}"#),
+              topEdgePull.count == 1, case let .drag(tx1, ty1, _, ty2, tdur) = topEdgePull[0] else {
+            preconditionFailure("top edge pull snap")
+        }
+        precondition(abs(tx1 - 0.22) < 0.001 && ty1 == 0.0 && ty2 >= 0.92 && abs(tdur - 0.65) < 0.001 && FlightPolicy.supports(topEdgePull[0]), "top-edge downward drag snaps to physical y=0.0 with 0.65s bezel entry")
+        guard case .gestures(let leftEdgeBackDrag) = PhoneMove.read("drag", #"{"thought":"左边右滑返回","from_x":8,"from_y":500,"to_x":720,"to_y":500}"#),
+              leftEdgeBackDrag.count == 1, case let .drag(lx1, _, lx2, _, ldur) = leftEdgeBackDrag[0] else {
+            preconditionFailure("left edge drag snap")
+        }
+        precondition(lx1 == 0.0 && lx2 >= 0.72 && ldur >= 0.40 && FlightPolicy.supports(leftEdgeBackDrag[0]), "left-edge rightward drag snaps to physical x=0.0 with >=24-sample bezel entry")
+
+        // 25. DeviceFormFactor detection & ExecutionLogStore detailed run trace formatting
         precondition(DeviceFormFactor.detect(folds: true, size: (669, 951)) == .expanded, "unfolded Duo detected as expanded")
         precondition(DeviceFormFactor.detect(folds: false, size: (1179, 2556)) == .compact, "iPhone 17 slab detected as compact")
         precondition(DeviceFormFactor.detect(folds: true, size: (466, 980)) == .compact, "folded outer screen detected as compact")
 
-        let expStore = ExperienceStore(persist: false)
-        let u1 = expStore.upsert(
-            scope: "通知中心",
-            formFactor: .expanded,
-            trigger: "清理单条通知",
-            lesson: "展开大屏通知卡片在居中窄列，左滑起手务必落在卡片文字内部偏中，避开外侧空白以防打开相机。",
-            source: .pitfall
-        )
-        precondition(!u1.merged && expStore.items.count == 1)
-        let u2 = expStore.upsert(
-            scope: "QQ邮箱",
-            formFactor: .universal,
-            trigger: "回到列表最顶部",
-            lesson: "先确认回到收件箱列表，再轻点列表正上方最顶边尝试一键回顶。",
-            source: .userTaught
-        )
-        precondition(u2.item.pinned && u2.item.source == .userTaught, "user-taught experience is auto-pinned")
-        // AI reflector cannot overwrite user-taught pinned experience
-        let overwriteAttempt = expStore.upsert(
-            scope: "QQ邮箱",
-            formFactor: .universal,
-            trigger: "回到列表最顶部",
-            lesson: "随便改写的内容",
-            source: .pitfall
-        )
-        precondition(overwriteAttempt.item.lesson.contains("最顶边"), "protected user-taught experience is not overwritten by AI")
-        // Form-factor-scoped retrieval
-        let hitsExpanded = expStore.retrieve(for: "帮我清理通知中心的第一个通知", formFactor: .expanded)
-        precondition(hitsExpanded.count == 1 && hitsExpanded[0].scope == "通知中心", "expanded query retrieves expanded notification lesson")
-        let hitsCompact = expStore.retrieve(for: "帮我清理通知中心的第一个通知", formFactor: .compact)
-        precondition(hitsCompact.isEmpty, "compact phone does not receive expanded-only lesson")
-        let hitsUniversal = expStore.retrieve(for: "打开QQ邮箱回到最顶部", formFactor: .compact)
-        precondition(hitsUniversal.count == 1 && hitsUniversal[0].scope == "QQ邮箱", "compact phone receives universal lesson")
-        // Self-healing auto-retirement after 2 consecutive failures on non-pinned AI card
-        expStore.recordOutcome(ids: [u1.item.id], succeeded: false)
-        precondition(expStore.items.contains { $0.id == u1.item.id }, "1 miss keeps card")
-        expStore.recordOutcome(ids: [u1.item.id], succeeded: false)
-        precondition(!expStore.items.contains { $0.id == u1.item.id }, "2 misses auto-retires faulty AI card")
-
-        let draftJSON = """
-        ```json
-        {"should_save":true,"scope":"通知中心","form_factor":"expanded","trigger":"清理单条通知","lesson":"左滑起手落在卡片文字内部偏中右并短距离水平拖动，避免误触锁屏相机。","source":"pitfall"}
-        ```
-        """
-        let parsedDraft = ExperienceReflector.parseDraft(draftJSON, fallbackFormFactor: .expanded)
-        precondition(parsedDraft != nil && parsedDraft?.scope == "通知中心" && parsedDraft?.formFactor == .expanded, "reflector JSON parses cleanly")
-        precondition(ExperienceReflector.parseDraft(#"{"should_save":false}"#, fallbackFormFactor: .compact) == nil, "should_save=false returns nil")
-
-        // 26. ExecutionLogStore detailed run trace & formatting
         let logStore = ExecutionLogStore(persist: false)
         let runID = logStore.startRun(
-            command: "帮我清理第一个通知",
-            modelName: "Doubao-Seed 2.0 Lite · 高速",
+            command: "帮我打开微信朋友圈",
+            modelName: "Doubao-Seed 2.0 Lite · 高速 · 轻度思考",
             formFactor: .expanded,
-            screenSizeText: "669×951 竖屏",
-            retrievedExperiences: [u1.item.compactLine]
+            screenSizeText: "1056×1536 竖屏"
         )
-        logStore.updatePlan(runID: runID, brief: "目标应用：通知中心", elapsed: 0.38)
-        let stepObj = ExecutionLogStep(index: 1, action: "drag", detail: "拖动 600,240→300,240", thought: "在卡片文字内部向左短拖", ok: true)
+        logStore.updatePlan(runID: runID, brief: "目标应用：微信", elapsed: 0.38)
+        let stepObj = ExecutionLogStep(index: 1, action: "tap", detail: "点击 380,160", thought: "进入朋友圈列表", ok: true)
         logStore.appendStep(runID: runID, step: stepObj)
         logStore.updateStepFeedback(runID: runID, stepID: stepObj.id, screenChanged: true, warnings: [])
-        logStore.finishRun(runID: runID, status: .succeeded, finalReply: "已清理第一条通知")
-        logStore.setReflectionNote(runID: runID, note: "过程顺利无摩擦，无需新增经验")
+        logStore.finishRun(runID: runID, status: .succeeded, finalReply: "已打开朋友圈")
         let formattedLog = logStore.formatRun(logStore.runs[0])
-        precondition(formattedLog.contains("拖动 600,240→300,240") && formattedLog.contains("669×951 竖屏") && formattedLog.contains("已完成"), "execution log formats full diagnostic trace")
+        precondition(formattedLog.contains("点击 380,160") && formattedLog.contains("1056×1536 竖屏") && formattedLog.contains("已完成") && formattedLog.contains("轻度思考"), "execution log formats full diagnostic trace")
 
-        // 27. Native long_press, pinch (zoom/rotate), and hardware volume buttons
+        // 26. Native long_press, pinch (zoom/rotate), and hardware volume buttons
         guard case .gestures(let lpSteps) = PhoneMove.read("long_press", #"{"thought":"长按消息弹菜单","target":"聊天消息","x":420,"y":520,"seconds":1.0}"#),
               lpSteps.count == 1, case let .longPress(lx, ly, ld) = lpSteps[0] else {
             preconditionFailure("long_press parse")
@@ -529,6 +554,261 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(volDown == [.volumeDown] && volDown.allSatisfy(FlightPolicy.supports), "volume_down")
         precondition(PhoneMove.instant("调大音量") == .volumeUp && PhoneMove.instant("声音小一点") == .volumeDown, "instant Chinese volume commands")
 
-        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, TaskPlanner, ExperienceStore, ExecutionLogStore, WakeWordEngine and setup checks")
+        // 27. SpeechPause presets, incomplete-utterance detection & seamless multi-segment stitching
+        precondition(VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs == 950 && VoiceTriggerChoice.SpeechPause.relaxed.incompleteHoldSeconds > VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds, "relaxed speech pause defaults")
+        precondition(VoiceTriggerChoice.SpeechPause.long.endWindowMs > VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.endWindowMs < VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs, "3-tier speech pause ordering")
+        precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开我的微信，看一下我的"), "dangling possessive '我的' detected as incomplete")
+        precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开微信，然后。"), "dangling conjunction '然后' detected as incomplete")
+        precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开计算器，输入"), "dangling verb '输入' detected as incomplete")
+        precondition(WakeWordMatcher.looksIncompleteCommand("给张三发微信说"), "dangling '说' detected as incomplete")
+        precondition(WakeWordMatcher.looksIncompleteCommand("帮我打开") && WakeWordMatcher.looksIncompleteCommand("帮我看一下"), "bare verb without object detected as incomplete")
+        precondition(!WakeWordMatcher.looksIncompleteCommand("帮我打开，猜这个让我们看一下。"), "serial verb '打开 XX 看一下' is complete and must not pay extra hold penalty")
+        precondition(!WakeWordMatcher.looksIncompleteCommand("我喜欢吃川菜，帮我找一下。"), "clause with topic + '找一下' is complete")
+        precondition(!WakeWordMatcher.looksIncompleteCommand("打开通知栏，帮我清理第一条通知。"), "complete notification command not flagged incomplete")
+        precondition(!WakeWordMatcher.looksIncompleteCommand("帮我打开 QQ 邮箱，看一下最新一封邮件。"), "complete email command not flagged incomplete")
+        precondition(!WakeWordMatcher.looksIncompleteCommand("返回") && !WakeWordMatcher.looksIncompleteCommand("停下"), "short complete commands & stop words not flagged incomplete")
+        precondition(
+            WakeWordMatcher.joinUtteranceSegments("帮我打开我的微信，看一下我的。", "朋友圈。") == "帮我打开我的微信，看一下我的朋友圈。",
+            "incomplete segment drops ASR-inserted period and joins object seamlessly"
+        )
+        precondition(
+            WakeWordMatcher.joinUtteranceSegments("打开通知栏。", "帮我清理第一条通知。") == "打开通知栏，帮我清理第一条通知。",
+            "complete clauses join naturally with comma"
+        )
+
+        // 28. 2nd-pass enable_nonstream lexical correction & zero-pollution on-device AppNameMatcher
+        var revTracker = DoubaoUtteranceTracker()
+        let pass1 = revTracker.ingest(DoubaoTranscript(
+            text: "帮我打开我的泰智格，让我们",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 10,
+            utterances: [.init(text: "帮我打开我的泰智格，让我们", definite: true, startMilliseconds: 0, endMilliseconds: 1800)]
+        ))
+        precondition(pass1.count == 1 && pass1[0].isFinal && !pass1[0].isRevision, "1st-pass definite emitted normally")
+        let pass2Lexical = revTracker.ingest(DoubaoTranscript(
+            text: "帮我打开我的Telegram",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 11,
+            utterances: [.init(text: "帮我打开我的Telegram", definite: true, startMilliseconds: 0, endMilliseconds: 1820)]
+        ))
+        precondition(pass2Lexical.count == 1 && pass2Lexical[0].text == "帮我打开我的Telegram" && pass2Lexical[0].isRevision, "2nd-pass lexical correction emitted as in-place revision")
+        let pass3PunctOnly = revTracker.ingest(DoubaoTranscript(
+            text: "帮我打开我的Telegram。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 12,
+            utterances: [.init(text: "帮我打开我的Telegram。", definite: true, startMilliseconds: 0, endMilliseconds: 1820)]
+        ))
+        precondition(pass3PunctOnly.isEmpty, "punctuation-only 2nd-pass tweak ignored")
+
+        let mockInstalled = [
+            "微信", "QQ邮箱", "京东", "设置", "照片", "相机", "时钟", "X",
+            "Telegram", "TestFlight", "Safari", "Chrome", "GitHub", "YouTube", "Discord", "Quantumult X",
+        ]
+        let asrWords = AppNameMatcher.asrHotwords(wakeWord: "小白", installedApps: mockInstalled, userMemory: "平时喜欢看 Linear 和 Obsidian")
+        precondition(
+            asrWords.contains("Telegram")
+            && asrWords.contains("Quantumult X")
+            && asrWords.contains("Quantumult")
+            && asrWords.contains("Linear")
+            && asrWords.contains("Obsidian")
+            && !asrWords.contains("设置")
+            && !asrWords.contains("照片")
+            && !asrWords.contains("X"),
+            "ASR hotwords keep high-value English/mixed apps & memory words while excluding noisy common Chinese apps and 1-char X"
+        )
+        // Zero-pollution checks: 0 injection when no launch intent, system panel, or app already recognized!
+        precondition(AppNameMatcher.contextualHint(forCommand: "打开通知栏，帮我清理第一条通知。", installedApps: mockInstalled) == nil, "system panel triggers zero app hint")
+        precondition(AppNameMatcher.contextualHint(forCommand: "我喜欢吃川菜，帮我找一下。", installedApps: mockInstalled) == nil, "non-launch query triggers zero app hint")
+        precondition(AppNameMatcher.contextualHint(forCommand: "帮我打开微信看一下朋友圈", installedApps: mockInstalled) == nil, "exact Chinese app match triggers zero app hint")
+        precondition(AppNameMatcher.contextualHint(forCommand: "帮我打开 QQ 邮箱，看一下最新一封邮件", installedApps: mockInstalled) == nil, "exact mixed app match ignoring space triggers zero app hint")
+        precondition(AppNameMatcher.contextualHint(forCommand: "帮我打开我的 Telegram 看一下策略大师", installedApps: mockInstalled) == nil, "exact English app match triggers zero app hint")
+
+        // Cross-language acoustic skeleton rescue checks!
+        let tgMatches = AppNameMatcher.topMatches(forCommand: "帮我打开我的泰智格，让我们看一下策略大师在说啥。", failedName: nil, installedApps: mockInstalled)
+        precondition(tgMatches.first == "Telegram", "acoustic skeleton ranks Telegram #1 for '泰智格，让我们' (got \(tgMatches))")
+        let tgMatches2 = AppNameMatcher.topMatches(forCommand: "帮我打开，猜这个让我们看一下。", failedName: nil, installedApps: mockInstalled)
+        precondition(tgMatches2.first == "Telegram", "acoustic skeleton ranks Telegram #1 for '猜这个让我们' (got \(tgMatches2))")
+        let tgHint = AppNameMatcher.contextualHint(forCommand: "帮我打开我的泰智格，让我们看一下策略大师在说啥。", installedApps: mockInstalled)
+        precondition(tgHint?.contains("Telegram") == true, "on-demand contextual hint injects Telegram")
+        precondition(AppNameMatcher.topMatches(forCommand: "帮我打开萨法里查个网页", failedName: nil, installedApps: mockInstalled).first == "Safari", "Safari ranked #1 for '萨法里'")
+        precondition(AppNameMatcher.topMatches(forCommand: "帮我打开克罗姆浏览器", failedName: nil, installedApps: mockInstalled).first == "Chrome", "Chrome ranked #1 for '克罗姆'")
+        precondition(AppNameMatcher.topMatches(forCommand: "帮我打开吉特哈布看代码", failedName: nil, installedApps: mockInstalled).first == "GitHub", "GitHub ranked #1 for '吉特哈布'")
+        precondition(AppNameMatcher.topMatches(forCommand: "帮我打开泰斯特弗莱特更新", failedName: nil, installedApps: mockInstalled).first == "TestFlight", "TestFlight ranked #1 for '泰斯特弗莱特'")
+        let failNote = AppNameMatcher.openAppFailureNote(failedName: "泰智格", fullCommand: "帮我打开我的泰智格，让我们看一下策略大师在说啥。", installedApps: mockInstalled)
+        precondition(failNote.contains("Telegram"), "open_app failure note surfaces Telegram candidate")
+
+        print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, multi-tap chains, ExecutionLogStore, WakeWordEngine and setup checks")
+    }
+
+    @MainActor static func catalogChecks() async throws {
+        let labels = ["Safari浏览器", "我的世界", "世界", "微信", "WhatsApp", "CashApp", "Shadowrocket", "Telegram", "Quantumult X", "App Store", "X", "Chrome", "YouTube", "TestFlight"]
+        let apps = InstalledAppIndex(labels)
+        for (command, expected) in [
+            ("打开我的 Safari 浏览器", "Safari浏览器"), ("打开微信看一下", "微信"), ("打开微信看看吧", "微信"),
+            ("打开我的世界", "我的世界"), ("打开我的世界 App", "我的世界"), ("打开 WhatsApp", "WhatsApp"), ("打开 CashApp", "CashApp"),
+            ("打开我的 Safari App", "Safari浏览器"), ("打开微信APP", "微信"), ("打开Quantumult", "Quantumult X"),
+            ("打开小火箭看一下", "Shadowrocket"), ("打开纸飞机", "Telegram"), ("打开圈X", "Quantumult X"),
+            ("打开推特", "X"), ("打开应用商店", "App Store"), ("打开谷歌浏览器", "Chrome"), ("打开油管", "YouTube"), ("打开TF", "TestFlight")
+        ] {
+            precondition(PhoneMove.instant(command, apps: apps) == .open(expected), command)
+        }
+        for command in ["打开微信看一下朋友圈", "打开微信看看消息", "打开小火箭切节点", "打开泰智格", "打开通知栏"] {
+            precondition(PhoneMove.instant(command, apps: apps) == nil, command)
+        }
+        precondition(AppNameMatcher.contextualHint(forCommand: "打开小火箭切节点", index: apps) == "（本机对应的桌面名称为「Shadowrocket」。）")
+        precondition(AppNameMatcher.contextualHint(forCommand: "打开我的 Safari 浏览器", index: apps) == nil)
+        precondition(PhoneMove.read("open_app", #"{"name":"电报"}"#, apps: apps) == .gestures([.open("Telegram")]))
+        let conflict = InstalledAppIndex(labels, userAliases: ["Telegram": ["聊天"], "微信": ["聊天", "Safari", "小火箭"]])
+        for spelling in ["聊天", "我的聊天 App", "Safari", "小火箭"] {
+            guard case .ambiguous = conflict.resolve(spelling),
+                  case .refused = PhoneMove.read("open_app", #"{"name":"\#(spelling)"}"#, apps: conflict) else { fatalError(spelling) }
+            precondition(PhoneMove.instant("打开" + spelling, apps: conflict) == nil)
+        }
+        precondition(PhoneMove.opening("打开聊天然后", apps: conflict) == nil)
+        precondition(AppNameMatcher.contextualHint(forCommand: "打开聊天看看消息", index: conflict)?.contains("澄清") == true)
+        precondition(InstalledAppIndex(["微信", "Telegram"], userAliases: ["Telegram": ["微信"]]).resolve("微信") == .ambiguous(["Telegram", "微信"]))
+        precondition(InstalledAppIndex(["微信"]).resolve("电报") == .missing)
+        let words = InstalledAppIndex(labels + (1...150).map { "App\($0)" }, userAliases: ["微信": ["聊天"]]).hotwords(wakeWord: "小白", memory: "Obsidian")
+        precondition(words.count == 120 && words.first == "小白" && words.contains("聊天") && !words.contains("电报") && !words.contains("Obsidian"))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let catalog = InstalledAppCatalog(file: file)
+        catalog.merge(["微信"], generation: catalog.beginRefresh())
+        let stale = catalog.beginRefresh()
+        let fresh = catalog.beginRefresh()
+        catalog.setAliases(["聊天"], for: "微信")
+        catalog.merge(labels, generation: fresh)
+        catalog.merge([], generation: stale)
+        let saved = try Data(contentsOf: file)
+        let keys = try JSONSerialization.jsonObject(with: saved) as! [String: Any]
+        precondition(Set(keys.keys) == ["labels", "updatedAt", "userAliases"])
+        await catalog.refresh(current: { true }, read: { nil })
+        await catalog.refresh(timeout: .milliseconds(5), current: { true }, read: {
+            try? await Task.sleep(for: .seconds(1))
+            return []
+        })
+        var current = true
+        await catalog.refresh(current: { current }, read: { current = false; return [] })
+        let unchanged = try Data(contentsOf: file)
+        precondition(unchanged == saved && catalog.index.labels == labels.sorted())
+        let loaded = InstalledAppCatalog(file: file)
+        precondition(loaded.index.resolve("聊天") == .unique("微信") && loaded.updatedAt == catalog.updatedAt)
+        let pending = loaded.beginRefresh()
+        loaded.clearCache()
+        loaded.merge(labels, generation: pending)
+        precondition(loaded.index.labels.isEmpty && loaded.index.resolve("聊天") == .missing && loaded.updatedAt == nil)
+        loaded.merge(["微信"], generation: loaded.beginRefresh())
+        precondition(loaded.index.resolve("聊天") == .unique("微信"))
+        print("Passed installed app resolution, conflicts, ASR priority and protected snapshot refresh")
+    }
+
+    @MainActor static func streamChecks() async throws {
+        let text = #"data: {"choices":[{"delta":{"content":"first"}}]}"#
+        let reasoning = #"data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#
+        let late = #"data: {"choices":[{"delta":{"content":"late"}}]}"#
+        var launched = [Int]()
+        var pieces = [String]()
+        let race = ModelStream.start(backupDelay: .milliseconds(10)) { id, _, accept in
+            launched.append(id)
+            if id == 0 {
+                _ = try accept(": ping")
+                _ = try accept(#"data: {"choices":[{"delta":{"content":"","tool_calls":[]}}]}"#)
+                try? await Task.sleep(for: .seconds(2))
+                let accepted = try accept(late)
+                precondition(!accepted && Task.isCancelled)
+            } else {
+                _ = try accept(reasoning)
+                await Task.yield()
+                _ = try accept(text)
+                _ = try accept("data: [DONE]")
+            }
+        }
+        for try await part in race { pieces.append(part.text ?? part.reasoning ?? "") }
+        precondition(launched == [0, 1] && pieces == ["thinking", "first"])
+        launched = []
+        pieces = []
+        let primary = ModelStream.start { id, _, accept in
+            launched.append(id)
+            _ = try accept(text)
+            _ = try accept("data: [DONE]")
+        }
+        for try await part in primary { pieces.append(part.text ?? "") }
+        precondition(launched == [0] && pieces == ["first"])
+        var cancelled = false
+        let cancellation = ModelStream.start { _, _, accept in
+            _ = try accept(text)
+            defer { cancelled = Task.isCancelled }
+            try await Task.sleep(for: .seconds(3))
+        }
+        let consumer = Task {
+            for try await _ in cancellation { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        _ = await consumer.result
+        for _ in 0..<50 where !cancelled { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(cancelled, "consumer termination cancels the reader")
+        for earlyFailure in [true, false] {
+            launched = []
+            pieces = []
+            let stream = ModelStream.start(backupDelay: .milliseconds(5)) { id, _, accept in
+                launched.append(id)
+                if id == 0 {
+                    if earlyFailure { throw URLError(.networkConnectionLost) }
+                    _ = try accept("data: [DONE]")
+                } else {
+                    try await Task.sleep(for: .milliseconds(15))
+                    _ = try accept(text)
+                    _ = try accept("data: [DONE]")
+                }
+            }
+            for try await part in stream { pieces.append(part.text ?? "") }
+            precondition(launched == [0, 1] && pieces == ["first"])
+        }
+        for status in [400, 401, 402, 403, 404] {
+            launched = []
+            do {
+                for try await _ in ModelStream.start(read: { id, _, _ in
+                    launched.append(id)
+                    throw ModelStream.HTTPError(status: status)
+                }) {}
+                fatalError("fatal HTTP accepted")
+            } catch let error as ModelStream.HTTPError { precondition(error.status == status && launched == [0]) }
+        }
+        do {
+            let stream = ModelStream.start(backupDelay: .milliseconds(10), silence: .milliseconds(60)) { _, _, accept in
+                while try accept(": ping") { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            for try await _ in stream { fatalError("heartbeat became model output") }
+            fatalError("heartbeat kept stream alive")
+        } catch let error as URLError { precondition(error.code == .timedOut) }
+
+        launched = []
+        var steps = [ModelStep]()
+        var outcomes = [ModelStep]()
+        do {
+            let stream = ModelStream.start { id, _, accept in
+                launched.append(id)
+                _ = try accept(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":"press","arguments":"{\"button\":"}}]}}]}"#)
+                _ = try accept(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"home\"}"}}]}}]}"#)
+                _ = try accept(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"two","function":{"name":"tap","arguments":"{"}}]}}]}"#)
+                throw URLError(.networkConnectionLost)
+            }
+            for try await part in stream {
+                for call in part.calls {
+                    try ModelStep.append(call, to: &steps)
+                    if steps[call.index].complete { outcomes.append(steps[call.index]) }
+                }
+            }
+            fatalError("dropped stream succeeded")
+        } catch let error as URLError { precondition(error.code == .networkConnectionLost) }
+        precondition(launched == [0] && steps.count == 2 && outcomes.count == 1)
+        steps = ModelStep.paired(outcomes, step: \.self)
+        let ids = steps.map(\.toolCall).compactMap { $0["id"] as? String }
+        precondition(ids == ["one"] && ids == outcomes.map(\.id))
+        precondition(!ModelStep(id: "", name: "tap", arguments: "{}").complete)
+        print("Passed SSE winner isolation, retry limits, silence watchdog and interrupted tool pairing")
     }
 }

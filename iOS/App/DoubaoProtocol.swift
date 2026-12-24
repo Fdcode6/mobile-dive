@@ -45,6 +45,7 @@ struct DoubaoUtteranceTracker: Sendable {
     private var committedStartTimes = Set<Int>()
     private var fallbackCommitted = Set<String>()
     private var lastPartial = ""
+    private var lastCommittedKey = ""
 
     mutating func reset() {
         committedCount = 0
@@ -52,6 +53,7 @@ struct DoubaoUtteranceTracker: Sendable {
         committedStartTimes.removeAll()
         fallbackCommitted.removeAll()
         lastPartial = ""
+        lastCommittedKey = ""
     }
 
     private static func normalizedKey(_ text: String) -> String {
@@ -59,39 +61,57 @@ struct DoubaoUtteranceTracker: Sendable {
     }
 
     /// 返回按顺序产生的新事件（通常 0~1 条）。
-    mutating func ingest(_ transcript: DoubaoTranscript) -> [(text: String, isFinal: Bool)] {
+    /// 当 `enable_nonstream` 二遍大模型对刚刚定稿的最新一句做了字词级纠错（例如把同音汉字修正回英文 `Telegram`）时，
+    /// 发出 `isRevision: true`，供尚未开干的本地句尾缓冲窗原地无感替换；历史旧句或纯标点微调仍严格忽略。
+    mutating func ingest(_ transcript: DoubaoTranscript) -> [(text: String, isFinal: Bool, isRevision: Bool)] {
         if transcript.utterances.isEmpty {
             let trimmed = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return [] }
             if transcript.isDefinite || transcript.isLastPackage {
-                let key = "fallback:\(Self.normalizedKey(trimmed))"
+                let norm = Self.normalizedKey(trimmed)
+                let key = "fallback:\(norm)"
                 lastPartial = ""
-                if !key.isEmpty && fallbackCommitted.insert(key).inserted {
-                    return [(trimmed, true)]
+                if !norm.isEmpty && fallbackCommitted.insert(key).inserted {
+                    lastCommittedKey = norm
+                    return [(trimmed, true, false)]
                 }
                 return []
             }
             if trimmed != lastPartial {
                 lastPartial = trimmed
-                return [(trimmed, false)]
+                return [(trimmed, false, false)]
             }
             return []
         }
 
-        var events = [(text: String, isFinal: Bool)]()
+        var events = [(text: String, isFinal: Bool, isRevision: Bool)]()
         var pendingParts = [String]()
+        let totalUtterances = transcript.utterances.count
         for (index, utt) in transcript.utterances.enumerated() {
             let trimmed = utt.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             if utt.definite {
-                // 1. 游标之前已提交的旧槽位：无论云端二次精修如何改标点/微调时间戳，一律永不重放。
-                if index < committedCount { continue }
-                // 2. 起始时间戳落在已提交水位之前的旧句（防止云端合并/拆分旧槽位导致索引漂移重放）。
+                if index < committedCount {
+                    // 若恰为最新刚提交的一句（后面尚无新句），且云端二遍识别实质性改了字词（而非仅改标点），发出原地精修事件。
+                    if index == committedCount - 1 && index == totalUtterances - 1 {
+                        let revKey = Self.normalizedKey(trimmed)
+                        if !revKey.isEmpty && revKey != lastCommittedKey {
+                            lastCommittedKey = revKey
+                            if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
+                                maxCommittedEndMs = endMs
+                            }
+                            events.append((trimmed, true, true))
+                        }
+                    }
+                    continue
+                }
+                // 起始时间戳落在已提交水位之前的旧句（防止云端合并/拆分旧槽位导致索引漂移重放）。
                 if let startMs = utt.startMilliseconds {
                     if committedStartTimes.contains(startMs) { continue }
                     if maxCommittedEndMs >= 0 && startMs < maxCommittedEndMs - 150 { continue }
                 }
                 committedCount = max(committedCount, index + 1)
+                lastCommittedKey = Self.normalizedKey(trimmed)
                 if let startMs = utt.startMilliseconds {
                     committedStartTimes.insert(startMs)
                     let endMs = utt.endMilliseconds ?? startMs
@@ -99,7 +119,7 @@ struct DoubaoUtteranceTracker: Sendable {
                 } else if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
                     maxCommittedEndMs = endMs
                 }
-                events.append((trimmed, true))
+                events.append((trimmed, true, false))
             } else {
                 // 仅收集尚未定稿的新尾部草稿，跳过落在已提交水位之前的过期非定稿片段。
                 if index < committedCount { continue }
@@ -112,7 +132,7 @@ struct DoubaoUtteranceTracker: Sendable {
         let partial = pendingParts.joined(separator: " ")
         if !partial.isEmpty && partial != lastPartial {
             lastPartial = partial
-            events.append((partial, false))
+            events.append((partial, false, false))
         } else if partial.isEmpty && !events.isEmpty {
             lastPartial = ""
         }
@@ -132,8 +152,8 @@ enum DoubaoASRProtocol {
     static func makeStartFrame(
         requestID: String,
         sequence: Int32 = 1,
-        endWindowMs: Int = 600,
-        forceToSpeechMs: Int = 550,
+        endWindowMs: Int = 950,
+        forceToSpeechMs: Int = 800,
         hotwords: [String] = []
     ) throws -> Data {
         var requestBody: [String: Any] = [
@@ -141,7 +161,7 @@ enum DoubaoASRProtocol {
             "enable_nonstream": true,
             "enable_itn": true,
             "enable_punc": true,
-            "enable_accelerate_text": true,
+            "enable_accelerate_text": false,
             "show_utterances": true,
             "result_type": "full",
             "end_window_size": endWindowMs,
@@ -150,7 +170,11 @@ enum DoubaoASRProtocol {
         let cleanHotwords = hotwords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if !cleanHotwords.isEmpty {
             let contextObj: [String: Any] = [
-                "hotwords": cleanHotwords.prefix(12).map { ["word": $0] },
+                "context_type": "dialog_ctx",
+                "context_data": [
+                    ["text": "iPhone 手机语音助手中英混说指令：打开和操作各类英文或中英文 App 应用，遇到英文软件名或英文单词发音请直接输出英文原词，不要音译成生僻汉字。"],
+                ],
+                "hotwords": cleanHotwords.prefix(120).map { ["word": $0] },
             ]
             if let contextData = try? JSONSerialization.data(withJSONObject: contextObj),
                let contextStr = String(data: contextData, encoding: .utf8) {

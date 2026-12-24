@@ -33,6 +33,7 @@ struct SettingsPage: View {
     let close: () -> Void
     @Environment(\.scenePhase) private var scene
     @State private var microphone = AVAudioApplication.shared.recordPermission
+    @State private var showApps = false
     @State private var alerts: UNAuthorizationStatus?
     @State private var choosing = false
     @State private var doubao = RouterSetup.doubaoSaved
@@ -45,7 +46,9 @@ struct SettingsPage: View {
                 Status(title: "本机配对", icon: "iphone", hue: .sky, state: paired ? "已配对" : "去配对", good: paired,
                     id: "settings.pair") { go(.pair) }
                 Button { choosing = true } label: {
-                    FlightRow(title: "AI 模型", note: "豆包（\(doubao.hands.name) · \(doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准")）", icon: "sparkles", hue: .lilac) { RowArrow() }
+                    let tier = doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准"
+                    let thinkPart = doubao.doubaoThinkingBadge.map { " · \($0)" } ?? ""
+                    FlightRow(title: "AI 模型", note: "豆包（\(doubao.hands.name) · \(tier)\(thinkPart)）", icon: "sparkles", hue: .lilac) { RowArrow() }
                 }
                 .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
                 Status(title: "火山引擎", icon: "person.fill", hue: .mint, state: signedIn ? "已连接" : "去配置", good: signedIn,
@@ -61,7 +64,15 @@ struct SettingsPage: View {
                     action: AppSettings.notifications)
             }
             SettingsVoice()
-            SettingsLearning()
+            FlightSection {
+                Button { showApps = true } label: {
+                    FlightRow(title: "本机应用与英文词库", note: "查看语音热词，管理应用别名", icon: "square.grid.2x2", hue: .sky) { RowArrow() }
+                }
+                .buttonStyle(RowButton())
+                .accessibilityIdentifier("settings.apps")
+            }
+            .sheet(isPresented: $showApps) { InstalledAppsPage() }
+            SettingsLogs()
             SettingsMemory()
             SettingsQuickLaunch()
             if paired {
@@ -154,6 +165,7 @@ private struct SettingsVoice: View {
     @AppStorage(VoiceTriggerChoice.modeKey) private var modeRaw = VoiceTriggerChoice.Mode.wakeStrict.rawValue
     @AppStorage(VoiceTriggerChoice.wakeWordKey) private var savedWakeWord = VoiceTriggerChoice.defaultWakeWord
     @AppStorage(VoiceTriggerChoice.chimeKey) private var chime = true
+    @AppStorage(VoiceTriggerChoice.speechPauseKey) private var speechPauseRaw = VoiceTriggerChoice.SpeechPause.relaxed.rawValue
     @State private var wakeInput = VoiceTriggerChoice.wakeWord
     @FocusState private var wakeFocused: Bool
 
@@ -295,6 +307,48 @@ private struct SettingsVoice: View {
                 .padding(.vertical, 12)
             }
 
+            VStack(alignment: .leading, spacing: 8) {
+                let currentPause = VoiceTriggerChoice.SpeechPause(rawValue: speechPauseRaw) ?? .relaxed
+                HStack(spacing: 14) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(FlightPalette.sea)
+                        .frame(width: 34, height: 34)
+                        .background(FlightPalette.seaSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("说话停顿等待").font(.body.weight(.medium)).foregroundStyle(FlightPalette.ink)
+                        Text(currentPause.note).font(.footnote).foregroundStyle(FlightPalette.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    ForEach(VoiceTriggerChoice.SpeechPause.allCases) { option in
+                        let picked = option == currentPause
+                        Button {
+                            speechPauseRaw = option.rawValue
+                        } label: {
+                            Text(option.title)
+                                .font(.subheadline.weight(picked ? .semibold : .regular))
+                                .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(picked ? FlightPalette.actionSoft : FlightPalette.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+
             Switch(title: "指令提示音", note: "唤醒、收到指令与刹停时播放轻提示音与震动", icon: "bell.badge.waveform.fill", hue: .sky, on: $chime)
             SpeakSwitch()
             if speaks {
@@ -318,50 +372,25 @@ private struct SettingsVoice: View {
     }
 }
 
-private struct SettingsLearning: View {
-    @AppStorage(ExperienceStore.autoLearnKey) private var autoLearn = true
-    @ObservedObject private var experiences = ExperienceStore.shared
+private struct SettingsLogs: View {
     @ObservedObject private var logs = ExecutionLogStore.shared
-    @State private var showExperiences = false
     @State private var showLogs = false
 
     var body: some View {
         FlightSection(
-            title: "自学习与排查日志",
-            footer: "默认开启自动学习：任务遇到试错脱困、纠偏或你口头教导时，后台自动沉淀可复用经验（按直板/折叠屏形态自动区分）；执行日志记录每步坐标、思考与守卫告警，方便你随时自查。"
+            title: "排查日志",
+            footer: "记录每轮任务的简报、步骤坐标、思考摘要与守卫告警，仅保存在本机，方便你随时回看或导出排查。"
         ) {
-            Switch(
-                title: "自动学习与沉淀",
-                note: autoLearn ? "已开启 · 自动复盘并越用越顺手" : "已关闭 · 仅使用现有经验本",
-                icon: "brain.head.profile",
-                hue: .lilac,
-                on: $autoLearn
-            )
-
-            Button { showExperiences = true } label: {
-                FlightRow(
-                    title: "小白经验本",
-                    note: experiences.items.isEmpty ? "暂无经验 · 使用后自动沉淀或点此亲授" : "已沉淀 \(experiences.items.count) 条经验 · 查看、置顶或删除",
-                    icon: "book.pages.fill",
-                    hue: .mint
-                ) { RowArrow() }
-            }
-            .buttonStyle(RowButton())
-            .accessibilityIdentifier("settings.experiences")
-
             Button { showLogs = true } label: {
                 FlightRow(
                     title: "执行与排查日志",
-                    note: logs.runs.isEmpty ? "暂无记录 · 开始操控后自动生成详细轨迹" : "已记录 \(logs.runs.count) 轮任务 · 查看坐标、思考与复盘",
+                    note: logs.runs.isEmpty ? "暂无记录 · 开始操控后自动生成详细轨迹" : "已记录 \(logs.runs.count) 轮任务 · 查看坐标、思考与告警",
                     icon: "doc.text.magnifyingglass",
                     hue: .sky
                 ) { RowArrow() }
             }
             .buttonStyle(RowButton())
             .accessibilityIdentifier("settings.logs")
-        }
-        .sheet(isPresented: $showExperiences) {
-            ExperienceBookPage { showExperiences = false }
         }
         .sheet(isPresented: $showLogs) {
             ExecutionLogPage { showLogs = false }

@@ -77,8 +77,10 @@ enum FlightPort {
 enum SessionNotices {static func requestIfNeeded()async{}}
 struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
 @MainActor class FlightDriver {
+    private var closed = false
+    func installedLabels() async -> [String]? { precondition(!closed); return nil }
     func installedImageStatus()async->Int32 {scenario == .invisibleImage ? 0 : 1}
-    func close()async {trace.append("driver-off")}
+    func close()async {closed = true; trace.append("driver-off")}
     func prepare()async {}
     func readPose()async->ScreenPose? {nil}
     func support()async->FlightSupport {
@@ -320,9 +322,9 @@ cat >> "$swiftfile" <<'SWIFT'
     }
 }
 SWIFT
-swiftc -swift-version 5 -parse-as-library iOS/App/{Brain,FlightOpening,FlightFault,FlightSupport,FlightConnector,ScreenPose}.swift "$swiftfile" -o "$work/start-check"
+swiftc -swift-version 5 -parse-as-library iOS/App/{Brain,FlightOpening,FlightFault,FlightSupport,FlightConnector,ScreenPose,LaunchName,WakeWordEngine,UserMemory,AppNameMatcher,InstalledAppCatalog}.swift "$swiftfile" -o "$work/start-check"
 # Most of the time is spent in real waits, so run the scenarios side by side.
 "$work/start-check" --list > "$work/list"
-xargs -P 12 -I{} sh -c '"$1" "$2" 2>&1 || echo "FAIL $2"' _ "$work/start-check" {} < "$work/list" > "$work/results"
+xargs -P 2 -I{} sh -c '"$1" "$2" 2>&1 || echo "FAIL $2"' _ "$work/start-check" {} < "$work/list" > "$work/results"
 sort "$work/results"
 [[ "$(grep -c '^PASS' "$work/results")" == "$(wc -l < "$work/list" | tr -d ' ')" ]]

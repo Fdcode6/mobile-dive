@@ -28,6 +28,7 @@ typedef struct FlightNames FlightNames;
 FlightNames *flight_names_new(void);
 void flight_names_free(FlightNames *);
 bool flight_names_load(FlightNames *, RRDevice *);
+char *flight_names_labels(FlightNames *, RRDevice *);
 char *flight_resolve_application(FlightNames *, RRDevice *, const char *name);
 #ifdef __cplusplus
 }

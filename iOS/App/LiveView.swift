@@ -12,6 +12,7 @@ struct LiveView: View {
     @ObservedObject private var language = LanguageStore.shared
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
+    @AppStorage(VoiceTriggerChoice.speechPauseKey) private var speechPauseRaw = VoiceTriggerChoice.SpeechPause.relaxed.rawValue
     @Environment(\.scenePhase) private var scene
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -73,6 +74,9 @@ struct LiveView: View {
         default: name = doubao.hands.name
         }
         let tier = doubao.fast && doubao.hands.supportsDoubaoFast ? "高速" : "标准"
+        if let badge = doubao.doubaoThinkingBadge {
+            return "\(name) · \(tier) · \(badge)"
+        }
         return "\(name) · \(tier)"
     }
 
@@ -93,6 +97,14 @@ struct LiveView: View {
 
     private func setQuickFast(_ fast: Bool) {
         doubao.fast = fast
+        RouterSetup.doubaoSaved = doubao
+        softPulse += 1
+    }
+
+    private func setQuickThinking(_ thinking: RouterTuning.Thinking?) {
+        var t = doubao.tuning
+        t.thinking = thinking
+        doubao.tuning = t
         RouterSetup.doubaoSaved = doubao
         softPulse += 1
     }
@@ -168,7 +180,7 @@ struct LiveView: View {
         }
         .sheet(isPresented: $showModelSheet) {
             quickModelSheet
-                .presentationDetents([.height(410), .medium])
+                .presentationDetents([.height(510), .large])
                 .presentationDragIndicator(.visible)
         }
         .alert("管理历史对话（共 \(history.entries.count) 条）", isPresented: $confirmingClear) {
@@ -343,9 +355,10 @@ struct LiveView: View {
 
     private var quickModelSheet: some View {
         let quickModels: [(id: String, title: String, sub: String)] = [
-            ("doubao-seed-2-0-lite-260428", "Doubao-Seed 2.0 Lite（推荐）", "GUI 专精 · 识别与点击最稳"),
-            ("doubao-seed-2-1-lite-260915", "Doubao-Seed 2.1 Lite", "新一代轻量多模态 · 反应快"),
-            ("doubao-seed-2-0-mini-260428", "Doubao-Seed 2.0 Mini", "极速轻量 · 更低消耗"),
+            ("doubao-seed-2-0-lite-260428", "Doubao-Seed 2.0 Lite（推荐）", "GUI 专精 · 识别与点击均衡（支持高速）"),
+            ("doubao-seed-2-1-turbo-260628", "Doubao-Seed 2.1 Turbo (GUI)", "旗舰 GUI Agent · 复杂界面推理更强"),
+            ("doubao-seed-2-1-lite-260915", "Doubao-Seed 2.1 Lite", "新一代轻量多模态 · 反应快（支持高速）"),
+            ("doubao-seed-2-0-mini-260428", "Doubao-Seed 2.0 Mini", "极速轻量 · 更低消耗（支持高速）"),
         ]
         return NavigationStack {
             ScrollView {
@@ -371,6 +384,91 @@ struct LiveView: View {
                                 selected: !doubao.fast
                             ) { setQuickFast(false) }
                         }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("思考深度")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(FlightPalette.detail)
+                            .padding(.horizontal, 4)
+
+                        let thinkingItems: [(label: String, value: RouterTuning.Thinking?)] = [
+                            ("自动", nil),
+                            ("轻度", .low),
+                            ("中度", .medium),
+                            ("深度", .high),
+                        ]
+                        HStack(spacing: 8) {
+                            ForEach(thinkingItems, id: \.label) { item in
+                                let picked: Bool = {
+                                    if item.value == nil {
+                                        return doubao.tuning.thinking == nil || doubao.tuning.thinking == .off || doubao.tuning.thinking == .minimal
+                                    }
+                                    return doubao.tuning.thinking == item.value
+                                }()
+                                Button {
+                                    setQuickThinking(item.value)
+                                } label: {
+                                    Text(item.label)
+                                        .font(.subheadline.weight(picked ? .semibold : .regular))
+                                        .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(picked ? FlightPalette.actionSoft : FlightPalette.card)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text(doubao.tuning.thinking == nil
+                             ? "自动：平时极速响应，卡壳时自动升档到轻度破局"
+                             : "已固定为\(doubao.doubaoThinkingTitle)思考，下次开始操控生效")
+                            .font(.caption2)
+                            .foregroundStyle(FlightPalette.detail)
+                            .padding(.horizontal, 4)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("说话停顿等待")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(FlightPalette.detail)
+                            .padding(.horizontal, 4)
+
+                        let currentPause = VoiceTriggerChoice.SpeechPause(rawValue: speechPauseRaw) ?? .relaxed
+                        HStack(spacing: 8) {
+                            ForEach(VoiceTriggerChoice.SpeechPause.allCases) { option in
+                                let picked = option == currentPause
+                                Button {
+                                    softPulse += 1
+                                    speechPauseRaw = option.rawValue
+                                } label: {
+                                    Text(option.shortTitle)
+                                        .font(.subheadline.weight(picked ? .semibold : .regular))
+                                        .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(picked ? FlightPalette.actionSoft : FlightPalette.card)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text(currentPause.note)
+                            .font(.caption2)
+                            .foregroundStyle(FlightPalette.detail)
+                            .padding(.horizontal, 4)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {

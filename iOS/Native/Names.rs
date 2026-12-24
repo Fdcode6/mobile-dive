@@ -5,11 +5,18 @@ use super::*;
 use idevice::installation_proxy::InstallationProxyClient;
 use plist::Value;
 
-/// An app the owner could open, as (normalized label, identifier).
-type Named = (String, String);
+/// An app the owner could open: original display label, normalized lowercase label, and bundle identifier.
+struct Named {
+    display: String,
+    lower: String,
+    id: String,
+}
 
+fn trimmed_spaces(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 fn normalized(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    trimmed_spaces(s).to_lowercase()
 }
 fn listed(entries: Vec<Value>) -> Vec<Named> {
     let mut all = Vec::new();
@@ -23,8 +30,13 @@ fn listed(entries: Vec<Value>) -> Vec<Named> {
            d.get("SBAppTags").and_then(Value::as_array).is_some_and(|a|a.iter().any(|s|s.as_string()==Some("hidden"))) ||
            get("CFBundlePackageType").is_some_and(|t|t!="APPL") {continue}
         let Some(label)=get("CFBundleDisplayName").filter(|s|!s.is_empty()).or_else(||get("CFBundleName")) else {continue};
-        if id.is_empty() || id.len()>255 {continue}
-        all.push((normalized(label),id.to_string()));
+        let clean_display = trimmed_spaces(label);
+        if clean_display.is_empty() || id.is_empty() || id.len()>255 {continue}
+        all.push(Named {
+            lower: clean_display.to_lowercase(),
+            display: clean_display,
+            id: id.to_string(),
+        });
     }
     all
 }
@@ -32,10 +44,10 @@ fn resolve(apps: &[Named], requested: &str) -> Option<String> {
     let wanted = normalized(requested);
     if wanted.is_empty() || wanted.len()>240 {return None}
     let mut found = None;
-    for (label,id) in apps {
-        if *label!=wanted {continue}
-        if found.is_some_and(|name: &String| name!=id) {return None}
-        found=Some(id);
+    for app in apps {
+        if app.lower != wanted {continue}
+        if found.is_some_and(|name: &String| *name != app.id) {return None}
+        found = Some(&app.id);
     }
     found.cloned()
 }
@@ -113,4 +125,25 @@ pub unsafe extern "C" fn flight_resolve_application(names:*mut FlightNames, devi
         resolve(&kept.as_ref()?.1,name)
     });
     found.map(c_string).unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns newline-separated unique visible display labels on this paired device
+/// (never bundle identifiers or paths), loading once if not yet cached.
+/// Freed by the caller with rr_string_free.
+/// # Safety
+/// Both handles are live.
+#[no_mangle]
+pub unsafe extern "C" fn flight_names_labels(names:*mut FlightNames, device:*mut RRDevice)->*mut c_char {
+    let (Some(names),Some(device))=(unsafe{names.as_ref()},unsafe{device.as_ref()}) else {return std::ptr::null_mut()};
+    let mut kept=names.0.lock().unwrap_or_else(|e|e.into_inner());
+    if kept.is_none() {*kept=fetch(device,2200).map(|list|(Instant::now(),list));}
+    let Some((_,list))=kept.as_ref() else {return std::ptr::null_mut()};
+    let mut seen=std::collections::HashSet::new();
+    let mut out=Vec::new();
+    for item in list {
+        if !item.display.contains('\n') && seen.insert(item.lower.clone()) {
+            out.push(item.display.as_str());
+        }
+    }
+    c_string(out.join("\n"))
 }

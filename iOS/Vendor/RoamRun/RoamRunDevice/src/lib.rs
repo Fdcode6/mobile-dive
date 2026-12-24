@@ -1424,10 +1424,14 @@ fn drag_steps(from: (u16, u16), to: (u16, u16), samples: u32, every: u64) -> Vec
     let samples = samples.max(1);
     // Finish vertical scrolling with the finger at rest. A constant-speed
     // release is a flick in UIScrollView. Keep horizontal paging unchanged.
+    // Swipes starting right on a physical screen bezel edge (0 or u16::MAX) with dense
+    // sampling (>= 24 frames) use smoothstep ease-in/out so the first frames dwell inside
+    // iOS UIScreenEdgePanGestureRecognizer's edge band across any orientation or screen size.
     let scroll = from.1.abs_diff(to.1) > from.0.abs_diff(to.0);
+    let edge_in = samples >= 24 && (from.0 == 0 || from.0 == u16::MAX || from.1 == 0 || from.1 == u16::MAX);
     let along = |a: u16, b: u16, i: u32| {
         let t = i as f64 / samples as f64;
-        let fraction = if scroll { t + t * t - t * t * t } else { t };
+        let fraction = if edge_in { t * t * (3.0 - 2.0 * t) } else if scroll { t + t * t - t * t * t } else { t };
         (a as f64 + (b as f64 - a as f64) * fraction).round() as u16
     };
     let mut steps = Vec::with_capacity(samples as usize * 2 + 14);

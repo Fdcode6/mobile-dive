@@ -371,6 +371,13 @@ import AVFAudio
                 try check(id)
                 guard app.applicationState == .active else {throw CancellationError()}
                 if test {
+                    if let live = self.driver {
+                        await InstalledAppCatalog.shared.refresh(timeout: .milliseconds(1400), current: {
+                            self.ticket == id && self.driver === live
+                        }, read: { await live.installedLabels() })
+                    }
+                    try check(id)
+                    guard app.applicationState == .active else { throw CancellationError() }
                     if prepare {FlightAssets.discard()} // iOS has the image now.
                     checked=true;readyForLogin=true
                     if resume && signedIn {resume=false;follow = .start}
@@ -379,13 +386,13 @@ import AVFAudio
                     guard signedIn else {throw CancellationError()}
                     // While the owner chooses what to share, so that the first
                     // tap and the first app to open don't wait.
-                    let ready=opener.driver
+                    guard let ready=self.driver else {throw CancellationError()}
                     var pose=await ready.readPose()
                     if pose==nil {pose=await ready.readPose()}
                     if let pose,pose.folds {path.fact("Screens",pose.note)}
                     try check(id)
                     if app.applicationState != .active {try await waitActive(id,limit:6)}
-                    Task {await ready.prepare()}
+                    self.prepare(ready, id: id)
                     path.mark("picker")
                     present(id)
                 }
@@ -621,6 +628,17 @@ import AVFAudio
         if let glide=e as? GlideError {return glide.account ? .account(glide.message,at:brain.account) : .service(glide.message,by:serviceName)}
         let code=e as NSError
         return .service("Couldn’t reach \(hostName).",by:serviceName).traced("\(code.domain) \(code.code)")
+    }
+    private func prepare(_ control: FlightDriver, id: UUID) {
+        let catalog = InstalledAppCatalog.shared
+        Task { [weak self] in
+            await catalog.refresh(current: { [weak self] in
+                self?.ticket == id && self?.driver === control
+            }, read: {
+                await control.prepare()
+                return await control.installedLabels()
+            })
+        }
     }
     private func check(_ id:UUID)throws {
         try Task.checkCancellation()
@@ -1285,7 +1303,7 @@ extension FlightLive {
         guard state == .ready else {
             throw state.fault(afterInstall:false) ?? FlightFault.session("请先打开「小白助手」完成设备控制组件准备。")
         }
-        Task {await control.prepare()}
+        prepare(control, id: id)
         if let pose=await pose,pose.folds {
             try checkControl(id)
             capture?.follow(pose)

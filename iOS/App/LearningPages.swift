@@ -3,298 +3,11 @@ import SwiftUI
 import UIKit
 #endif
 
-/// 「小白经验本」界面：查看、筛选、置顶、手动亲授、删除与导出小白自动沉淀的手机操作经验。
-struct ExperienceBookPage: View {
-    let close: () -> Void
-    @ObservedObject private var store = ExperienceStore.shared
-    @AppStorage(ExperienceStore.autoLearnKey) private var autoLearn = true
-    @State private var filter: DeviceFormFactor? = nil
-    @State private var showAdd = false
-    @State private var newScope = ""
-    @State private var newTrigger = ""
-    @State private var newLesson = ""
-    @State private var newForm: DeviceFormFactor = .universal
-    @State private var confirmClear = false
-
-    private var filtered: [ExperienceItem] {
-        guard let filter else { return store.items }
-        return store.items.filter { $0.formFactor == filter }
-    }
-
-    var body: some View {
-        FlightPage(title: "小白经验本", close: close) {
-            FlightSection(
-                title: "自动学习设置",
-                footer: "开启后，每当任务遇到试错脱困、守卫纠偏或你中途口头提醒时，小白会在任务结束后的后台自动复盘沉淀经验（0 前台延迟）；若某条经验连续命中仍失败会自动淘汰。"
-            ) {
-                Switch(
-                    title: "自动学习与沉淀",
-                    note: autoLearn ? "已开启 · 越用越熟悉你的手机和 App" : "已暂停 · 仍会使用已有经验",
-                    icon: "brain.head.profile",
-                    hue: .lilac,
-                    on: $autoLearn
-                )
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showAdd.toggle() }
-                } label: {
-                    FlightRow(
-                        title: "亲授一条经验",
-                        note: "手动写下习惯或避坑方法（最高优先级，不会被 AI 覆盖）",
-                        icon: showAdd ? "minus.circle.fill" : "plus.circle.fill",
-                        hue: .sky
-                    )
-                }
-                .buttonStyle(RowButton())
-            }
-
-            if showAdd {
-                FlightSection(title: "新增机主亲授经验") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            TextField("场景/App（如 通知中心、QQ邮箱）", text: $newScope)
-                                .font(.subheadline)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(FlightPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        TextField("触发场景（如 清理单条通知）", text: $newTrigger)
-                            .font(.subheadline)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(FlightPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        TextField("具体经验要点（如 卡片文字偏中右短距离左滑，避开外侧空白）", text: $newLesson, axis: .vertical)
-                            .font(.subheadline)
-                            .lineLimit(2...4)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(FlightPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        HStack(spacing: 8) {
-                            Text("适用形态")
-                                .font(.caption)
-                                .foregroundStyle(FlightPalette.detail)
-                            ForEach(DeviceFormFactor.allCases) { form in
-                                let picked = newForm == form
-                                Button {
-                                    newForm = form
-                                } label: {
-                                    Text(form.label)
-                                        .font(.caption.weight(picked ? .semibold : .regular))
-                                        .foregroundStyle(picked ? FlightPalette.action : FlightPalette.ink)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(picked ? FlightPalette.actionSoft : FlightPalette.surface, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Spacer(minLength: 0)
-                        }
-
-                        HStack {
-                            Spacer()
-                            Button("取消") {
-                                withAnimation { showAdd = false }
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(FlightPalette.detail)
-                            .padding(.trailing, 8)
-
-                            Button("保存经验") {
-                                let lessonTrim = newLesson.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !lessonTrim.isEmpty else { return }
-                                store.upsert(
-                                    scope: newScope.isEmpty ? "通用" : newScope,
-                                    formFactor: newForm,
-                                    trigger: newTrigger.isEmpty ? "操作要点" : newTrigger,
-                                    lesson: lessonTrim,
-                                    source: .userTaught,
-                                    pinned: true
-                                )
-                                newScope = ""
-                                newTrigger = ""
-                                newLesson = ""
-                                newForm = .universal
-                                withAnimation { showAdd = false }
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(FlightPalette.action, in: Capsule())
-                            .disabled(newLesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(14)
-                }
-            }
-
-            // 形态筛选条
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    filterChip(title: "全部 (\(store.items.count))", target: nil)
-                    ForEach(DeviceFormFactor.allCases) { form in
-                        let cnt = store.items.filter { $0.formFactor == form }.count
-                        filterChip(title: "\(form.label) (\(cnt))", target: form)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-
-            if filtered.isEmpty {
-                FlightSection(title: "已沉淀经验") {
-                    VStack(spacing: 8) {
-                        Image(systemName: "sparkles.rectangle.stack")
-                            .font(.title2)
-                            .foregroundStyle(FlightPalette.quiet)
-                        Text(store.items.isEmpty ? "还没有沉淀经验" : "当前筛选下暂无经验")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(FlightPalette.ink)
-                        Text("正常使用小白操控手机，只要遇到一次试错脱困、纠偏或你口头教它，就会自动在这里沉淀出可复用的经验卡片。")
-                            .font(.caption)
-                            .foregroundStyle(FlightPalette.detail)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 22)
-                    .padding(.horizontal, 16)
-                }
-            } else {
-                FlightSection(title: "已沉淀经验（\(filtered.count) 条）") {
-                    ForEach(filtered) { item in
-                        ExperienceCardRow(
-                            item: item,
-                            onPin: { store.togglePin(item.id) },
-                            onDelete: { store.delete(item.id) }
-                        )
-                    }
-                }
-            }
-
-            if !store.items.isEmpty {
-                FlightSection(title: "管理经验本") {
-                    ShareLink(item: store.exportText()) {
-                        FlightRow(title: "导出经验本", note: "以纯文本分享或备份全部 \(store.items.count) 条经验", icon: "square.and.arrow.up", hue: .sky) { RowArrow() }
-                    }
-                    .buttonStyle(RowButton())
-
-                    Button { confirmClear = true } label: {
-                        FlightRow(title: "清空全部经验", note: "重置为初始空白状态", icon: "trash", hue: .rose)
-                    }
-                    .buttonStyle(RowButton())
-                    .alert("确定清空全部 \(store.items.count) 条经验？", isPresented: $confirmClear) {
-                        Button("清空", role: .destructive) { store.clearAll() }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text("清空后小白将重新从零开始学习沉淀，不影响配对和个人偏好记忆。")
-                    }
-                }
-            }
-        }
-    }
-
-    private func filterChip(title: String, target: DeviceFormFactor?) -> some View {
-        let selected = filter == target
-        return Button {
-            filter = target
-        } label: {
-            Text(title)
-                .font(.caption.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? FlightPalette.action : FlightPalette.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(selected ? FlightPalette.actionSoft : FlightPalette.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(selected ? FlightPalette.action.opacity(0.4) : FlightPalette.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct ExperienceCardRow: View {
-    let item: ExperienceItem
-    let onPin: () -> Void
-    let onDelete: () -> Void
-
-    private var sourceColor: (fg: Color, bg: Color) {
-        switch item.source {
-        case .userTaught: return (FlightPalette.action, FlightPalette.actionSoft)
-        case .recovered: return (FlightPalette.sea, FlightPalette.seaSoft)
-        case .pitfall: return (FlightPalette.warn, FlightPalette.warnSoft)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(item.scope)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(FlightPalette.ink)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(FlightPalette.surfaceSoft, in: Capsule())
-
-                Text(item.formFactor.label)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(FlightPalette.detail)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(FlightPalette.surface, in: Capsule())
-
-                Text(item.source.label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(sourceColor.fg)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(sourceColor.bg, in: Capsule())
-
-                Spacer(minLength: 4)
-
-                Button(action: onPin) {
-                    Image(systemName: item.pinned ? "pin.fill" : "pin")
-                        .font(.caption)
-                        .foregroundStyle(item.pinned ? FlightPalette.action : FlightPalette.quiet)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(FlightPalette.quiet)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Text(item.trigger)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(FlightPalette.ink)
-
-            Text(item.lesson)
-                .font(.footnote)
-                .foregroundStyle(FlightPalette.detail)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 12) {
-                Text("命中成功 \(item.hits) 次 · 失误 \(item.misses) 次")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(FlightPalette.quiet)
-                Spacer()
-                Text(item.updatedAt, format: .dateTime.month().day().hour().minute())
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(FlightPalette.quiet)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-    }
-}
-
-/// 「执行与排查日志」界面：按任务轮次完整展示命中经验、任务简报、每步坐标/思考/画面变化/守卫提醒与复盘结果。
+/// 「执行与排查日志」界面：按任务轮次完整展示任务简报、每步坐标/思考/画面变化、守卫提醒与最终交付。
 struct ExecutionLogPage: View {
     enum Filter: String, CaseIterable, Identifiable {
         case all = "全部"
         case issues = "异常/止损"
-        case reflected = "含复盘"
         var id: String { rawValue }
     }
 
@@ -312,11 +25,6 @@ struct ExecutionLogPage: View {
         case .issues:
             return store.runs.filter { run in
                 run.status == .closeout || run.status == .failed || run.steps.contains { !$0.ok || !$0.warnings.isEmpty || $0.screenChanged == false }
-            }
-        case .reflected:
-            return store.runs.filter { run in
-                if let note = run.reflectionNote { return note.contains("沉淀") || note.contains("更新") }
-                return false
             }
         }
     }
@@ -372,7 +80,7 @@ struct ExecutionLogPage: View {
                         Text(store.runs.isEmpty ? "暂无执行日志" : "当前筛选下没有匹配记录")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(FlightPalette.ink)
-                        Text("每次给小白下达多步语音或文字指令后，都会在这里完整记录：命中的历史经验、任务简报、每一步精确坐标与思考、画面是否变化、守卫告警以及后台自学习复盘结果。")
+                        Text("每次给小白下达多步语音或文字指令后，都会在这里完整记录：任务简报、每一步精确坐标与思考、画面是否变化以及守卫告警，方便回看排查。")
                             .font(.caption)
                             .foregroundStyle(FlightPalette.detail)
                             .multilineTextAlignment(.center)
@@ -478,13 +186,6 @@ private struct ExecutionLogRunCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(FlightPalette.ink)
                         .multilineTextAlignment(.leading)
-
-                    if !expanded, let reflection = run.reflectionNote, reflection.contains("沉淀") || reflection.contains("更新") {
-                        Text("🧠 \(reflection)")
-                            .font(.caption)
-                            .foregroundStyle(FlightPalette.action)
-                            .lineLimit(1)
-                    }
                 }
                 .padding(14)
                 .contentShape(Rectangle())
@@ -517,18 +218,6 @@ private struct ExecutionLogRunCard: View {
                             Text(run.steers.joined(separator: "；"))
                                 .font(.caption)
                                 .foregroundStyle(FlightPalette.ink)
-                        }
-                    }
-
-                    if !run.retrievedExperiences.isEmpty {
-                        logBlock(title: "命中历史经验（\(run.retrievedExperiences.count) 条）", tint: FlightPalette.sea, bg: FlightPalette.seaSoft) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(run.retrievedExperiences.enumerated()), id: \.offset) { _, line in
-                                    Text("• \(line)")
-                                        .font(.caption)
-                                        .foregroundStyle(FlightPalette.ink)
-                                }
-                            }
                         }
                     }
 
@@ -614,15 +303,6 @@ private struct ExecutionLogRunCard: View {
                     if !run.finalReply.isEmpty {
                         logBlock(title: "最终回复", tint: FlightPalette.ink, bg: FlightPalette.surface) {
                             Text(run.finalReply)
-                                .font(.caption)
-                                .foregroundStyle(FlightPalette.ink)
-                                .textSelection(.enabled)
-                        }
-                    }
-
-                    if let reflection = run.reflectionNote, !reflection.isEmpty {
-                        logBlock(title: "后台自学习复盘", tint: FlightPalette.action, bg: FlightPalette.actionSoft) {
-                            Text(reflection)
                                 .font(.caption)
                                 .foregroundStyle(FlightPalette.ink)
                                 .textSelection(.enabled)

@@ -29,9 +29,79 @@ enum VoiceTriggerChoice {
         }
     }
 
+    /// 说话停顿与断句宽容度设置：控制豆包云端 VAD 判停窗口及本地“未说完句尾”智能续接等待时长。
+    enum SpeechPause: String, CaseIterable, Identifiable, Sendable {
+        case compact
+        case relaxed
+        case long
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .compact: return "紧凑"
+            case .relaxed: return "从容（推荐）"
+            case .long: return "超长"
+            }
+        }
+
+        var shortTitle: String {
+            switch self {
+            case .compact: return "紧凑"
+            case .relaxed: return "从容"
+            case .long: return "超长"
+            }
+        }
+
+        var note: String {
+            switch self {
+            case .compact: return "说完约 0.9 秒即执行，适合干脆短指令"
+            case .relaxed: return "说完约 1.2 秒响应；停在半截词尾自动多等至 ~2 秒续接"
+            case .long: return "边想边说容忍约 2.0~3.1 秒，从容组织长指令不抢话"
+            }
+        }
+
+        /// 豆包流式 ASR 云端静音判停窗口（毫秒）。
+        var endWindowMs: Int {
+            switch self {
+            case .compact: return 700
+            case .relaxed: return 950
+            case .long: return 1400
+            }
+        }
+
+        /// 豆包流式 ASR 强制切语音时长（毫秒）。
+        var forceToSpeechMs: Int {
+            switch self {
+            case .compact: return 600
+            case .relaxed: return 800
+            case .long: return 1100
+            }
+        }
+
+        /// 本地收到云端定稿后的常规句尾续接窗口（秒）：既能接住 ~200ms 内的云端二遍英文精修包，又不拖慢完整句响应。
+        var completeHoldSeconds: Double {
+            switch self {
+            case .compact: return 0.20
+            case .relaxed: return 0.28
+            case .long: return 0.55
+            }
+        }
+
+        /// 本地检测到句尾停在“看一下我的 / 然后 / 输入 / 发给”等未完悬空词时的延长续接窗口（秒）。
+        var incompleteHoldSeconds: Double {
+            switch self {
+            case .compact: return 0.75
+            case .relaxed: return 1.05
+            case .long: return 1.65
+            }
+        }
+    }
+
     static let modeKey = "xiaobai.voiceTriggerMode.v2"
     static let wakeWordKey = "xiaobai.wakeWord"
     static let chimeKey = "xiaobai.chimeEnabled"
+    static let speechPauseKey = "xiaobai.speechPause"
     static let defaultWakeWord = "小白"
     static let followUpSeconds: Double = 12.0
     static let wakePromptSeconds: Double = 12.0
@@ -75,6 +145,17 @@ enum VoiceTriggerChoice {
         set { UserDefaults.standard.set(newValue, forKey: chimeKey) }
     }
 
+    static var speechPause: SpeechPause {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: speechPauseKey),
+                  let parsed = SpeechPause(rawValue: raw) else { return .relaxed }
+            return parsed
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: speechPauseKey)
+        }
+    }
+
     /// 清洗自定义唤醒词：去首尾空白与标点，至少 2 个有效字，最多 12 个字；不合法时回退「小白」。
     static func sanitize(_ raw: String) -> String {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,7 +171,7 @@ enum VoiceTriggerChoice {
         if active == "小白" {
             list.append("小白助手")
         }
-        list.append(contentsOf: ["\(active)停", "\(active)暂停", "停下", "暂停", "取消", "Telegram", "QQ邮箱", "京东", "微信"])
+        list.append(contentsOf: ["\(active)停", "\(active)暂停", "停下", "暂停", "取消"])
         var seen = Set<String>()
         return list.filter { seen.insert($0).inserted }
     }
@@ -506,6 +587,74 @@ enum WakeWordMatcher {
             s.removeLast(suffix.count)
         }
         return s
+    }
+
+    /// 判断一句已定稿的语音指令在语法上是否明显停在半截（如“帮我打开我的微信，看一下我的”“打开微信然后”“输入”）。
+    static func looksIncompleteCommand(_ rawText: String) -> Bool {
+        var s = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = s.last, !(last.isLetter || last.isNumber) {
+            s.removeLast()
+        }
+        guard !s.isEmpty else { return false }
+        if classifyStop(s) != nil || isWakeOnlyRemainder(s) { return false }
+
+        // 1. 无论句子长短，停在这些词尾在中文语法上必然尚未说完（注意：不含“看一下/看看/查一下”，因为“打开XX看一下”是完整连动句！）
+        let danglingSuffixes: [String] = [
+            "我的", "你的", "他的", "她的", "它的",
+            "的", "地", "得", "把", "被", "给", "向", "往", "在", "从",
+            "和", "跟", "与", "或", "或者", "以及",
+            "然后", "接着", "并且", "而且", "顺便", "还有", "再", "再帮我", "然后再",
+            "帮我", "请帮我", "麻烦", "麻烦你", "麻烦帮我", "我想", "我要", "帮我把",
+            "切换到", "切到", "滑到", "拖到",
+            "输入", "填写", "发给", "发送给", "发消息给", "发微信说", "发消息说",
+            "对他说", "跟他说", "打电话给", "拨打", "告诉", "说",
+        ]
+        for suffix in danglingSuffixes where s.hasSuffix(suffix) {
+            return true
+        }
+
+        // 2. 及物动作词仅在前面还没有任何宾语/主题（如只说了“帮我打开”“帮我看一下”“搜索”）时才算未说完；
+        //    若前面已有宾语（如“帮我打开 Telegram 看一下”“我喜欢吃川菜，帮我找一下”），属于完整句，立即按常规速度响应！
+        var core = s
+        for prefix in ["请帮我", "麻烦帮我", "麻烦你", "帮我", "麻烦", "请", "现在"] where core.hasPrefix(prefix) {
+            core = String(core.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let bareVerbs: Set<String> = [
+            "打开", "启动", "进入", "去打开", "去看看",
+            "看一下", "看看", "查一下", "查查", "找一下", "找找", "搜一下", "搜索", "查找",
+            "点击", "点一下", "长按", "清理", "删除", "删掉", "发送", "问一下", "问问",
+        ]
+        if bareVerbs.contains(core) {
+            return true
+        }
+        return false
+    }
+
+    /// 将因说话停顿被云端切成两段的语音自然拼接为一整句（自动消掉半截话末尾被 ASR 误补的句号）。
+    static func joinUtteranceSegments(_ first: String, _ second: String) -> String {
+        let a = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = second.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty else { return b }
+        guard !b.isEmpty else { return a }
+
+        let aIncomplete = looksIncompleteCommand(a)
+        var head = a
+        let terminalPunct: Set<Character> = ["。", "！", "？", ".", "!", "?", "，", ",", "、", "；", ";", "…"]
+        while let last = head.last, terminalPunct.contains(last) {
+            head.removeLast()
+        }
+        guard !head.isEmpty else { return b }
+
+        if aIncomplete {
+            if let lastChar = head.last, let firstChar = b.first,
+               lastChar.isASCII && (lastChar.isLetter || lastChar.isNumber),
+               firstChar.isASCII && (firstChar.isLetter || firstChar.isNumber) {
+                return "\(head) \(b)"
+            }
+            return head + b
+        } else {
+            return "\(head)，\(b)"
+        }
     }
 }
 

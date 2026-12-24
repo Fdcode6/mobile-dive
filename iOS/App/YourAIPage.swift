@@ -19,6 +19,56 @@ struct YourAIPage: View {
 
 private struct DoubaoSections: View {
     @Binding var setup: RouterSetup
+
+    private enum ThinkingChoice: String, CaseIterable, Identifiable {
+        case auto, low, medium, high
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .auto: return "自动"
+            case .low: return "轻度"
+            case .medium: return "中度"
+            case .high: return "深度"
+            }
+        }
+    }
+
+    private var thinkingBinding: Binding<ThinkingChoice> {
+        Binding(
+            get: {
+                switch setup.tuning.thinking {
+                case nil, .off, .minimal: return .auto
+                case .low: return .low
+                case .medium: return .medium
+                case .high: return .high
+                }
+            },
+            set: { next in
+                var t = setup.tuning
+                switch next {
+                case .auto: t.thinking = nil
+                case .low: t.thinking = .low
+                case .medium: t.thinking = .medium
+                case .high: t.thinking = .high
+                }
+                setup.tuning = t
+            }
+        )
+    }
+
+    private var thinkingDescription: String {
+        switch thinkingBinding.wrappedValue {
+        case .auto:
+            return "平时走极速档（minimal）追求最快响应；若守卫发现画面卡壳或反复兜圈，会临时自动抬升到轻度思考破局。"
+        case .low:
+            return "每一步都会先做简短视觉思考（low），比极速仅慢约 0.3~0.6 秒，显著减少认错页面和误点，日常推荐尝试。"
+        case .medium:
+            return "中等思考深度（medium），适合跨多个 App、多层菜单等复杂任务，响应速度略慢（2.2 Turbo 会自动映射为 high）。"
+        case .high:
+            return "最强深度推理（high），每步会仔细规划再动手，最稳但单步耗时和 Token 消耗明显更高。"
+        }
+    }
+
     var body: some View {
         FlightSection(title: "推理通道", footer: "高速仅调用 mobile-dive 专属接入点，不影响账号内其他项目；单价约为标准档 2 倍，触发限流自动降级回标准档。", inset: 18) {
             VStack(alignment: .leading, spacing: 10) {
@@ -33,6 +83,22 @@ private struct DoubaoSections: View {
                         ? "当前使用专属极速接入点：\(RouterModel.doubaoFastEndpoints[setup.hands.id] ?? "")"
                         : "当前所选模型暂未配置专属极速接入点，将自动回退标准档。")
                      : "当前显式使用标准档（service_tier: default），更省费用。")
+                    .font(.footnote)
+                    .foregroundStyle(FlightPalette.detail)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+        }
+        FlightSection(title: "思考深度", footer: "所有设置从下一次语音操控生效；思考深度越高，看图与判断越准，但每步等待时间也会相应增加。", inset: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("思考深度", selection: thinkingBinding) {
+                    ForEach(ThinkingChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("ai.doubao.thinking")
+                Text(thinkingDescription)
                     .font(.footnote)
                     .foregroundStyle(FlightPalette.detail)
             }

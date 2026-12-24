@@ -61,6 +61,7 @@ struct OperationGuard: Sendable {
     private var stateTrail = [Int]()
     private var currentStateID: Int? = nil
     private var stateActionDepartures = [String: Int]()
+    private var bouncedBackKeys = Set<String>()
     private var typedCounts = [String: Int]()
     private var midwayHalfWarned = false
     private var midwayLateWarned = false
@@ -82,8 +83,10 @@ struct OperationGuard: Sendable {
     }
 
     /// 每步工具执行完毕且等待画面稳定后调用，输出中文纠偏建议、红圈坐标和是否升档思考。
+    /// `actionBucket` 将手势按实际移动方向或点击分区细分，避免把同一页面上不同方向/不同位置的合理探索误判成重复死循环。
     mutating func recordStep(
         actionName: String,
+        actionBucket: String? = nil,
         tapPoint: CGPoint? = nil,
         typedText: String? = nil,
         toolSucceeded: Bool,
@@ -178,12 +181,19 @@ struct OperationGuard: Sendable {
 
         if let existingID = matchState(afterOutline) {
             afterID = existingID
-            isRevisit = true
-            visits = (stateVisits[existingID] ?? 1) + 1
-            stateVisits[existingID] = visits
-            if stateTrail.last != existingID {
-                stateTrail.append(existingID)
-                if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
+            // 仅当从其他页面离开后“又退回/跳回”该历史页面时才计为 revisit（同页面内按计算器、填表单、勾选开关的局部更新属于正常推进，不误报兜圈！）
+            if let beforeID, existingID != beforeID {
+                isRevisit = true
+                visits = (stateVisits[existingID] ?? 1) + 1
+                stateVisits[existingID] = visits
+                if stateTrail.last != existingID {
+                    stateTrail.append(existingID)
+                    if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
+                }
+            } else {
+                // 同页面局部更新（existingID == beforeID）：同步刷新基准轮廓，确保连续小改动累计后也能跟上最新画面
+                uniqueStates[existingID] = afterOutline
+                visits = stateVisits[existingID] ?? 1
             }
         } else {
             // 到达全新页面：正常进展
@@ -205,6 +215,11 @@ struct OperationGuard: Sendable {
                     guard parts.count == 2, let oldID = Int(parts[0]), oldID > 0 else { return nil }
                     return ("\(oldID - 1):\(parts[1])", val)
                 })
+                bouncedBackKeys = Set(bouncedBackKeys.compactMap { key in
+                    let parts = key.split(separator: ":", maxSplits: 1)
+                    guard parts.count == 2, let oldID = Int(parts[0]), oldID > 0 else { return nil }
+                    return "\(oldID - 1):\(parts[1])"
+                })
             }
             stateVisits[afterID] = 1
             stateTrail.append(afterID)
@@ -212,23 +227,37 @@ struct OperationGuard: Sendable {
         }
         currentStateID = afterID
 
-        // 同页面重复动作离开检测（即使跳往的页面每次像素不同——如实时相机取景——也能第 2 次立刻揪出！）
+        // 同页面重复同方向/同分区动作跳离并回弹检测（既能揪出实时相机取景等 A-X->B1-Y->A-X->B2 错误手势，又不会把列表内连续同方向删卡/滚动因粗轮廓偶发相似误判成回弹）
         if let beforeID, beforeID != afterID {
-            let key = "\(beforeID):\(actionName)"
-            let departCount = (stateActionDepartures[key] ?? 0) + 1
-            stateActionDepartures[key] = departCount
-            if departCount >= Self.bounceStopCount {
-                triggerBoost()
-                shouldCloseout = true
-                closeoutReason = "在同一页面反复执行 \(actionName) 导致来回跳离（已重复 \(departCount) 次）"
-                report.shouldCloseout = true
-                report.closeoutReason = closeoutReason
-                return report
-            } else if departCount >= Self.bounceWarnCount {
-                triggerBoost()
-                report.warnings.append(
-                    "你在同一页面已经第 \(departCount) 次执行 \(actionName) 后反复跳离并退回原页！说明刚才这个 \(actionName) 的起手位置、方向或方式本身触发了错误跳转，切勿再按同样姿势重复，请立刻换位置、缩小幅度或改用其他操作方式。"
-                )
+            let bucket = actionBucket ?? actionName
+            if isRevisit {
+                let prefix = "\(afterID):"
+                for existingKey in stateActionDepartures.keys where existingKey.hasPrefix(prefix) {
+                    let leaveBucket = String(existingKey.dropFirst(prefix.count))
+                    if leaveBucket != bucket {
+                        bouncedBackKeys.insert(existingKey)
+                    }
+                }
+            }
+            let key = "\(beforeID):\(bucket)"
+            if stateActionDepartures[key] == nil {
+                stateActionDepartures[key] = 1
+            } else if bouncedBackKeys.remove(key) != nil {
+                let departCount = (stateActionDepartures[key] ?? 1) + 1
+                stateActionDepartures[key] = departCount
+                if departCount >= Self.bounceStopCount {
+                    triggerBoost()
+                    shouldCloseout = true
+                    closeoutReason = "在同一页面反复执行相同方向的 \(actionName) 导致来回跳离（已重复 \(departCount) 次）"
+                    report.shouldCloseout = true
+                    report.closeoutReason = closeoutReason
+                    return report
+                } else if departCount >= Self.bounceWarnCount {
+                    triggerBoost()
+                    report.warnings.append(
+                        "你在同一页面已经第 \(departCount) 次以相同方向/区域执行 \(actionName) 后跳离并退回原页！说明刚才这个起手位置或方向触发了错误跳转，切勿再按同样姿势重复，请立刻换区域、改方向或换其他操作方式。"
+                    )
+                }
             }
         }
 
@@ -268,6 +297,7 @@ struct OperationGuard: Sendable {
         consecutiveFailures = 0
         lastMissedTap = nil
         stateActionDepartures.removeAll()
+        bouncedBackKeys.removeAll()
         shouldCloseout = false
         closeoutReason = nil
     }
@@ -328,6 +358,33 @@ struct OperationGuard: Sendable {
         let mx = Int((x * 1000).rounded())
         let my = Int((y * 1000).rounded())
         return "拦截：(\(mx), \(my)) 属于系统灵动岛/录屏胶囊区域（里面的向上箭头 ^ 不是回顶部按钮），点击会误切回小白助手。若要一键回到顶部，请改为点击目标列表正上方的 App 最顶边安全区（单栏 App 点左上偏中 x≈180, y≈18；分栏 App 点目标栏顶部 y≈18）；若无反应再调用 scroll(direction=\"up\", amount=\"page\")。"
+    }
+
+    /// 根据手势几何轨迹或点击区域生成通用分桶标识（不绑任何具体机型或 App，纯几何方位划分）。
+    static func geometricBucket(actionName: String, tapPoint: CGPoint? = nil, dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)? = nil, buttonName: String? = nil) -> String {
+        if let line = dragLine {
+            let dx = line.x2 - line.x1
+            let dy = line.y2 - line.y1
+            if abs(dy) >= abs(dx) {
+                let dir = dy >= 0 ? "down" : "up"
+                let zone = line.y1 <= 0.12 ? "top" : (line.y1 >= 0.78 ? "bottom" : "mid")
+                return "\(actionName):\(dir):\(zone)"
+            } else {
+                // 水平滑动按纵向高度三段（上/中/下）分桶，防止起手 x 在卡片右边框附近轻微波动（如 800 vs 820）被拆成两个桶漏报
+                let dir = dx >= 0 ? "right" : "left"
+                let vBand = line.y1 <= 0.25 ? "upper" : (line.y1 >= 0.75 ? "lower" : "middle")
+                return "\(actionName):\(dir):\(vBand)"
+            }
+        }
+        if actionName == "tap" || actionName == "long_press", let p = tapPoint {
+            let col = min(max(Int(p.x * 3), 0), 2)
+            let row = min(max(Int(p.y * 4), 0), 3)
+            return "\(actionName):\(col)x\(row)"
+        }
+        if actionName == "press", let btn = buttonName, !btn.isEmpty {
+            return "press:\(btn)"
+        }
+        return actionName
     }
 
     /// 检测轨迹末尾是否在 2~3 个页面之间来回兜圈（如 A B A B 为 period=2, rounds=2）。

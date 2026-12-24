@@ -176,6 +176,18 @@ final class FlightDriver:@unchecked Sendable {
             return id
         }
     }
+    /// 读取本机已安装桌面可见 App 的原始显示名列表（不含 Bundle ID 与路径），供本地语音热词筛选与近音关联使用。
+    func installedLabels() async -> [String]? {
+        await run(on:labels) { [self] in
+            guard !stopped, let device = link.device,
+                  let raw = flight_names_labels(names.list, device) else { return nil }
+            defer { rr_string_free(raw) }
+            guard let text = String(validatingCString: raw), !stopped else { return nil }
+            return text.split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+    }
     enum Delivery {case sent, changed, uncertain}
     // The only gesture allowed from inside Flight, before the live command
     // channel is armed. The caller has just verified sharing and owner focus.

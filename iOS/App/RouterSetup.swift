@@ -103,6 +103,28 @@ struct RouterSetup: Codable, Equatable, Sendable {
         self.hands = hands
         self.vendor = provider == .openRouter ? nil : provider
     }
+    /// 豆包当前思考深度档位（nil 表示自动：平时 minimal 极速，卡壳时守卫自动升至 low）。
+    var doubaoThinkingTitle: String {
+        switch tuning.thinking {
+        case nil: return "自动"
+        case .off, .minimal: return "极速"
+        case .low: return "轻度"
+        case .medium: return "中度"
+        case .high: return "深度"
+        }
+    }
+
+    /// 供顶部标签/设置摘要展示的简短思考后缀（自动模式不额外占字数）。
+    var doubaoThinkingBadge: String? {
+        switch tuning.thinking {
+        case nil: return nil
+        case .off, .minimal: return "极速思考"
+        case .low: return "轻度思考"
+        case .medium: return "中度思考"
+        case .high: return "深度思考"
+        }
+    }
+
     /// How many of the settings under Advanced its owner has changed.
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
@@ -125,9 +147,22 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 body["reasoning_effort"] = effort
             }
             if let thinking = tuning.thinking {
-                let effort = thinking == .off ? "none" : thinking.rawValue
+                let usesNoneScale = hands.id == "doubao-seed-2-2-turbo-261215"
+                let effort: String
+                switch thinking {
+                case .off, .minimal:
+                    effort = usesNoneScale ? "none" : "minimal"
+                case .low:
+                    effort = "low"
+                    body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
+                case .medium:
+                    effort = usesNoneScale ? "high" : "medium"
+                    body["max_tokens"] = 8000
+                case .high:
+                    effort = "high"
+                    body["max_tokens"] = 8000
+                }
                 body["reasoning_effort"] = effort
-                if [.medium, .high].contains(thinking) { body["max_tokens"] = 8000 }
             } else if boostThinking {
                 // 用户未手动锁死思考档位时，卡壳破局窗口临时从 minimal 抬升至 low
                 let current = body["reasoning_effort"] as? String ?? "minimal"
