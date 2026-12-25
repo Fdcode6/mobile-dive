@@ -120,6 +120,7 @@ import AVFAudio
     private var knownPhase="idle"
     init(){
         signedIn=connected
+        controls.syncIfOutOfDate()
         desk.onChoice={ [weak self] id,yes in self?.choose(id,yes) }
         desk.onReply={ [weak self] words in self?.reply(words) }
         desk.onPause={ [weak self] in self?.pause() }
@@ -140,6 +141,7 @@ import AVFAudio
     func foreground(){
         // The owner may be here to answer. The call goes on until they stop it.
         if phase == .live {voice.prepare()}
+        controls.syncIfOutOfDate()
         guard phase == .idle,!signingIn else {return}
         account.restoreIfNeeded();signedIn=connected
         if let fault,fault.awaitsReturn,!(fault == .panelOpen && tries>2) {again(fault)}
@@ -417,7 +419,10 @@ import AVFAudio
                     // tap and the first app to open don't wait.
                     guard let ready=self.driver else {throw CancellationError()}
                     var pose=await ready.readPose()
-                    if pose==nil {pose=await ready.readPose()}
+                    for delay in [80,180] where pose==nil {
+                        try? await Task.sleep(for:.milliseconds(delay))
+                        pose=await ready.readPose()
+                    }
                     if let pose,pose.folds {path.fact("Screens",pose.note)}
                     try check(id)
                     if app.applicationState != .active {try await waitActive(id,limit:6)}
@@ -686,9 +691,10 @@ import AVFAudio
     private func present(_ id:UUID,fromControl:Bool=false){
         let service=dial(), sound=microphone
         sound.use(service.voice)
-        let rememberedPose = fromControl ? ScreenPose.remembered() : nil
+        let rememberedPose = ScreenPose.remembered()
+        if driver?.pose == nil { driver?.seedFallbackPose(rememberedPose) }
         let initialPose = (driver?.pose ?? rememberedPose).flatMap { $0.folds ? $0 : nil }
-        let screen=PhoneCapture(pose:initialPose,awaitsPose:fromControl && driver?.pose == nil && rememberedPose == nil){data in sound.push(data)}
+        let screen=PhoneCapture(pose:initialPose,awaitsPose:driver?.pose == nil && rememberedPose == nil){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
         if fromControl {
             screen.onPicker={ [weak self,weak service] in
@@ -1031,10 +1037,13 @@ import AVFAudio
     /// A phone with two screens can be folded, opened or turned at any time.
     /// Follow the lit screen, and drop what was meant for the other one.
     private func followFold(_ id:UUID,driver:FlightDriver) async {
-        guard let known=capture?.pose,known.folds,let next=await driver.readPose(),
-              ticket==id,self.driver===driver,next != known else {return}
+        let known=capture?.pose
+        guard known?.folds == true || driver.pose?.folds == true else {return}
+        guard let next=await driver.readPose(),ticket==id,self.driver===driver,next != known else {return}
         link?.fact("Screens",next.note)
-        link?.mark("fold",note:"using \(next.id) turned \(next.turn)")
+        if known != nil {
+            link?.mark("fold",note:"using \(next.id) turned \(next.turn)")
+        }
         let since=now
         capture?.follow(next)
         guard phase == .live else {return}
@@ -1243,18 +1252,40 @@ import AVFAudio
 
     static func press(_ target:CallDestination) async throws {
         let received=ProcessInfo.processInfo.systemUptime
-        guard target != .refresh, target == live.controls.state.action else {
-            if let closing = live.closing { await closing.value }
-            else { live.controls.publish() }
+        if target == .refresh {
+            if let closing = live.closing {
+                await awaitBounded(closing, milliseconds: 350)
+            }
+            live.controls.forceRefresh()
             return
         }
-        if target == .stop {
+        let isRunning = live.phase != .idle
+        let shouldStop = (target == .toggle) ? isRunning : (target == .stop)
+        if shouldStop {
+            guard isRunning else {
+                // 旧版状态图标残留缓存点击：刷新切换为新版恒定无状态开关。
+                live.controls.forceRefresh()
+                return
+            }
             _=CallRequest.shared.take()
             live.stop()
-            await live.closing?.value
+            live.controls.forceRefresh()
+            if let closing = live.closing {
+                await awaitBounded(closing, milliseconds: 450)
+            }
             return
         }
-        guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing else {return}
+        guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing else {
+            if isRunning {
+                _=CallRequest.shared.take()
+                live.stop()
+                live.controls.forceRefresh()
+                if let closing = live.closing {
+                    await awaitBounded(closing, milliseconds: 450)
+                }
+            }
+            return
+        }
         guard UIApplication.shared.applicationState == .background else {
             CallRequest.shared.ask(.start)
             return
@@ -1266,14 +1297,22 @@ import AVFAudio
         try await live.startFromControl(received:received)
     }
 
+    private static func awaitBounded(_ task: Task<Void, Never>, milliseconds: Int) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await task.value }
+            group.addTask { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
+
     /// 操作按钮、快捷指令或 Siri 一键触发：在后台且配置齐全时原地启停（返回 true）；否则返回 false 由调用方拉起前台。
     static func toggle() async throws -> Bool {
-        let next=live.controls.state.action
-        if next == .start {
-            guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing,missing == nil,
+        if live.phase == .idle {
+            guard !live.signingIn,!setup.busy,!setup.pairing,missing == nil,
                   UIApplication.shared.applicationState == .background else {return false}
         }
-        try await press(next)
+        try await press(.toggle)
         return true
     }
 
@@ -1367,9 +1406,11 @@ extension FlightLive {
         guard state == .ready else {
             throw state.fault(afterInstall:false) ?? FlightFault.session("请先打开「小白助手」完成设备控制组件准备。")
         }
-        prepare(control, id: id)
         var resolvedPose=await firstPose
-        if resolvedPose == nil {resolvedPose=await control.readPose(budget:2000)}
+        for delay in [0,120,260] where resolvedPose == nil {
+            if delay > 0 {try? await Task.sleep(for:.milliseconds(delay))}
+            resolvedPose=await control.readPose(budget:2000)
+        }
         if let resolvedPose {
             try checkControl(id)
             await capture?.applyResolvedPose(resolvedPose)
@@ -1378,13 +1419,21 @@ extension FlightLive {
                 path.fact("Screens",resolvedPose.note)
             }
         }
+        // 等 readPose 先把当前亮屏 uniqueId 写入 link.shown 后再启动 flight_warm，彻底消除两路抢锁与 HID 查屏流超时打断
+        prepare(control, id: id)
         _=try await controlFront(id)
         frontGate=ControlFrontGate()
         frontWatch=Task { [weak self] in
+            var foldTick=0
             do {
                 while !Task.isCancelled {
                     guard let self,self.ticket==id else {return}
                     _=try await self.sampleFront(id,driver:control)
+                    foldTick+=1
+                    if foldTick >= 3 {
+                        foldTick=0
+                        await self.followFold(id,driver:control)
+                    }
                     try await Task.sleep(for:.milliseconds(100))
                 }
             } catch {

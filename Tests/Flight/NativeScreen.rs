@@ -44,6 +44,12 @@ mod screen_tests {
         for (turned, turn) in [("rot0", 0), ("rot90", 1), ("rot180", 2), ("rot270", 3), ("sideways", 0)] {
             assert_eq!(pose(&duo(true, turned)), Some(Pose { id: 2, width: 1878, height: 2670, turn, screens: 2 }), "{turned}");
         }
+        // Even if a wireless/virtual screen-sharing display appears first and active without nativeSize, integrated screen wins.
+        let mut virtual_first = others();
+        virtual_first[1].remove("nativeSize");
+        virtual_first.push(display(1, (1398.0, 2034.0), false, "rot0"));
+        virtual_first.push(display(2, (1878.0, 2670.0), true, "rot270"));
+        assert_eq!(pose(&said(virtual_first)), Some(Pose { id: 2, width: 1878, height: 2670, turn: 3, screens: 2 }));
     }
     #[test]
     fn other_phones_have_one_screen() {

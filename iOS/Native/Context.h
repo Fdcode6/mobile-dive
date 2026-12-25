@@ -39,6 +39,10 @@ char *flight_bring_back(FlightNames *, RRDevice *, int32_t pid);
 // Put UTF-8 text onto the phone's general pasteboard without sending Command-V.
 // Return buffer uses rr_string_free.
 char *flight_clipboard_copy(RRDevice *, const char *text);
+
+// Open a validated URL (https/http, shortcuts, maps, mailto) via CoreDevice launchapplication.
+// Return buffer uses rr_string_free.
+char *flight_open_url(RRDevice *, const char *url);
 #ifdef __cplusplus
 }
 #endif

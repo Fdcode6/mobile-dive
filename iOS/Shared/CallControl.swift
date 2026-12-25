@@ -4,10 +4,10 @@ import Security
 import WidgetKit
 
 enum CallDestination: String, AppEnum {
-    case start, stop, refresh
+    case toggle, start, stop, refresh
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "小白助手控制" }
     static var caseDisplayRepresentations: [Self: DisplayRepresentation] {
-        [.start: "启动小白助手", .stop: "停止小白助手", .refresh: "刷新状态"]
+        [.toggle: "启动或停止小白助手", .start: "启动小白助手", .stop: "停止小白助手", .refresh: "刷新状态"]
     }
 }
 
@@ -32,11 +32,11 @@ struct DiveControlIntent: AppIntent {
     static var isDiscoverable: Bool { false }
     @Parameter(title: "动作") var target: CallDestination
 
-    init() {}
+    init() { self.target = .toggle }
     init(_ target: CallDestination) { self.target = target }
 
     @MainActor func perform() async throws -> some IntentResult {
-        #if !DIVE_CONTROL_EXTENSION
+        #if os(iOS) && !DIVE_CONTROL_EXTENSION
         try await ControlHost.press(target)
         #endif
         return .result()
@@ -65,14 +65,14 @@ enum CallControl: String, Codable, Sendable {
         let phase: CallControl
         let time: Date
 
-        // 若进程异常终止，超时后自动回落为 idle，避免按钮长期卡在运行态。
+        // 若进程异常终止，超时后自动回落为 idle，避免按钮长期卡在运行态（正常通话每 60 秒无感续期一次）。
         func value(at now: Date) -> CallControl {
             let lifetime: TimeInterval
             switch phase {
             case .idle: return .idle
-            case .starting: lifetime = 180
+            case .starting: lifetime = 40
             case .live: lifetime = 90
-            case .stopping: lifetime = 15
+            case .stopping: lifetime = 10
             }
             return (0..<lifetime).contains(now.timeIntervalSince(time)) ? phase : .idle
         }
@@ -108,6 +108,11 @@ enum CallControl: String, Codable, Sendable {
     }
 
     #if !DIVE_CONTROL_EXTENSION
+    static func hasStoredPhase() -> Bool {
+        guard let query = key() else { return false }
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
     static func requestIdleRead() -> Bool {
         guard var query = key("awaiting-idle") else { return false }
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -150,31 +155,46 @@ enum CallControl: String, Codable, Sendable {
     private let requestIdleRead: () -> Bool
     private let idleWasRead: () -> Bool
     private let retry: () -> Void
+    private let hasStoredPhase: () -> Bool
     private let delays: [Duration]
+
+    nonisolated private static func defaultReload() {
+        #if os(iOS)
+        ControlCenter.shared.reloadControls(ofKind: CallControl.kind)
+        #endif
+    }
+
+    nonisolated private static func defaultRetry() {
+        #if os(iOS)
+        ControlCenter.shared.reloadAllControls()
+        #endif
+    }
 
     init(
         save: @escaping (CallControl) -> Bool = { $0.save() },
-        reload: @escaping () -> Void = { ControlCenter.shared.reloadControls(ofKind: CallControl.kind) },
+        reload: @escaping () -> Void = CallControlSync.defaultReload,
         requestIdleRead: @escaping () -> Bool = CallControl.requestIdleRead,
         idleWasRead: @escaping () -> Bool = CallControl.idleWasRead,
-        retry: @escaping () -> Void = { ControlCenter.shared.reloadAllControls() },
-        delays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)]
+        retry: @escaping () -> Void = CallControlSync.defaultRetry,
+        hasStoredPhase: @escaping () -> Bool = CallControl.hasStoredPhase,
+        delays: [Duration] = [.milliseconds(350), .milliseconds(900), .milliseconds(1800)]
     ) {
         self.save = save
         self.reload = reload
         self.requestIdleRead = requestIdleRead
         self.idleWasRead = idleWasRead
         self.retry = retry
+        self.hasStoredPhase = hasStoredPhase
         self.delays = delays
     }
 
     func update(_ phase: SoloPhase, checking: Bool) {
         let next: CallControl
         switch checking ? .idle : phase {
-        case .idle, .testing: next = .idle
+        // 一进入结束流程（.stopping）立即将 Keychain 清回 .idle 并刷新控制中心，避免先刷一次 .stopping 占掉系统 WidgetKit 后台刷新节流配额。
+        case .idle, .testing, .stopping: next = .idle
         case .waking, .sharing, .connecting: next = .starting
         case .live: next = .live
-        case .stopping: next = .stopping
         }
         guard next != state else { return }
         pending?.cancel()
@@ -182,6 +202,29 @@ enum CallControl: String, Codable, Sendable {
         awaitingIdle = false
         state = next
         publish(confirmIdle: next == .idle)
+    }
+
+    /// 冷启动、覆盖安装或回到前台时：若当前并未通话，但 Keychain 仍残留上次未清理的旧状态（如 ✕ / 停止图标），立即抹除并全量刷新控制中心。
+    func syncIfOutOfDate() {
+        guard state == .idle else {
+            publish()
+            return
+        }
+        guard hasStoredPhase() || !idleWasRead() else { return }
+        forceRefresh()
+    }
+
+    /// 控制中心按钮缓存与实际状态不一致时的单次点击强刷归位。
+    func forceRefresh() {
+        pending?.cancel()
+        pending = nil
+        _ = save(state)
+        if state == .idle { awaitingIdle = requestIdleRead() }
+        reload()
+        retry()
+        if state == .idle {
+            publish(confirmIdle: true)
+        }
     }
 
     func publish(confirmIdle: Bool = false, renewal: Bool = false) {

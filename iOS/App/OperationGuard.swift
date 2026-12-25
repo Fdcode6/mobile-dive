@@ -43,24 +43,22 @@ struct OperationGuard: Sendable {
 
     /// 同一列表/分栏内连续方向折返滚动（up↔down 或 left↔right）且无数据进展的提醒/叫停次数。
     static let scrollReversalWarn = 2
-    static let scrollReversalStop = 4
+    static let scrollReversalStop = 3
 
     /// 同一坐标邻域（<=4.8% 屏幕跨度）且落点局部像素无变化时的提醒/叫停次数（专治背景有动效但手指一直戳同一死区）。
     static let sameSpotTapWarn = 2
     static let sameSpotTapStop = 4
 
-    /// 触发卡壳后强制使用更高思考档位的步数（参考 Mika ModelRouter.TROUBLE_STEPS）。
-    static let troubleBoostSteps = 2
-
     /// 会改变屏幕状态的动作集合（reply/wait/confirm/ignore 等不计入“动作无效果”）。
     static let screenActionNames: Set<String> = [
-        "tap", "scroll", "drag", "long_press", "pinch", "type_text", "open_app", "press",
+        "tap", "scroll", "drag", "long_press", "pinch", "type_text", "open_app", "open_url", "press",
     ]
 
     let maxSteps: Int
     private(set) var unchangedCount = 0
     private(set) var consecutiveFailures = 0
-    private(set) var boostTurnsLeft = 0
+    /// 本轮一旦因折返、点偏、兜圈或重试触发轻度思考（low），即锁存保持至本轮结束（或长任务确认采集到新数据），避免多屏核验半途断电与 none↔low 反复切换破坏前缀 KV 缓存。
+    private(set) var boostLatched = false
     private(set) var lastMissedTap: CGPoint? = nil
     private(set) var shouldCloseout = false
     private(set) var closeoutReason: String? = nil
@@ -84,6 +82,7 @@ struct OperationGuard: Sendable {
     private var lastScroll: (axis: ScrollAxis, positive: Bool, crossCoord: Double)? = nil
     private(set) var sameSpotStaticTaps = 0
     private var lastStaticTapPoint: CGPoint? = nil
+    private var multiTapChainCount = 0
     private var recentViewports = [[UInt8]]()
     private var explored = [String: Int]()
     private var excursion: (parent: Int, detail: Int, fresh: Bool)?
@@ -121,16 +120,24 @@ struct OperationGuard: Sendable {
         var report = StepReport()
 
         func triggerBoost() {
-            boostTurnsLeft = max(boostTurnsLeft, Self.troubleBoostSteps)
+            boostLatched = true
             report.triggeredBoost = true
         }
 
         if confirmedRecord {
+            boostLatched = false
             scrollReversals = 0
             lastScroll = nil
             oscillatingScrolls = 0
             sameSpotStaticTaps = 0
             lastStaticTapPoint = nil
+        }
+
+        if actionBucket == "taps:chain", toolSucceeded {
+            multiTapChainCount += 1
+            if multiTapChainCount >= 2 {
+                triggerBoost()
+            }
         }
 
         // 1. 连续工具执行失败检测
@@ -144,7 +151,7 @@ struct OperationGuard: Sendable {
                 report.closeoutReason = closeoutReason
             } else if consecutiveFailures >= Self.failureWarn {
                 report.warnings.append(
-                    "已连续 \(consecutiveFailures) 次操作失败。请检查坐标或参数是否正确，尝试换一种操作方式，或直接向用户说明当前无法完成的原因。"
+                    "已连续 \(consecutiveFailures) 次操作失败，请核对坐标或参数，换一种操作方式，或用 reply 向机主说明当前情况。"
                 )
             }
         } else {
@@ -161,16 +168,16 @@ struct OperationGuard: Sendable {
                 if count >= 2 {
                     triggerBoost()
                     report.warnings.append(
-                        "你已经第 \(count) 次输入「\(raw)」了，原地重复输入相同内容不会得到新结果。请换一个关键词、尝试其他入口，或直接回复未找到。"
+                        "你已经第 \(count) 次输入「\(raw)」，重复输入相同内容不会产生新结果。建议换个关键词、尝试其他入口，或直接用 reply 如实汇报。"
                     )
                 }
             }
         } else if toolSucceeded {
-            if actionName == "open_app" {
+            if actionName == "open_app" || actionName == "open_url" {
                 keyboardLikelyVisible = false
             } else if actionName == "press",
                       let bucket = actionBucket,
-                      ["press:return", "press:home", "press:back", "press:app_switcher", "press:search"].contains(bucket) {
+                      ["press:return", "press:home", "press:back", "press:app_switcher", "press:search", "press:lock"].contains(bucket) {
                 keyboardLikelyVisible = false
             } else if actionName == "scroll", screenChanged {
                 keyboardLikelyVisible = false
@@ -204,7 +211,7 @@ struct OperationGuard: Sendable {
             report.missedTap = tapPoint
             if keyboardLikelyVisible, tapPoint.y >= 0.50 {
                 report.warnings.append(
-                    "当前刚完成文字输入，屏幕下半部很可能被输入法软键盘遮挡（或点在了键盘上）。若需提交搜索/发送请调用 press(button=\"return\") 或点键盘右下角确认键；若需查看被遮挡的下方列表项，请传入上半屏安全坐标 scroll(direction=\"down\", amount=\"half\", x=500, y=300) 滑动列表收起键盘，切勿盲点页面空白处！"
+                    "刚完成文字输入，屏幕下半部可能受软键盘遮挡。若需提交请调用 press(button=\"return\") 或点键盘右下角确认键；若需浏览下方列表，请传入上半屏坐标 scroll(direction=\"down\", amount=\"half\", x=500, y=300) 滑动列表收起键盘。"
                 )
             }
             if repeatedDeadSpotTap {
@@ -219,7 +226,7 @@ struct OperationGuard: Sendable {
                     let mx = Int((tapPoint.x * 1000).rounded())
                     let my = Int((tapPoint.y * 1000).rounded())
                     report.warnings.append(
-                        "你已连续 \(sameSpotStaticTaps) 次点击 (\(mx), \(my)) 附近，但该点击落点周围画面毫无变化（页面其他位置的微动只是计时器或背景动效，并非点击生效）。请查看图中红圈实际落点并直接采用【离线文字测距】给出的精确坐标，或改点弹窗外侧空白区/返回键，严禁再次点击同一坐标！"
+                        "已连续 \(sameSpotStaticTaps) 次点击 (\(mx), \(my)) 附近，但该落点周围画面毫无变化（其他区域的微动来自计时器或背景动效）。请参考图中红圈调整落点，或改用返回、点击弹窗外侧等方式推进。"
                     )
                 }
             }
@@ -244,14 +251,14 @@ struct OperationGuard: Sendable {
                 report.closeoutReason = closeoutReason
             } else if unchangedCount >= Self.noEffectWarn2 {
                 report.warnings.append(
-                    "已连续 \(unchangedCount) 次操作后画面毫无变化。不要继续在原地重试：请立刻改用搜索/返回上一页换入口；若确认界面已到底或无目标，直接向用户汇报已看到的结果。"
+                    "已连续 \(unchangedCount) 次操作后画面无变化。建议改用页面搜索、返回上一页换个入口，或直接向机主汇报目前已看到的信息。"
                 )
             } else if unchangedCount >= Self.noEffectWarn1 {
                 let extra = actionName == "scroll"
-                    ? "可能已经滑动到底部或滑错了分栏区域（大屏分栏请传入目标列表侧的 x 坐标）。"
-                    : "请检查是否点偏、元素不可点击，或被弹窗/遮罩挡住。"
+                    ? "可能已滑到尽头或需要传入目标分栏区域内的 x 坐标。"
+                    : "可参考红圈落点微调位置，或检查是否有弹窗遮挡。"
                 report.warnings.append(
-                    "连续 \(unchangedCount) 次操作后画面没有变化。\(extra)请换个位置、改用搜索或其他入口尝试。"
+                    "连续 \(unchangedCount) 次操作后画面无变化。\(extra)"
                 )
             }
             return report
@@ -271,6 +278,10 @@ struct OperationGuard: Sendable {
                        abs(prev.crossCoord - sample.crossCoord) <= 0.25 {
                         if prev.positive != sample.positive {
                             scrollReversals += 1
+                            // 首次反向折返（刚发现滑过边界往回核实）即静默唤醒轻度思考，不发警告干扰正常微调
+                            if scrollReversals == 1 {
+                                triggerBoost()
+                            }
                         }
                     } else {
                         scrollReversals = 0
@@ -300,7 +311,7 @@ struct OperationGuard: Sendable {
                     oscillatingScrolls += 1
                     if oscillatingScrolls >= 4 {
                         triggerBoost()
-                        report.warnings.append("滚动反复回到已看过的内容，请换用其他路径。")
+                        report.warnings.append("已滑回刚才看过的画面。若目标范围两头都已看过仍未出现你要找的标题或内容，直接调用 reply 如实告诉机主即可；若还需去别处查找再换入口。")
                     }
                     if oscillatingScrolls >= 6 {
                         shouldCloseout = true
@@ -321,7 +332,7 @@ struct OperationGuard: Sendable {
                 return report
             } else {
                 report.warnings.append(
-                    "你已在同一列表连续 \(scrollReversals) 次往返折返滚动。按时间或顺序排列的列表中，若目标区间的前一边界与后一边界已直接相邻（如更早日期与今天/纯时刻紧挨着），说明该区间本身没有任何记录！请立即停止来回空滚：若确认目标区间为空或不存在，直接调用 reply 如实汇报；否则请改用搜索框或换其他入口。"
+                    "已在同一列表连续 \(scrollReversals) 次往返折返滚动。在有序列表或分段流中，若已从目标区间的一侧边界连续浏览到另一侧边界且中间未出现目标分段或条目，说明该范围内没有任何记录，可直接调用 reply 如实告知；若仍需查找其他内容，建议改用搜索框或换其他入口。"
                 )
             }
         }
@@ -366,7 +377,7 @@ struct OperationGuard: Sendable {
         var exempt = scrolling && substantial && !reversalLoop
         if let previous, beforeID == previous.detail, afterID == previous.parent {
             exempt = previous.fresh
-        } else if actionName == "tap", toolSucceeded, let point = tapPoint, let beforeID, beforeID != afterID {
+        } else if actionName == "tap", actionBucket != "taps:chain", toolSucceeded, let point = tapPoint, let beforeID, beforeID != afterID {
             let slot = min(11, max(0, Int(point.y * 12))) * 6 + min(5, max(0, Int(point.x * 6)))
             let key = "\(beforeID):\(viewportEpoch):\(slot)"
             explored[key, default: 0] += 1
@@ -415,7 +426,7 @@ struct OperationGuard: Sendable {
                 } else if departCount >= Self.bounceWarnCount {
                     triggerBoost()
                     report.warnings.append(
-                        "你在同一页面已经第 \(departCount) 次以相同方向/区域执行 \(actionName) 后跳离并退回原页！说明刚才这个起手位置或方向触发了错误跳转，切勿再按同样姿势重复，请立刻换区域、改方向或换其他操作方式。"
+                        "在同一页面第 \(departCount) 次以相同方向/区域执行 \(actionName) 后跳离并退回原页，说明该起手位置或方向触发了其他跳转，建议调整起手区域或改用其他操作方式。"
                     )
                 }
             }
@@ -431,7 +442,7 @@ struct OperationGuard: Sendable {
                     report.closeoutReason = closeoutReason
                 } else {
                     report.warnings.append(
-                        "检测到你正在相同的 \(cycle.period) 个页面之间来回兜圈（已循环 \(cycle.rounds) 轮）。请立刻跳出循环，改用搜索或其他入口，或直接汇报目前已查到的结果。"
+                        "检测到正在相同的 \(cycle.period) 个页面之间来回兜圈（已循环 \(cycle.rounds) 轮），建议改用搜索框、换其他入口，或直接汇报目前已查到的结果。"
                     )
                 }
             } else if visits >= Self.sameStateStop {
@@ -443,7 +454,7 @@ struct OperationGuard: Sendable {
             } else if visits >= Self.sameStateWarn {
                 triggerBoost()
                 report.warnings.append(
-                    "你已第 \(visits) 次回到同一个页面。如果当前路径找不到目标，请立刻换一条入口，或直接告诉用户已查到的信息。"
+                    "已第 \(visits) 次回到同一页面，若当前路径未找到目标，建议换其他入口或直接汇报目前已查到的信息。"
                 )
             }
         }
@@ -464,22 +475,21 @@ struct OperationGuard: Sendable {
         lastScroll = nil
         sameSpotStaticTaps = 0
         lastStaticTapPoint = nil
+        multiTapChainCount = 0
         excursion = nil
         explored.removeAll()
         shouldCloseout = false
         closeoutReason = nil
     }
 
-    /// 本步请求模型前调用：若处于卡壳破局窗口，消耗 1 步并返回 true（将当前模型思考深度抬升至 low）。
+    /// 本步请求模型前调用：若已触发轻度思考锁存，保持返回 true（维持前缀 KV 缓存命中并保证跨多屏推理不断电）。
     mutating func consumeBoost() -> Bool {
-        guard boostTurnsLeft > 0 else { return false }
-        boostTurnsLeft -= 1
-        return true
+        boostLatched
     }
 
     func progressCheck(turn: Int) -> String? {
         guard turn > 0, turn.isMultiple(of: 20) else { return nil }
-        return "【中途自查】核对机主目标、已采集数据与当前位置。未完成时继续，不重复已核实的操作。"
+        return "【阶段自查】核对机主目标、已采集数据与当前位置，按需继续推进或完成交付。"
     }
 
     static func screensSimilar(_ a: [UInt8], _ b: [UInt8]) -> Bool {
@@ -512,7 +522,7 @@ struct OperationGuard: Sendable {
         guard hit else { return nil }
         let mx = Int((x * 1000).rounded())
         let my = Int((y * 1000).rounded())
-        return "拦截：(\(mx), \(my)) 属于系统灵动岛/录屏胶囊区域（里面的向上箭头 ^ 不是回顶部按钮），点击会误切回小白助手。若要一键回到顶部，请改为点击目标列表正上方的 App 最顶边安全区（单栏 App 点左上偏中 x≈180, y≈18；分栏 App 点目标栏顶部 y≈18）；若无反应再调用 scroll(direction=\"up\", amount=\"page\")。"
+        return "坐标 (\(mx), \(my)) 位于系统灵动岛/状态胶囊区域，点击会切离当前应用。若需回到列表顶部，请点击目标列表上方的应用顶边安全区（y≈18，避开灵动岛），或使用 scroll(direction=\"up\", amount=\"page\")。"
     }
 
     /// 根据手势几何轨迹或点击区域生成通用分桶标识（不绑任何具体机型或 App，纯几何方位划分）。

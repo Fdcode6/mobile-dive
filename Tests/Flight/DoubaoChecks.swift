@@ -2,6 +2,10 @@ import CoreGraphics
 import CoreText
 import Foundation
 
+#if !os(iOS)
+enum SoloPhase { case idle, waking, sharing, connecting, live, testing, stopping }
+#endif
+
 enum RouterVault { static func read() -> String? { nil } }
 
 @main enum DoubaoChecks {
@@ -158,7 +162,7 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "deepseek-v4-1-flash-261214", "all Doubao presets converge to DeepSeek V4.1 Flash")
         let defaultOpts = doubao.options(for: doubao.hands)
         precondition(defaultOpts["provider"] == nil && defaultOpts["usage"] == nil, "no openrouter fields")
-        precondition(defaultOpts["model"] as? String == "ep-20261224184304-b98kw" && defaultOpts["service_tier"] == nil && defaultOpts["reasoning_effort"] as? String == "none", "deepseek-v4-1-flash routes to dedicated endpoint with effort=none")
+        precondition(defaultOpts["model"] as? String == "ep-20261224184304-b98kw" && defaultOpts["service_tier"] == nil && defaultOpts["reasoning_effort"] as? String == "low" && (defaultOpts["max_tokens"] as? Int ?? 0) >= 2400, "deepseek-v4-1-flash routes to dedicated endpoint with constant effort=low")
 
         let enc = try JSONEncoder().encode(doubao)
         let dec = try JSONDecoder().decode(RouterSetup.self, from: enc)
@@ -195,29 +199,26 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("ascii mode still refuses CJK")
         }
 
-        // 11.5 First-principles Chinese manual, per-step thought tool schema & foldable split-pane scroll(x, y) support
+        // 11.5 Plain-Chinese universal manual (zero legalese tongue-twisters, zero app-specific overfitting, zero negative shouting), per-step thought tool schema & foldable split-pane scroll(x, y) support
         let cnPrompt = PhoneMove.manual(pixels: false, folds: true, chinese: true)
         precondition(
             cnPrompt.contains("小白助手")
-            && cnPrompt.contains("long_press")
-            && cnPrompt.contains("pinch")
-            && cnPrompt.contains("左右分栏")
+            && cnPrompt.contains("视觉正中心")
+            && cnPrompt.contains("屏幕 0 极边")
+            && cnPrompt.contains("多栏界面")
             && cnPrompt.contains("thought")
-            && cnPrompt.contains("验收单")
-            && cnPrompt.contains("一路办到底")
-            && cnPrompt.contains("Face ID")
-            && cnPrompt.contains("只报结果")
-            && cnPrompt.contains("刚进新页面别误返")
-            && cnPrompt.contains("上一帧参考画面")
-            && cnPrompt.contains("两极分明法则")
-            && cnPrompt.contains("水平正中心与垂直正中心")
-            && cnPrompt.contains("一律跳过所有实时活动卡")
-            && cnPrompt.contains("自身实时活动面板禁区")
+            && cnPrompt.contains("时间戳")
+            && cnPrompt.contains("历史小图")
             && cnPrompt.contains("原地顶替")
-            && cnPrompt.contains("整摞清理")
-            && cnPrompt.contains("直接一步清除卡片")
-            && cnPrompt.contains("空区间即停"),
-            "first-principles chinese foldable prompt"
+            && cnPrompt.contains("wait_for_owner")
+            && cnPrompt.contains("copy_text")
+            && cnPrompt.count < 1300
+            && !cnPrompt.contains("严禁")
+            && !cnPrompt.contains("绝不")
+            && !cnPrompt.contains("切勿")
+            && !cnPrompt.contains("微信")
+            && !cnPrompt.contains("钉钉"),
+            "concise plain-Chinese universal prompt free of legalese bloat, app-specific overfitting, and negative shouting"
         )
         precondition(RouterModel.doubaoTested.allSatisfy { $0.chains == true }, "all doubao models enable multi-tap chains")
         let cnTools = PhoneMove.tools(pixels: false, chains: true, chinese: true)
@@ -226,7 +227,7 @@ enum RouterVault { static func read() -> String? { nil } }
         let dragDesc = (cnTools.first { ($0["name"] as? String) == "drag" })?["description"] as? String ?? ""
         precondition(dragDesc.contains("拨动滚轮") && dragDesc.contains("水平与垂直正中心"), "drag tool teaches wheel dragging and dead-center card swipe")
         let scrollDesc = (cnTools.first { ($0["name"] as? String) == "scroll" })?["description"] as? String ?? ""
-        precondition(scrollDesc.contains("绝不能用来下拉系统通知栏"), "scroll tool prevents top-bar pull misuse")
+        precondition(scrollDesc.contains("在页面或列表内部翻动内容"), "scroll tool states clear positive scope")
         let confirmDesc = (cnTools.first { ($0["name"] as? String) == "confirm" })?["description"] as? String ?? ""
         precondition(confirmDesc.contains("提问请用 reply"), "confirm tool prevents open-question deadlock")
         let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
@@ -281,7 +282,7 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(r1.warnings.isEmpty && r1.missedTap == CGPoint(x: 0.4, y: 0.6) && !r1.triggeredBoost, "1st unchanged tap marks crosshair without warning")
         let r2 = guard1.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.42, y: 0.6), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
         precondition(!r2.warnings.isEmpty && r2.triggeredBoost && r2.missedTap == CGPoint(x: 0.42, y: 0.6), "2nd unchanged triggers warning + boost")
-        precondition(guard1.consumeBoost() && guard1.consumeBoost() && !guard1.consumeBoost(), "boost lasts exactly 2 steps")
+        precondition(guard1.consumeBoost() && guard1.consumeBoost() && guard1.consumeBoost() && guard1.consumeBoost(), "boost latches across multi-step verification without mid-run drop-off or KV-cache thrashing")
         for _ in 0..<3 { _ = guard1.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: false, afterOutline: frameA) }
         let r6 = guard1.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: false, afterOutline: frameA)
         precondition(r6.shouldCloseout && r6.closeoutReason != nil, "6 unchanged triggers closeout")
@@ -297,17 +298,23 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(dup1.warnings.isEmpty, "first input has no duplicate warning")
         let dup2 = guard2.recordStep(actionName: "type_text", typedText: "容声取暖器", toolSucceeded: true, screenChanged: true, afterOutline: frameC)
         precondition(dup2.warnings.contains { $0.contains("第 2 次输入") }, "repeated input warned")
-        precondition(guard2.progressCheck(turn: 13) == nil && guard2.progressCheck(turn: 20)?.contains("中途自查") == true)
+        precondition(guard2.progressCheck(turn: 13) == nil && guard2.progressCheck(turn: 20)?.contains("阶段自查") == true)
 
         // 14. UserMemory formatting & clipping
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
-        // 15. RouterSetup dynamic boostThinking & manual thinking level mapping on DeepSeek V4.1 Flash
+        // 15. RouterSetup constant low thinking by default (zero KV-cache break, never escalates to high automatically) & manual thinking level mapping on DeepSeek V4.1 Flash
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
-        precondition(calmOpts["reasoning_effort"] as? String == "none" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates deepseek-v4-1-flash none -> low")
+        precondition(
+            calmOpts["reasoning_effort"] as? String == "low"
+                && boostedOpts["reasoning_effort"] as? String == "low"
+                && (calmOpts["max_tokens"] as? Int ?? 0) >= 2400
+                && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400,
+            "default automatic mode keeps constant low thinking across normal and trouble steps without escalating to high"
+        )
         precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
         boostSetup.tuning.thinking = .minimal
         precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none", "minimal maps to none on DeepSeek V4.1 Flash")
@@ -394,27 +401,32 @@ enum RouterVault { static func read() -> String? { nil } }
         draftHist.discardUserDraft()
         precondition(draftHist.entries.isEmpty, "discardUserDraft removes stale draft bubble")
 
-        // 20. Calibrated 4-tier smart scroll (little / half ~70% / page ~100% / fast flick)
+        // 20. Calibrated 3-tier viewport-overlap smart scroll (half 48% screen ≈ 65% content viewport with 35% overlap / page 64% screen ≈ 88% content viewport / fast 78% flick)
         guard case .gestures(let hf) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half"}"#),
               hf.count == 1, case let .drag(_, h1, _, h2, halfDur) = hf[0] else {
             preconditionFailure("scroll half")
         }
-        precondition(abs(h1 - h2) >= 0.60 && halfDur >= 0.42, "default half scroll covers ~70%+ smoothly")
+        precondition((0.46...0.50).contains(abs(h1 - h2)) && halfDur >= 0.44, "default half scroll moves 48% screen (~65% content viewport) leaving ~35% clear overlap")
         guard case .gestures(let pg) = PhoneMove.read("scroll", #"{"direction":"down","amount":"page"}"#),
               pg.count == 1, case let .drag(_, p1, _, p2, pageDur) = pg[0] else {
             preconditionFailure("scroll page")
         }
-        precondition(abs(p1 - p2) >= 0.70 && pageDur >= 0.38, "page scroll advances ~1 full screen")
+        precondition((0.62...0.66).contains(abs(p1 - p2)) && pageDur >= 0.40, "page scroll moves 64% screen (~88% content viewport)")
         guard case .gestures(let fs) = PhoneMove.read("scroll", #"{"direction":"down","amount":"fast"}"#),
               fs.count == 1, case let .drag(_, f1, _, f2, fastDur) = fs[0] else {
             preconditionFailure("scroll fast")
         }
         precondition(abs(f1 - f2) >= 0.75 && fastDur <= 0.18, "fast scroll uses brisk flick for 2-3 screens")
+        // Verify "little" is removed from scroll tool schema and legacy "little" inputs safely coalesce to steady "half" scroll
+        let scrollAmountField = scrollProps?["amount"] as? [String: Any]
+        let scrollAmountEnum = scrollAmountField?["enum"] as? [String]
+        precondition(scrollAmountEnum == ["half", "page", "fast"], "scroll amount enum must only expose 3 crisp gears: \(String(describing: scrollAmountEnum))")
         guard case .gestures(let lt) = PhoneMove.read("scroll", #"{"direction":"down","amount":"little"}"#),
               lt.count == 1, case let .drag(_, l1, _, l2, litDur) = lt[0] else {
-            preconditionFailure("scroll little")
+            preconditionFailure("scroll legacy fallback to half")
         }
-        precondition(abs(l1 - l2) >= 0.20 && litDur >= 0.28, "little scroll nudges gently")
+        precondition((0.46...0.50).contains(abs(l1 - l2)) && litDur >= 0.44, "legacy little input coalesces cleanly to zero-inertia half scroll")
+        precondition(CallDestination.toggle.rawValue == "toggle" && DiveControlIntent().target == .toggle)
 
         // 21. Performance regression guard: 1,000 matchAnywhere calls on a 40-char sentence must finish in < 150ms (was >10s!)
         let perfSentence = "已经为你打开小红书并进入评论区，目前看到前十条热门评论都在讨论手办相关案例，请查收"
@@ -562,8 +574,13 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(volDown == [.volumeDown] && volDown.allSatisfy(FlightPolicy.supports), "volume_down")
         precondition(PhoneMove.instant("调大音量") == .volumeUp && PhoneMove.instant("声音小一点") == .volumeDown, "instant Chinese volume commands")
 
-        // 27. SpeechPause presets (shifted human-friendly intervals), incomplete-utterance detection & seamless multi-segment stitching
-        precondition(VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs == 1400 && VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds >= 0.70 && VoiceTriggerChoice.SpeechPause.relaxed.incompleteHoldSeconds > VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds, "relaxed speech pause gives ~2.15s complete / ~3.05s incomplete tolerance")
+        // 27. SpeechPause presets (fast complete-utterance turnaround + generous incomplete-utterance tolerance) & seamless multi-segment stitching
+        precondition(
+            VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs == 1350
+                && VoiceTriggerChoice.SpeechPause.relaxed.completeHoldSeconds <= 0.25
+                && VoiceTriggerChoice.SpeechPause.relaxed.incompleteHoldSeconds >= 1.45,
+            "relaxed speech pause gives ~1.5s crisp complete turnaround while preserving ~2.9s incomplete tolerance"
+        )
         precondition(VoiceTriggerChoice.SpeechPause.long.endWindowMs > VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.endWindowMs < VoiceTriggerChoice.SpeechPause.relaxed.endWindowMs && VoiceTriggerChoice.SpeechPause.compact.shortTitle == "标准", "3-tier speech pause ordering (标准 / 从容 / 超长)")
         precondition(WakeWordMatcher.looksIncompleteCommand("先帮我打开微信") && !WakeWordMatcher.looksIncompleteCommand("先打开微信再看一下朋友圈"), "leading '先...' without '再/然后' detected as incomplete first half")
         precondition(WakeWordMatcher.looksIncompleteCommand("帮我点一下那个"), "dangling demonstrative '那个' detected as incomplete")
@@ -736,13 +753,18 @@ enum RouterVault { static func read() -> String? { nil } }
         for text in ["不要继续之前的任务", "别读历史记录", "打开浏览器", "继续向下滚动", "打开上次的照片看看", "继续播放上次的视频"] {
             precondition(TaskIntent.classify(text) == .newTask)
         }
-        let tools = PhoneMove.tools(pixels: false, chinese: true)
+        let accountingTools = PhoneMove.tools(pixels: false, chinese: true, accounting: true)
+        let dailyTools = PhoneMove.tools(pixels: false, chinese: true, accounting: false)
         for name in ["tap", "scroll", "drag", "press", "open_app", "wait", "reply"] {
-            let tool = tools.first { $0["name"] as? String == name }!
+            let tool = accountingTools.first { $0["name"] as? String == name }!
             let params = tool["parameters"] as! [String: Any]
             let props = params["properties"] as! [String: Any]
             let required = params["required"] as! [String]
             precondition(props["records"] != nil && props["progress_note"] != nil && !required.contains("records") && !required.contains("progress_note"))
+
+            let dailyTool = dailyTools.first { $0["name"] as? String == name }!
+            let dailyProps = (dailyTool["parameters"] as! [String: Any])["properties"] as! [String: Any]
+            precondition(dailyProps["records"] == nil && dailyProps["progress_note"] == nil, "daily non-accounting tasks omit accounting schema noise")
         }
         var window = InteractionWindow()
         window.steer(["role":"user", "content":"只看昨天"])
@@ -1012,7 +1034,12 @@ enum RouterVault { static func read() -> String? { nil } }
               case let .drag(_, fullY1, _, fullY2, _) = fullDown[0] else {
             preconditionFailure("full-screen scroll")
         }
-        precondition(fullY1 >= 0.78 && fullY1 - fullY2 >= 0.55, "unobstructed half scroll still uses full ~62% screen stroke")
+        precondition(fullY1 >= 0.72 && (0.46...0.50).contains(fullY1 - fullY2), "unobstructed half scroll moves centered 48% screen stroke (0.74->0.26)")
+        guard case .gestures(let midListDown) = PhoneMove.read("scroll", #"{"direction":"down","amount":"half","x":380,"y":380}"#),
+              case let .drag(_, midY1, _, midY2, _) = midListDown[0] else {
+            preconditionFailure("mid-upper list scroll without keyboard")
+        }
+        precondition((0.46...0.50).contains(midY1 - midY2), "y=380 list scroll keeps full 48% half stroke without false keyboard shrink: \(midY1)->\(midY2)")
 
         // Bottom-edge Home Indicator protection (Gesture.staying) vs Top-edge system pull preservation
         let rawBottomDrag = Gesture.drag(0.5, 0.985, 0.5, 0.40, 0.40)
@@ -1221,7 +1248,14 @@ enum RouterVault { static func read() -> String? { nil } }
                 screenChanged: true,
                 afterOutline: distinctViewport(s)
             )
-            precondition(revGuard.scrollReversals == 1 && r.newViewport && r.warnings.isEmpty && !r.shouldCloseout, "single scroll reversal does not false-alarm")
+            precondition(
+                revGuard.scrollReversals == 1
+                    && r.newViewport
+                    && (s == 4 ? r.triggeredBoost : !r.triggeredBoost)
+                    && r.warnings.isEmpty
+                    && !r.shouldCloseout,
+                "first scroll reversal inflection point silently wakes low thinking without false-alarm warning"
+            )
         }
         // 2nd reversal (down -> up on same pane, even with distinct inertial pixels!) -> blocks newViewport, triggers boost + empty-interval warning
         let rev2 = revGuard.recordStep(
@@ -1239,7 +1273,7 @@ enum RouterVault { static func read() -> String? { nil } }
             && !rev2.shouldCloseout,
             "2nd scroll reversal blocks infinite budget extension and triggers boost + empty-interval warning"
         )
-        // 3rd reversal (up -> down) -> still warns, not closed out yet
+        // 3rd reversal (up -> down) -> hard safety-net closeout after boosted warning at 2nd reversal
         let rev3 = revGuard.recordStep(
             actionName: "scroll",
             dragLine: (0.65, 0.77, 0.65, 0.15),
@@ -1247,16 +1281,7 @@ enum RouterVault { static func read() -> String? { nil } }
             screenChanged: true,
             afterOutline: distinctViewport(8)
         )
-        precondition(revGuard.scrollReversals == 3 && !rev3.newViewport && !rev3.shouldCloseout, "3rd reversal gives boosted 2.2 Turbo one more step")
-        // 4th reversal (down -> up) -> hard safety-net closeout
-        let rev4 = revGuard.recordStep(
-            actionName: "scroll",
-            dragLine: (0.65, 0.15, 0.65, 0.77),
-            toolSucceeded: true,
-            screenChanged: true,
-            afterOutline: distinctViewport(9)
-        )
-        precondition(revGuard.scrollReversals == 4 && rev4.shouldCloseout && rev4.closeoutReason?.contains("反复往返滚动") == true, "4th scroll reversal triggers deterministic closeout")
+        precondition(revGuard.scrollReversals == 3 && !rev3.newViewport && rev3.shouldCloseout && rev3.closeoutReason?.contains("反复往返滚动") == true, "3rd scroll reversal triggers deterministic closeout")
 
         // Verify scrolling a DIFFERENT split-pane column (x = 0.20 vs x = 0.72) or recording a confirmed item resets scrollReversals cleanly
         var splitGuard = OperationGuard()
@@ -1269,7 +1294,7 @@ enum RouterVault { static func read() -> String? { nil } }
         _ = splitGuard.recordStep(actionName: "scroll", dragLine: (0.20, 0.77, 0.20, 0.15), toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(24))
         precondition(splitGuard.scrollReversals == 1)
         let confirmedReset = splitGuard.recordStep(actionName: "scroll", dragLine: (0.20, 0.15, 0.20, 0.77), confirmedRecord: true, toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(25))
-        precondition(splitGuard.scrollReversals == 0 && confirmedReset.newViewport && confirmedReset.warnings.isEmpty, "confirming a notebook record resets scrollReversals")
+        precondition(splitGuard.scrollReversals == 0 && !splitGuard.boostLatched && confirmedReset.newViewport && confirmedReset.warnings.isEmpty, "confirming a notebook record resets scrollReversals and clears latched boost for long collection runs")
 
         // 34. Dual-scale local pixel diff (unfolded Dynamic Island timer masking + local checkbox rescue) & same-spot dead-tap guard + leading wake-echo strip
         if let cs2 = CGColorSpace(name: CGColorSpace.sRGB),
@@ -1397,10 +1422,331 @@ enum RouterVault { static func read() -> String? { nil } }
         }
         let updatedManual = PhoneMove.manual(pixels: false, folds: true, chinese: true)
         precondition(
-            updatedManual.contains("严禁为了找“最新”反而向上翻旧消息") && !updatedManual.contains("须确认已在列表顶部"),
-            "acceptance rule distinguishes bottom-newest chat/work-notice streams from top-newest feeds"
+            updatedManual.contains("管着它下面直到下一个标题之前的全部内容") && !updatedManual.contains("须确认已在列表顶部"),
+            "universal plain-Chinese section-header & empty-interval principle"
         )
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff and deterministic KV cache")
+        // 36. Pre-tap Vision OCR magnetic calibration (snapTapPoint), active read_screen_text tool, native open_url validation, and press(lock) intent guard
+        if let cs = CGColorSpace(name: CGColorSpace.sRGB),
+           let ctx = CGContext(data: nil, width: 1080, height: 1536, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 1080, height: 1536))
+            let font = CTFontCreateWithName("PingFangSC-Medium" as CFString, 26, nil)
+            let smallFont = CTFontCreateWithName("PingFangSC-Regular" as CFString, 18, nil)
+            func drawAt(_ text: String, normX: Double, normTopY: Double, f: CTFont = font) {
+                let attr = [
+                    kCTFontAttributeName: f,
+                    kCTForegroundColorAttributeName: CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+                ] as CFDictionary
+                let astr = CFAttributedStringCreate(nil, text as CFString, attr)!
+                let line = CTLineCreateWithAttributedString(astr)
+                let bounds = CTLineGetBoundsWithOptions(line, [])
+                let px = CGFloat(normX) * 1080.0 - bounds.width / 2.0
+                let py = CGFloat(1.0 - normTopY) * 1536.0 - bounds.height / 2.0
+                ctx.textPosition = CGPoint(x: px, y: py)
+                CTLineDraw(line, ctx)
+            }
+            // Right-rail unfolded Dynamic Island timer (y <= 0.22) -> must never appear or snap
+            drawAt("25:03", normX: 0.906, normTopY: 0.185)
+            // Target button "知道了" at (520, 610)
+            drawAt("知道了", normX: 0.520, normTopY: 0.610)
+            // Multi-tab row
+            drawAt("全部   未读   @我", normX: 0.420, normTopY: 0.160)
+            // Long tracking number in small font for read_screen_text
+            drawAt("顺丰运单 SF1638291047281", normX: 0.380, normTopY: 0.360, f: smallFont)
+            // Duplicate adjacent "删除" buttons at (780, 440) and (780, 470) -> ambiguity guard must refuse auto-snap
+            drawAt("删除", normX: 0.780, normTopY: 0.440)
+            drawAt("删除", normX: 0.780, normTopY: 0.470)
+
+            if let snapImg = ctx.makeImage() {
+                // Slightly off-center tap at (465, 580) targeting "知道了按钮" snaps straight to ~(520, 610)
+                if let hit = ScreenOCR.snapTapPoint(
+                    in: snapImg,
+                    estimated: CGPoint(x: 0.465, y: 0.580),
+                    target: "知道了按钮",
+                    folds: true,
+                    screenSize: (1080, 1536)
+                ) {
+                    precondition(abs(hit.snapped.x - 0.520) <= 0.020 && abs(hit.snapped.y - 0.610) <= 0.020, "snapTapPoint calibrates off-center tap to dead center: \(hit)")
+                } else {
+                    preconditionFailure("expected snapTapPoint to snap '知道了按钮' near (465, 580)")
+                }
+
+                // Multi-tab subword snap: off-center tap near "未读" snaps to "未读" subword center
+                let unreadSnap = ScreenOCR.snapTapPoint(
+                    in: snapImg,
+                    estimated: CGPoint(x: 0.400, y: 0.185),
+                    target: "未读",
+                    folds: true,
+                    screenSize: (1080, 1536)
+                )
+                precondition(unreadSnap != nil && abs(unreadSnap!.snapped.y - 0.160) <= 0.020, "snapTapPoint snaps subword tab '未读': \(String(describing: unreadSnap))")
+
+                // Distant target (> 115‰ away) must NOT snap across screen zones
+                let farSnap = ScreenOCR.snapTapPoint(
+                    in: snapImg,
+                    estimated: CGPoint(x: 0.150, y: 0.820),
+                    target: "知道了",
+                    folds: true,
+                    screenSize: (1080, 1536)
+                )
+                precondition(farSnap == nil, "snapTapPoint never pulls tap across distant screen zones")
+
+                // Generic visual/icon label ("关闭", "返回箭头", "输入框") must NOT snap to nearby text
+                for iconTarget in ["关闭", "返回箭头", "输入框", "头像"] {
+                    let iconSnap = ScreenOCR.snapTapPoint(
+                        in: snapImg,
+                        estimated: CGPoint(x: 0.505, y: 0.605),
+                        target: iconTarget,
+                        folds: true,
+                        screenSize: (1080, 1536)
+                    )
+                    precondition(iconSnap == nil, "non-text icon target '\(iconTarget)' skips OCR snap")
+                }
+
+                // Ambiguous twin "删除" buttons right next to each other must NOT guess
+                let twinSnap = ScreenOCR.snapTapPoint(
+                    in: snapImg,
+                    estimated: CGPoint(x: 0.780, y: 0.455),
+                    target: "删除",
+                    folds: true,
+                    screenSize: (1080, 1536)
+                )
+                precondition(twinSnap == nil, "ambiguous twin buttons skip auto-snap safely")
+
+                // Active read_screen_text preserves full long tracking number and filters unfolded Dynamic Island
+                let fullRead = ScreenOCR.readScreenText(in: snapImg, query: nil, folds: true, screenSize: (1080, 1536))
+                precondition(fullRead.contains("SF1638291047281") && !fullRead.contains("25:03"), "readScreenText preserves long tracking number & filters Dynamic Island: \(fullRead)")
+                let queriedRead = ScreenOCR.readScreenText(in: snapImg, query: "SF1638", folds: true, screenSize: (1080, 1536))
+                precondition(queriedRead.contains("匹配「SF1638」") && queriedRead.contains("SF1638291047281"), "readScreenText query filters matching lines: \(queriedRead)")
+            }
+        }
+
+        // Verify open_url and press(lock) tool definitions and parsing (local OCR judgment disabled in runtime tools)
+        precondition(OperationGuard.screenActionNames.contains("open_url"), "open_url counts as a navigation screen action")
+
+        precondition(
+            PhoneMove.read("open_url", #"{"url":"github.com/PallavAg/mobile-dive"}"#) == .gestures([.openURL("https://github.com/PallavAg/mobile-dive")]),
+            "bare domain auto-upgraded to https://"
+        )
+        precondition(
+            PhoneMove.read("open_url", #"{"url":"shortcuts://run-shortcut?name=早安"}"#) == .gestures([.openURL("shortcuts://run-shortcut?name=%E6%97%A9%E5%AE%89")]),
+            "Chinese query in shortcuts:// URL percent-encoded cleanly"
+        )
+        for unsafeURL in [#"{"url":"javascript:alert(1)"}"#, #"{"url":"file:///private/var/db"}"#, #"{"url":"data:text/html,hi"}"#, #"{"url":""}"#] {
+            guard case .refused = PhoneMove.read("open_url", unsafeURL) else {
+                preconditionFailure("unsafe URL must be refused: \(unsafeURL)")
+            }
+        }
+
+        precondition(PhoneMove.read("press", #"{"button":"lock"}"#) == .gestures([.lock]), "press(lock) parsed")
+        precondition(PhoneMove.instant("帮我锁屏") == .lock && PhoneMove.instant("息屏吧") == .lock && PhoneMove.instant("Lock my phone, please.") == .lock, "instant lock commands")
+        precondition(PhoneMove.lockRequested(in: "看完消息后帮我锁屏") && PhoneMove.lockRequested(in: "把屏幕锁了吧"), "explicit lock request detected")
+        precondition(!PhoneMove.lockRequested(in: "去设置把自动锁屏改成5分钟") && !PhoneMove.lockRequested(in: "打开钉钉看一下最新工单") && !PhoneMove.lockRequested(in: "看一下息屏显示设置"), "settings nouns & normal tasks never authorize accidental lock")
+
+        let upgradedTools = PhoneMove.tools(pixels: false, chains: true, chinese: true)
+        let upgradedNames = Set(upgradedTools.compactMap { $0["name"] as? String })
+        precondition(upgradedNames.contains("open_url") && !upgradedNames.contains("read_screen_text"), "open_url exposed and local OCR tool omitted")
+
+        // 37. Keypad batch multi-tap OCR calibration (snapTapBatch) + OperationGuard taps:chain non-excursion & retry boost
+        let batchArgs = #"{"thought":"依次按键","target":"AC","x":670,"y":570,"then":[{"target":"1","x":118,"y":685},{"target":"+","x":860,"y":810},{"target":"2","x":305,"y":685},{"target":"3","x":480,"y":685}]}"#
+        precondition(PhoneMove.tapTargets(from: batchArgs) == ["AC", "1", "+", "2", "3"], "tapTargets extracts head and then targets in order")
+
+        if let cs = CGColorSpace(name: CGColorSpace.sRGB),
+           let kctx = CGContext(data: nil, width: 1056, height: 1536, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            kctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+            kctx.fill(CGRect(x: 0, y: 0, width: 1056, height: 1536))
+            let kFont = CTFontCreateWithName("HelveticaNeue" as CFString, 52, nil)
+            let kButtons: [(String, Double, Double, (Double, Double, Double))] = [
+                ("7", 0.118, 0.632, (0.20, 0.20, 0.22)), ("8", 0.305, 0.632, (0.20, 0.20, 0.22)), ("9", 0.490, 0.632, (0.20, 0.20, 0.22)), ("AC", 0.690, 0.632, (0.36, 0.36, 0.38)), ("÷", 0.880, 0.632, (1.0, 0.62, 0.04)),
+                ("4", 0.118, 0.755, (0.20, 0.20, 0.22)), ("5", 0.305, 0.755, (0.20, 0.20, 0.22)), ("6", 0.490, 0.755, (0.20, 0.20, 0.22)), ("×", 0.690, 0.755, (0.36, 0.36, 0.38)), ("−", 0.880, 0.755, (1.0, 0.62, 0.04)),
+                ("1", 0.118, 0.880, (0.20, 0.20, 0.22)), ("2", 0.305, 0.880, (0.20, 0.20, 0.22)), ("3", 0.490, 0.880, (0.20, 0.20, 0.22)), ("%", 0.690, 0.880, (0.36, 0.36, 0.38)), ("+", 0.880, 0.880, (1.0, 0.62, 0.04)),
+            ]
+            for (label, nx, ny, rgb) in kButtons {
+                let cx = CGFloat(nx) * 1056.0, cy = CGFloat(1.0 - ny) * 1536.0
+                kctx.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                kctx.fillEllipse(in: CGRect(x: cx - 64, y: cy - 52, width: 128, height: 104))
+                let attr = [kCTFontAttributeName: kFont, kCTForegroundColorAttributeName: CGColor(red: 1, green: 1, blue: 1, alpha: 1)] as CFDictionary
+                let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, label as CFString, attr)!)
+                let b = CTLineGetBoundsWithOptions(line, [])
+                kctx.textPosition = CGPoint(x: cx - b.width / 2 - b.origin.x, y: cy - b.height / 2 - b.origin.y)
+                CTLineDraw(line, kctx)
+            }
+            if let keypadImg = kctx.makeImage() {
+                // Reproduce RUN #0 Step 2: model predicted AC at y=570, 1/2/3 at y=685 (195‰ too high!), + at y=810 (70‰ too high!)
+                let rawPts = [
+                    CGPoint(x: 0.670, y: 0.570),
+                    CGPoint(x: 0.118, y: 0.685),
+                    CGPoint(x: 0.860, y: 0.810),
+                    CGPoint(x: 0.305, y: 0.685),
+                    CGPoint(x: 0.480, y: 0.685),
+                ]
+                let batchRes = ScreenOCR.snapTapBatch(
+                    in: keypadImg,
+                    points: rawPts,
+                    targets: ["AC", "1", "+", "2", "3"],
+                    folds: true,
+                    screenSize: (1056, 1536)
+                )
+                precondition(batchRes.calibratedCount == 5, "all 5 keypad taps (including 1 and +) calibrated: \(batchRes)")
+                precondition(abs(batchRes.points[0].x - 0.690) <= 0.025 && abs(batchRes.points[0].y - 0.632) <= 0.025, "AC snapped to (690,632): \(batchRes.points[0])")
+                precondition(abs(batchRes.points[1].x - 0.118) <= 0.025 && abs(batchRes.points[1].y - 0.880) <= 0.025, "1 snapped/aligned from y=685 to y=880: \(batchRes.points[1])")
+                precondition(abs(batchRes.points[2].x - 0.880) <= 0.035 && abs(batchRes.points[2].y - 0.880) <= 0.030, "+ aligned from y=810 to y=880: \(batchRes.points[2])")
+                precondition(abs(batchRes.points[3].x - 0.305) <= 0.025 && abs(batchRes.points[3].y - 0.880) <= 0.025, "2 snapped from y=685 to y=880: \(batchRes.points[3])")
+                precondition(abs(batchRes.points[4].x - 0.490) <= 0.025 && abs(batchRes.points[4].y - 0.880) <= 0.025, "3 snapped from y=685 to y=880: \(batchRes.points[4])")
+            }
+        }
+
+        // Verify OperationGuard never closes out multi-tap keypad chains ("taps:chain") with false detail-slot excursion
+        var chainGuard = OperationGuard(maxSteps: 40)
+        let stateZero = Array(repeating: UInt8(20), count: 256)
+        let stateFormula1 = Array(repeating: UInt8(90), count: 128) + Array(repeating: UInt8(20), count: 128)
+        let stateFormula2 = Array(repeating: UInt8(140), count: 128) + Array(repeating: UInt8(20), count: 128)
+        let stateFormula3 = Array(repeating: UInt8(190), count: 128) + Array(repeating: UInt8(20), count: 128)
+        chainGuard.observeInitialScreen(stateZero)
+        for (idx, nextOutline) in [stateFormula1, stateFormula2, stateFormula3, stateZero].enumerated() {
+            let rep = chainGuard.recordStep(
+                actionName: "tap",
+                actionBucket: "taps:chain",
+                tapPoint: CGPoint(x: 0.490, y: 0.755),
+                toolSucceeded: true,
+                screenChanged: true,
+                afterOutline: nextOutline
+            )
+            precondition(!rep.shouldCloseout, "taps:chain iteration \(idx) must not trigger false detail-slot closeout")
+            if idx == 1 {
+                precondition(rep.triggeredBoost, "2nd taps:chain retry automatically boosts thinking to low")
+            }
+        }
+
+        // Verify exact proportional scaling for both 1024 main screenshot and 512 reference thumbnail across folded/unfolded/slab geometries
+        for (rawW, rawH, expMainW, expMainH, expRefW, expRefH) in [
+            (1056, 1536, 704, 1024, 352, 512),
+            (1080, 1536, 720, 1024, 360, 512),
+            (1536, 1080, 1024, 720, 512, 360),
+            (708, 1536, 472, 1024, 236, 512),
+        ] {
+            if let ctx = CGContext(data: nil, width: rawW, height: rawH, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+               let img = ctx.makeImage() {
+                let mainPhoto = ScreenPatch.photo(img, tall: 1024)
+                let refPhoto = ScreenPatch.photo(img, tall: 512, quality: 0.55)
+                precondition(mainPhoto?.width == expMainW && mainPhoto?.height == expMainH,
+                             "1024 main photo must preserve exact 2/3 aspect ratio for \(rawW)x\(rawH), got \(String(describing: mainPhoto?.width))x\(String(describing: mainPhoto?.height))")
+                precondition(refPhoto?.width == expRefW && refPhoto?.height == expRefH,
+                             "512 reference photo must preserve exact 1/3 aspect ratio for \(rawW)x\(rawH), got \(String(describing: refPhoto?.width))x\(String(describing: refPhoto?.height))")
+            }
+        }
+        precondition(!TaskNotebook.requestsCollection("帮我打开我的计算器，输入1+2+3+4+5，看等于多少，两斤橙子"))
+        precondition(TaskNotebook.requestsCollection("帮我统计一下昨天的账单总额"))
+
+        let zhManual = PhoneMove.manual(pixels: false, folds: true, chinese: true)
+        precondition(!zhManual.contains("123 与 + 在下"), "manual must not contain misleading keypad row example")
+        precondition(
+            zhManual.contains("只标纯时刻")
+                && zhManual.contains("代表今天")
+                && zhManual.contains("不要因为旧画面滚出屏幕了就倒回去重看")
+                && zhManual.contains("当前画面能看到就直接点"),
+            "manual teaches pure clock time, trust scrolled history without bouncing back, and direct visible tap before search"
+        )
+
+        // Verify fixed 4-frame FIFO history thumbnail queue & 45-char landmark extraction
+        var thumbQueue = [Int]()
+        for stepIdx in 1...6 {
+            thumbQueue = PhoneMove.appendHistoryThumbnail(thumbQueue, item: stepIdx)
+        }
+        precondition(PhoneMove.historyThumbnailLimit == 4 && thumbQueue == [3, 4, 5, 6], "history thumbnail queue maintains deterministic 4-step FIFO window: \(thumbQueue)")
+
+        let longLandmark = PhoneMove.landmark(fromThought: "当前屏从「没有这锦声」到幼儿园接小孩图片，属星期三16:57分段后内容；继续下滑")
+        precondition(longLandmark?.contains("星期三16:57") == true, "45-char landmark window preserves trailing section date without mid-sentence chop: \(String(describing: longLandmark))")
+
+        precondition(PhoneMove.landmark(fromThought: "顶边星期三 16:57、下方 09:32→上步已生效且昨天无记录→调reply") == "顶边星期三 16:57、下方 09:32")
+        precondition(PhoneMove.landmark(fromThought: "上步上滑已生效→顶边看到星期三 16:57→继续下滑核实") == "顶边看到星期三 16:57")
+        precondition(PhoneMove.landmark(fromThought: "上步滑动已生效，当前看到星期三 16:57 和 09:32，继续向下滑核实") == "当前看到星期三 16:57 和 09:32")
+        precondition(PhoneMove.landmark(fromThought: nil) == nil && PhoneMove.landmark(fromThought: "   ") == nil)
+
+        let sampleTrail = (1...14).map { idx in
+            PhoneMove.formatTrailEntry(
+                stepIndex: idx,
+                summaryDetail: "向上滑大半屏",
+                statusTag: "已生效",
+                thought: idx == 6 ? "顶边星期三 16:57→下滑核实" : "09:\(10 + idx)消息，继续上滑"
+            )
+        }
+        let formattedTrail = PhoneMove.formatActionTrail(sampleTrail) ?? ""
+        precondition(
+            PhoneMove.trailWindow == 12
+                && formattedTrail.contains("…(前略2步) → 第3步[09:13消息]向上滑大半屏(已生效)")
+                && formattedTrail.contains("第6步[顶边星期三 16:57]向上滑大半屏(已生效)")
+                && formattedTrail.contains("第14步[09:24消息]向上滑大半屏(已生效)"),
+            "12-step landmark trail retains boundary landmarks across multi-screen scrolling: \(formattedTrail)"
+        )
+        let foldedMilestone = PhoneMove.formatMilestoneEntry(
+            stepIndex: 6,
+            actionName: "scroll",
+            actionDetail: "向下滑大半屏",
+            thought: "顶边星期三 16:57→继续向下核对",
+            ok: true
+        )
+        precondition(foldedMilestone == "#6[顶边星期三 16:57]向下滑大半屏✓", "20-step folded milestone carries step index and landmark: \(foldedMilestone)")
+
+        // Verify per-frame dynamic canvas aspect-ratio & normalization denominator tag across unfolded portrait, unfolded landscape, folded outer, slab, and pixel mode
+        precondition(
+            PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: false)
+                == "（折叠展开竖屏，本图尺寸 704×1024，横轴按 704→1000、纵轴按 1024→1000 输出归一化坐标）"
+        )
+        precondition(
+            PhoneMove.canvasCoordinateTag(photoWidth: 1024, photoHeight: 720, folds: true, pixels: false)
+                == "（折叠展开横屏，本图尺寸 1024×720，横轴按 1024→1000、纵轴按 720→1000 输出归一化坐标）"
+        )
+        precondition(
+            PhoneMove.canvasCoordinateTag(photoWidth: 472, photoHeight: 1024, folds: true, pixels: false)
+                == "（竖屏，本图尺寸 472×1024，横轴按 472→1000、纵轴按 1024→1000 输出归一化坐标）"
+        )
+        precondition(
+            PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: true)
+                == "（704×1024 像素）"
+        )
+
+        // Verify CallControlSync immediately clears Keychain to .idle on .stopping (zero quota wasted on .stopping) and reconciles stale Keychain state on cold launch
+        var savedPhases = [CallControl]()
+        var reloadCalls = 0
+        var retryCalls = 0
+        var storedInKeychain = true
+        let sync = CallControlSync(
+            save: { phase in
+                savedPhases.append(phase)
+                storedInKeychain = (phase != .idle)
+                return true
+            },
+            reload: { reloadCalls += 1 },
+            requestIdleRead: { true },
+            idleWasRead: { !storedInKeychain },
+            retry: { retryCalls += 1 },
+            hasStoredPhase: { storedInKeychain },
+            delays: [.milliseconds(10)]
+        )
+        // Cold launch with stale Keychain entry from a killed/overwritten session:
+        sync.syncIfOutOfDate()
+        precondition(savedPhases.last == .idle && !storedInKeychain && reloadCalls >= 1 && retryCalls >= 1,
+                     "syncIfOutOfDate must clear stale Keychain phase on launch")
+        let reloadsAfterSync = reloadCalls
+        sync.update(.waking, checking: false)
+        precondition(sync.state == .starting && savedPhases.last == .starting && storedInKeychain)
+        sync.update(.live, checking: false)
+        precondition(sync.state == .live && savedPhases.last == .live)
+        // Stopping must jump straight to .idle at 0ms without writing .stopping
+        sync.update(.stopping, checking: false)
+        precondition(sync.state == .idle && savedPhases.last == .idle && !storedInKeychain && !savedPhases.contains(.stopping),
+                     ".stopping must immediately publish .idle without wasting a WidgetKit reload on .stopping")
+        precondition(reloadCalls > reloadsAfterSync)
+
+        // Verify shortened self-healing snapshot lifetimes
+        let snapNow = Date()
+        precondition(CallControl.Snapshot(phase: .starting, time: snapNow.addingTimeInterval(-39)).value(at: snapNow) == .starting)
+        precondition(CallControl.Snapshot(phase: .starting, time: snapNow.addingTimeInterval(-41)).value(at: snapNow) == .idle)
+        precondition(CallControl.Snapshot(phase: .live, time: snapNow.addingTimeInterval(-91)).value(at: snapNow) == .idle)
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff and deterministic KV cache")
     }
 }

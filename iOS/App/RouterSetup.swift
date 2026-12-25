@@ -145,12 +145,19 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 "max_tokens": 1200, "tool_choice": "auto",
             ]
             if let reasoning = RouterTuning.object(hands.reasoning), let effort = reasoning["effort"] as? String {
+                let resolvedEffort: String
                 if usesNoneScale && effort == "minimal" {
-                    body["reasoning_effort"] = "none"
+                    resolvedEffort = "none"
                 } else if usesNoneScale && effort == "medium" {
-                    body["reasoning_effort"] = "high"
+                    resolvedEffort = "high"
                 } else {
-                    body["reasoning_effort"] = effort
+                    resolvedEffort = effort
+                }
+                body["reasoning_effort"] = resolvedEffort
+                if resolvedEffort == "low" {
+                    body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
+                } else if resolvedEffort == "medium" || resolvedEffort == "high" {
+                    body["max_tokens"] = 8000
                 }
             }
             if let thinking = tuning.thinking {

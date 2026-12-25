@@ -432,12 +432,18 @@ async fn display_info(link: &mut Link) -> Result<plist::Value, String> {
 }
 
 /// The device's own display that is on: the one marked active, else primary, else the first;
-/// an external one isn't taken. A device with two screens marks primary the one that may be off.
+/// an external or non-integrated virtual/wireless one isn't taken. A device with two screens marks primary the one that may be off.
 fn shown_display(displays: &plist::Value) -> Option<&plist::Dictionary> {
     let flag = |d: &plist::Dictionary, key: &str| d.get(key).and_then(|v| v.as_boolean()) == Some(true);
-    let own: Vec<_> = displays.as_dictionary()?.get("displays")?.as_array()?.iter().filter_map(|d| d.as_dictionary()).filter(|d| !flag(d, "external")).collect();
-    let marked = |key: &str| own.iter().find(|d| flag(d, key)).copied();
-    marked("active").or_else(|| marked("primary")).or_else(|| own.first().copied())
+    let integrated = |d: &&plist::Dictionary| {
+        !flag(d, "external")
+            && d.get("type").and_then(|v| v.as_string()).is_none_or(|kind| kind == "integrated")
+    };
+    let own: Vec<_> = displays.as_dictionary()?.get("displays")?.as_array()?.iter().filter_map(|d| d.as_dictionary()).filter(integrated).collect();
+    let sized: Vec<_> = own.iter().copied().filter(|d| d.get("nativeSize").and_then(|v| v.as_array()).is_some_and(|a| a.len() == 2)).collect();
+    let pool = if sized.is_empty() { &own } else { &sized };
+    let marked = |key: &str| pool.iter().find(|d| flag(d, key)).copied();
+    marked("active").or_else(|| marked("primary")).or_else(|| pool.first().copied())
 }
 
 /// The shown display's uniqueId, which names its touch surface.
@@ -1544,15 +1550,57 @@ async fn find_touchscreen(link: &mut Link) -> Option<u64> {
         Some(unique) => unique,
         None => {
             let displays = tokio::time::timeout(DISPLAY_WAIT, display_info(link)).await.ok()?.ok()?;
-            let Some(unique) = unique_id(&displays) else { return Some(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN) };
+            let (unique, id) = kept_shown((None, None), Some(&displays));
+            let size = screen_size(&displays);
+            (link.shown, link.shown_id, link.shown_size) = (unique.clone(), id, size);
+            let Some(unique) = unique else { return Some(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN) };
             unique
         }
     };
-    let surfaces = tokio::time::timeout(DISPLAY_WAIT, link.hid.as_mut()?.list_connected_services()).await.ok()?.ok()?;
-    Some(touchscreen_of(&surfaces, &unique))
+    let hid = link.hid.as_mut()?;
+    let surfaces = match tokio::time::timeout(DISPLAY_WAIT, hid.list_connected_services()).await {
+        Ok(Ok(list)) => list,
+        _ => {
+            // A timed-out or failed `list_connected_services()` leaves the XPC stream out of sync;
+            // drop `link.hid` immediately so the next attempt opens a clean connection.
+            link.hid = None;
+            link.touchscreen = None;
+            return None;
+        }
+    };
+    resolved_touchscreen(&surfaces, &unique)
+}
+
+/// Resolves the active display's HID touchscreen surface without locking onto an inactive panel
+/// on multi-screen foldable devices when the active display's surface is still enumerating.
+fn resolved_touchscreen(surfaces: &[HidSurface], unique: &str) -> Option<u64> {
+    let named = format!("touchscreen({unique})");
+    let touch_surfaces: Vec<&HidSurface> = surfaces
+        .iter()
+        .filter(|s| (s.primary_usage_page, s.primary_usage) == (Some(13), Some(4)))
+        .collect();
+    if touch_surfaces.is_empty() {
+        return None;
+    }
+    if let Some(hit) = touch_surfaces
+        .iter()
+        .find(|s| s.product.as_deref().is_some_and(|p| p.ends_with(&named)))
+    {
+        return Some(hit.service_id);
+    }
+    let has_named_display_panels = touch_surfaces.iter().any(|s| {
+        s.product.as_deref().is_some_and(|p| {
+            p.contains("touchscreen(") && !p.ends_with("touchscreen(nil)")
+        })
+    });
+    if has_named_display_panels && !unique.is_empty() {
+        return None;
+    }
+    Some(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN)
 }
 
 /// The main touchscreen when none is named after the display.
+#[cfg(test)]
 fn touchscreen_of(surfaces: &[HidSurface], unique: &str) -> u64 {
     let named = format!("touchscreen({unique})");
     surfaces.iter()
@@ -1563,16 +1611,42 @@ fn touchscreen_of(surfaces: &[HidSurface], unique: &str) -> u64 {
 /// The steps, on the touch connection: the one kept, or a new one. As `press` does with keys.
 async fn touch(link: &mut Link, steps: &[Touch]) -> Result<(), String> {
     for attempt in 0..2 {
-        let kept = link.hid.is_some();
+        let mut kept = link.hid.is_some();
         if !kept {
             link.hid = Some(UniversalHidServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
                 .await.map_err(|e| format!("HID service: {e:?}"))?);
         }
         if !kept || link.touchscreen.is_none() {
             link.touchscreen = find_touchscreen(link).await;
+            if link.hid.is_none() {
+                kept = false;
+                link.hid = Some(UniversalHidServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
+                    .await.map_err(|e| format!("HID service reconnect: {e:?}"))?);
+                link.touchscreen = find_touchscreen(link).await;
+            }
+            if link.touchscreen.is_none() && link.shown.is_some() {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                if link.hid.is_none() {
+                    link.hid = Some(UniversalHidServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
+                        .await.map_err(|e| format!("HID service retry: {e:?}"))?);
+                }
+                link.touchscreen = find_touchscreen(link).await;
+            }
         }
-        let surface = link.touchscreen.unwrap_or(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN);
-        let hid = link.hid.as_mut().expect("just set");
+        let surface = match link.touchscreen {
+            Some(id) => id,
+            None if link.shown.is_none() => DIGITIZER_SURFACE_MAIN_TOUCHSCREEN,
+            None => {
+                link.hid = None;
+                if attempt == 0 {
+                    continue;
+                }
+                return Err("active display touchscreen surface not ready".into());
+            }
+        };
+        let Some(hid) = link.hid.as_mut() else {
+            return Err("HID service unavailable".into());
+        };
         let mut sent_any = false;
         let mut failed = None;
         for step in steps {
@@ -3233,6 +3307,14 @@ mod tests {
         assert_eq!(touchscreen_of(&[], "123-456-789"), DIGITIZER_SURFACE_MAIN_TOUCHSCREEN);
         // Named so, but not a touchscreen by its usage: not taken.
         assert_eq!(touchscreen_of(&[surface(300, "CoreDevice touchscreen(123-456-789)", 1, 2)], "123-456-789"), DIGITIZER_SURFACE_MAIN_TOUCHSCREEN);
+        // Foldable multi-screen guard: never lock onto inactive panel 257 when the active display's surface is missing or list is empty.
+        assert_eq!(resolved_touchscreen(&two, "123-456-789"), Some(258));
+        assert_eq!(resolved_touchscreen(&two, "987-654-321"), Some(257));
+        assert_eq!(resolved_touchscreen(&two, "pending-fold-screen"), None);
+        assert_eq!(resolved_touchscreen(&[], "123-456-789"), None);
+        // Single-screen slab iPhone (`touchscreen(nil)`) still resolves to DIGITIZER_SURFACE_MAIN_TOUCHSCREEN.
+        let slab = [surface(257, "CoreDevice touchscreen(nil)", 13, 4)];
+        assert_eq!(resolved_touchscreen(&slab, "single-screen-id"), Some(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN));
     }
 }
 

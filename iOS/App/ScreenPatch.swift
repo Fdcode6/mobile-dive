@@ -137,9 +137,10 @@ enum ScreenPatch {
         return cells >= 180
     }
 
-    static func photo(_ image: CGImage, tall: Int = 1024, quality: Double = 0.75, mark: CGPoint? = nil) -> (data: Data, width: Int, height: Int)? {
+    static func photo(_ image: CGImage, tall: Int = 1024, quality: Double = 0.78, mark: CGPoint? = nil) -> (data: Data, width: Int, height: Int)? {
         let ratio = min(1, Double(tall) / Double(max(image.width, image.height)))
-        let width = Int(Double(image.width) * ratio), height = Int(Double(image.height) * ratio)
+        let width = max(1, Int((Double(image.width) * ratio).rounded()))
+        let height = max(1, Int((Double(image.height) * ratio).rounded()))
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }

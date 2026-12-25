@@ -4,7 +4,7 @@
 //! delay a tap. Inputs and lookups run side by side.
 use super::{c_string, find_touchscreen, quoted, with_room, AdapterHandle, Link, RRDevice, Stop};
 use ictl_ax::Session;
-use idevice::{core_device::{IndigoHidClient, PasteboardServiceClient, UniversalHidServiceClient, GENERAL_PASTEBOARD}, ReadWrite, RsdService as _};
+use idevice::{core_device::{AppServiceClient, CoreDeviceServiceClient, IndigoHidClient, PasteboardServiceClient, UniversalHidServiceClient, GENERAL_PASTEBOARD}, ReadWrite, RsdService as _};
 use std::{ffi::{c_char, CStr}, sync::Mutex, time::{Duration, Instant}};
 
 type Ax = Session<Box<dyn ReadWrite>>;
@@ -103,14 +103,22 @@ pub unsafe extern "C" fn flight_warm(dev:*mut RRDevice)->bool {
         let mut link=device.link.lock().unwrap_or_else(|e|e.into_inner());
         if link.stop.raised() {return Err("stopped".into())}
         let link=&mut *link;
-        device.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_millis(1500),async {
+        let warmed = device.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(2200),async {
                 if link.hid.is_none() {link.hid=UniversalHidServiceClient::connect_rsd(&mut link.handle,&mut link.handshake).await.ok();}
                 if link.hid.is_some() && link.touchscreen.is_none() {link.touchscreen=find_touchscreen(link).await;}
                 if link.keys.is_none() {link.keys=IndigoHidClient::connect_rsd(&mut link.handle,&mut link.handshake).await.ok();}
                 link.hid.is_some() && link.touchscreen.is_some() && link.keys.is_some()
-            }).await.map_err(|_|"timeout".to_owned())
-        })
+            }).await
+        });
+        match warmed {
+            Ok(ok) => Ok(ok),
+            Err(_) => {
+                // Outer timeout cancelled an in-flight RPC; discard `link.hid` so a half-read XPC stream isn't reused.
+                if link.touchscreen.is_none() { link.hid = None; }
+                Err("timeout".to_owned())
+            }
+        }
     }).unwrap_or(false)
 }
 
@@ -143,6 +151,110 @@ pub unsafe extern "C" fn flight_clipboard_copy(dev: *mut RRDevice, text: *const 
     });
     match result {
         Ok(()) => c_string(r#"{"ok":true}"#.into()),
+        Err(_) => c_string(r#"{"ok":false}"#.into()),
+    }
+}
+
+fn fallback_bundle_for_url(url: &str) -> Option<&'static str> {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some("com.apple.mobilesafari")
+    } else if lower.starts_with("shortcuts://") {
+        Some("com.apple.shortcuts")
+    } else if lower.starts_with("maps://") {
+        Some("com.apple.Maps")
+    } else if lower.starts_with("mailto:") {
+        Some("com.apple.mobilemail")
+    } else {
+        None
+    }
+}
+
+fn make_open_url_plist(url: &str, bundle_id: Option<&str>) -> plist::Dictionary {
+    let mut empty_platform = Vec::new();
+    let _ = plist::Value::Dictionary(plist::Dictionary::new()).to_writer_xml(&mut empty_platform);
+
+    let mut payload_url = plist::Dictionary::new();
+    payload_url.insert("relative".into(), plist::Value::String(url.to_owned()));
+
+    let mut user = plist::Dictionary::new();
+    user.insert("active".into(), plist::Value::Boolean(true));
+
+    let mut options = plist::Dictionary::new();
+    options.insert("arguments".into(), plist::Value::Array(Vec::new()));
+    options.insert("environmentVariables".into(), plist::Value::Dictionary(plist::Dictionary::new()));
+    options.insert("payloadURL".into(), plist::Value::Dictionary(payload_url));
+    options.insert("platformSpecificOptions".into(), plist::Value::Data(empty_platform));
+    options.insert("standardIOUsesPseudoterminals".into(), plist::Value::Boolean(true));
+    options.insert("startStopped".into(), plist::Value::Boolean(false));
+    options.insert("terminateExisting".into(), plist::Value::Boolean(false));
+    options.insert("user".into(), plist::Value::Dictionary(user));
+
+    let mut req = plist::Dictionary::new();
+    if let Some(bundle) = bundle_id {
+        let mut inner = plist::Dictionary::new();
+        inner.insert("_0".into(), plist::Value::String(bundle.to_owned()));
+        let mut spec = plist::Dictionary::new();
+        spec.insert("bundleIdentifier".into(), plist::Value::Dictionary(inner));
+        req.insert("applicationSpecifier".into(), plist::Value::Dictionary(spec));
+    }
+    req.insert("options".into(), plist::Value::Dictionary(options));
+    req.insert("standardIOIdentifiers".into(), plist::Value::Dictionary(plist::Dictionary::new()));
+    req
+}
+
+async fn invoke_open_url(link: &mut Link, url: &str, bundle_id: Option<&str>) -> Result<Option<u64>, String> {
+    let service_name = AppServiceClient::<Box<dyn ReadWrite>>::rsd_service_name();
+    let port = link.handshake.services.get(service_name.as_ref()).ok_or_else(|| "appservice-unavailable".to_owned())?.port;
+    let stream: Box<dyn ReadWrite> = Box::new(link.handle.connect(port).await.map_err(|_| "appservice-connect".to_owned())?);
+    let mut client = CoreDeviceServiceClient::new(stream).await.map_err(|_| "appservice-handshake".to_owned())?;
+    let res = client
+        .invoke_with_plist("com.apple.coredevice.feature.launchapplication", make_open_url_plist(url, bundle_id))
+        .await
+        .map_err(|_| "open-url-invoke".to_owned())?;
+    let pid = res
+        .as_dictionary()
+        .and_then(|d| d.get("processToken"))
+        .and_then(|t| t.as_dictionary())
+        .and_then(|t| t.get("processIdentifier"))
+        .and_then(|p| p.as_unsigned_integer().or_else(|| p.as_signed_integer().and_then(|v| u64::try_from(v).ok())));
+    Ok(pid)
+}
+
+/// Opens a validated URL (`https://`, `http://`, `shortcuts://`, `maps://`, `mailto:`) via CoreDevice.
+/// Returned buffer must be freed with rr_string_free.
+/// # Safety
+/// `dev` is a live RRDevice or null; `url` is a NUL-terminated ASCII URL string or null.
+#[no_mangle]
+pub unsafe extern "C" fn flight_open_url(dev: *mut RRDevice, url: *const c_char) -> *mut c_char {
+    let Some(device) = (unsafe { dev.as_ref() }) else { return std::ptr::null_mut() };
+    let Some(raw) = (!url.is_null()).then(|| unsafe { CStr::from_ptr(url) }.to_str().ok()).flatten() else {
+        return c_string(r#"{"ok":false,"invalid":true}"#.into());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return c_string(r#"{"ok":false,"invalid":true}"#.into());
+    }
+    let Some(fallback_bundle) = fallback_bundle_for_url(trimmed) else {
+        return c_string(r#"{"ok":false,"invalid":true}"#.into());
+    };
+    let target_url = trimmed.to_owned();
+    let result = with_room(|| {
+        let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
+        if link.stop.raised() { return Err("stopped".to_owned()) }
+        let link = &mut *link;
+        device.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(4200), async {
+                match invoke_open_url(link, &target_url, None).await {
+                    Ok(pid) => Ok(pid),
+                    Err(_) => invoke_open_url(link, &target_url, Some(fallback_bundle)).await,
+                }
+            }).await.map_err(|_| "timeout".to_owned())?
+        })
+    });
+    match result {
+        Ok(Some(pid)) => c_string(format!(r#"{{"ok":true,"pid":{pid}}}"#)),
+        Ok(None) => c_string(r#"{"ok":true}"#.into()),
         Err(_) => c_string(r#"{"ok":false}"#.into()),
     }
 }

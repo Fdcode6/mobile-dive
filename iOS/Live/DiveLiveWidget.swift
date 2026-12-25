@@ -10,24 +10,14 @@ import WidgetKit
     }
 }
 
-/// 控制中心 / 锁屏一键按钮：不离开当前 App，直接拉起或结束「小白助手」语音操控，并实时同步状态。
+/// 控制中心 / 锁屏一键智能开关：恒定麦克风图标，不依赖 iOS 后台受限重绘；点击由主进程按当前真实状态执行“未开即启动、运行即停止”。
 struct XiaobaiControlWidget: ControlWidget {
-    struct Provider: ControlValueProvider {
-        var previewValue: CallControl { .idle }
-        func currentValue() async throws -> CallControl { .read() }
-    }
-
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: CallControl.kind, provider: Provider()) { phase in
-            ControlWidgetButton(action: DiveControlIntent(phase.action)) {
-                switch phase {
-                case .idle: Label("启动小白助手", systemImage: "mic.fill")
-                case .starting: Label("取消启动", systemImage: "xmark.circle.fill")
-                case .live: Label("停止小白助手", systemImage: "stop.circle.fill")
-                case .stopping: Label("正在结束…", systemImage: "hourglass")
-                }
+        StaticControlConfiguration(kind: CallControl.kind) {
+            ControlWidgetButton(action: DiveControlIntent(.toggle)) {
+                Label("小白助手", systemImage: "mic.fill")
             }
-            .tint(phase == .stopping ? .orange : phase == .live ? .red : .blue)
+            .tint(.blue)
         }
         .displayName("小白助手")
         .description("在任意 App 中通过控制中心一键启动或结束小白助手")

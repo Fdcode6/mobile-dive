@@ -45,7 +45,7 @@ final class LiveVoice: VoiceInput, @unchecked Sendable {
                     }
                 }
             }
-            if peak > 900 { loud = ProcessInfo.processInfo.systemUptime }
+            if peak > 2400 { loud = ProcessInfo.processInfo.systemUptime }
             delivered += UInt(pcm.count / 2)
             return pieces
         }

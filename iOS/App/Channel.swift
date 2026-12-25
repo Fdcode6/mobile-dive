@@ -70,9 +70,32 @@ struct Connection: Codable {
 enum Gesture:Codable, Equatable {
     case tap(Double,Double), drag(Double,Double,Double,Double,Double), longPress(Double,Double,Double), pinch(Double,Double,Double,Double,Double)
     case text(String), paste(String), copy(String), enter, erase
-    case home, spotlight, switcher, volumeUp, volumeDown, open(String)
+    case home, spotlight, switcher, volumeUp, volumeDown, lock, open(String), openURL(String)
     var navigation:Bool {
-        switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
+        switch self {case .home,.spotlight,.switcher,.lock,.open,.openURL:return true;default:return false}
+    }
+    static func isValidLaunchURL(_ raw: String) -> Bool {
+        guard !LaunchName.reserved(raw), (1...2048).contains(raw.utf8.count),
+              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) || $0.value >= 0x80 }),
+              let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(),
+              ["https", "http", "shortcuts", "maps", "mailto"].contains(scheme) else {
+            return false
+        }
+        switch scheme {
+        case "https", "http":
+            guard let host = parsed.host, !host.isEmpty else { return false }
+            return true
+        case "shortcuts", "maps":
+            let hasHost = !(parsed.host ?? "").isEmpty
+            let hasPath = !parsed.path.isEmpty
+            return hasHost || hasPath
+        case "mailto":
+            let rest = String(raw.dropFirst("mailto:".count))
+            return !rest.isEmpty
+        default:
+            return false
+        }
     }
     var types:Bool {
         switch self {case .text,.paste,.enter,.erase:return true;default:return false}
@@ -80,15 +103,16 @@ enum Gesture:Codable, Equatable {
     var usesPasteboard:Bool {
         switch self {case .paste,.copy:return true;default:return false}
     }
-    /// 生成围绕目标区域 `place` 的安全滚动轨迹：当目标位于上半屏（`y < 0.43`，通常下半屏被软键盘或半屏面板遮挡）时，
-    /// 自动将起手点收拢在遮挡物上方可视区内，防止手指落在软键盘上导致 0 位移；侧轴钳制在 `[0.15, 0.85]` 安全腹地防擦边。
+    /// 生成围绕目标区域 `place` 的安全滚动轨迹：仅当明确传入顶部区域（`y <= 0.34`，如下半屏被软键盘遮挡时传 `y=300`）才将起手点收拢在遮挡物上方，
+    /// 避免常规列表传入中上部坐标（如 `y=380~420`）时误缩水滑动行程；侧轴钳制在 `[0.15, 0.85]` 安全腹地防擦边。
     static func stroke(_ far:Double,ahead:Bool,sideways:Bool,at place:CGPoint?,safeLane:ClosedRange<Double> = 0.1...0.9)->(CGPoint,CGPoint) {
         let middle=(sideways ? place?.x:place?.y).map { Double($0) } ?? 0.5
         let lane=min(max((sideways ? place?.y:place?.x).map { Double($0) } ?? 0.5,safeLane.lowerBound),safeLane.upperBound)
-        let covered = !sideways && middle<0.43
+        let covered = !sideways && middle<=0.34
         let cap = far > 0.70 ? 0.89 : 0.85
         let floor = far > 0.70 ? 0.11 : 0.12
-        let start=min(max((ahead ? middle:1-middle)+min(far/2,ahead && covered ? 0.13:(far > 0.70 ? 0.39:0.35)),floor+min(far,0.3)),cap)
+        let minSpan = (ahead && covered) ? min(far, 0.3) : far
+        let start=min(max((ahead ? middle:1-middle)+min(far/2,ahead && covered ? 0.13:(far > 0.70 ? 0.39:0.35)),floor+minSpan),cap)
         let end=max(start-far,floor)
         func point(_ v:Double)->CGPoint {
             let v=ahead ? v:1-v
@@ -115,7 +139,8 @@ enum Gesture:Codable, Equatable {
         case .paste(let s):return !LaunchName.reserved(s) && (1...4000).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"}
         case .copy(let s):return !LaunchName.reserved(s) && (1...16000).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"}
         case .open(let name):return LaunchName.valid(name)
-        case .home,.spotlight,.switcher,.volumeUp,.volumeDown,.enter,.erase:return true
+        case .openURL(let url):return Self.isValidLaunchURL(url)
+        case .home,.spotlight,.switcher,.volumeUp,.volumeDown,.lock,.enter,.erase:return true
         }
     }
 }

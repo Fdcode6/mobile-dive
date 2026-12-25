@@ -53,7 +53,7 @@ enum AppNameMatcher {
     }
 
     static func clarification(_ names: [String]) -> String {
-        "名称对应多个应用（\(names.joined(separator: "、"))），请先用 reply 向机主澄清，禁止自行选择。"
+        "名称对应多个应用（\(names.joined(separator: "、"))），请先用 reply 向机主澄清要打开哪一个。"
     }
 
     /// 当模型调用 `open_app` 未找到该名称时，返回带本机真实近音应用候选的纠偏反馈。

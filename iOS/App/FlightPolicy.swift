@@ -16,6 +16,7 @@ enum FlightPolicy {
         case .text(let text):return text.utf8.allSatisfy{ (32...126).contains($0) }
         case .paste, .copy:return true
         case .open(let name):return LaunchName.valid(name)
+        case .openURL(let url):return Gesture.isValidLaunchURL(url)
         default:return true
         }
     }

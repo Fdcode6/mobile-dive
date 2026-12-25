@@ -55,45 +55,45 @@ enum VoiceTriggerChoice {
 
         var note: String {
             switch self {
-            case .compact: return "说完停顿约 1.5 秒响应，半截句等 2.3 秒，适合干脆指令"
-            case .relaxed: return "说完停顿约 2.1 秒响应，半截句自动等足 3.0 秒，换气想词不抢话"
-            case .long: return "说完停顿约 2.9 秒响应，半截句等足 4.0 秒，慢慢组织长指令也稳接"
+            case .compact: return "说完约 1.2 秒响应，半截句自动等足 2.2 秒，干脆利落"
+            case .relaxed: return "说完约 1.5 秒响应，半截句自动等足 2.9 秒，换气想词不抢话"
+            case .long: return "说完约 2.1 秒响应，半截句自动等足 3.9 秒，慢速长句也稳接"
             }
         }
 
         /// 豆包流式 ASR 云端静音判停窗口（毫秒）。
         var endWindowMs: Int {
             switch self {
-            case .compact: return 1100
-            case .relaxed: return 1400
-            case .long: return 1800
+            case .compact: return 1050
+            case .relaxed: return 1350
+            case .long: return 1750
             }
         }
 
         /// 豆包流式 ASR 强制切语音时长（毫秒）。
         var forceToSpeechMs: Int {
             switch self {
-            case .compact: return 850
-            case .relaxed: return 1000
-            case .long: return 1250
+            case .compact: return 800
+            case .relaxed: return 950
+            case .long: return 1200
             }
         }
 
-        /// 本地收到云端定稿后的常规句尾续接窗口（秒）：给足自然换气与分段交代的缓冲时间。
+        /// 本地收到云端定稿后的完整句快速二遍纠错窗口（秒）：云端已等足静音判停，完整句仅做极短二遍精修缓冲即立即响应，不叠加环境音拖延。
         var completeHoldSeconds: Double {
             switch self {
-            case .compact: return 0.45
-            case .relaxed: return 0.75
-            case .long: return 1.15
+            case .compact: return 0.15
+            case .relaxed: return 0.18
+            case .long: return 0.30
             }
         }
 
         /// 本地检测到句尾停在“看一下我的 / 然后 / 先… / 输入 / 发给”等未完悬空词时的延长续接窗口（秒）。
         var incompleteHoldSeconds: Double {
             switch self {
-            case .compact: return 1.20
-            case .relaxed: return 1.65
-            case .long: return 2.20
+            case .compact: return 1.15
+            case .relaxed: return 1.55
+            case .long: return 2.15
             }
         }
     }

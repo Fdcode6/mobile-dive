@@ -66,12 +66,35 @@ final class FlightDriver:@unchecked Sendable {
     }
     /// The setup test's single tap, limited to the middle of our own screen.
     func tapTarget(_ point:CGPoint)async->TapReceipt {
-        await serial { [self] in stopped ? .failed : link.send(spot(point)) }
+        await serial { [self] in
+            guard !stopped else {return .failed}
+            if !hasLivePose, let d=link.device {refreshPoseSync(device:d,budget:1200)}
+            return link.send(spot(point))
+        }
     }
     private let poseLock=NSLock()
     private var shown:ScreenPose?
+    private var livePoseConfirmed=false
     /// The screen in use, as last read.
     var pose:ScreenPose? {poseLock.withLock{shown}}
+    var hasLivePose:Bool {poseLock.withLock{livePoseConfirmed}}
+    func seedFallbackPose(_ fallback:ScreenPose?) {
+        guard let fallback else {return}
+        poseLock.withLock {
+            if shown == nil { shown = fallback }
+        }
+    }
+    private func refreshPoseSync(device:OpaquePointer,budget:UInt32=1200) {
+        guard !stopped,let raw=flight_screen_read(device,budget) else {return}
+        defer {rr_string_free(raw)}
+        let n=strnlen(raw,4097)
+        guard n>0,n<=4096,let next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return}
+        poseLock.withLock {
+            shown=next
+            livePoseConfirmed=true
+        }
+        next.remember()
+    }
     /// Asks which screen is lit, beside the inputs. Touches follow the answer.
     @discardableResult func readPose(budget:UInt32=1500)async->ScreenPose? {
         await run(on:looks) { [self] in
@@ -79,7 +102,10 @@ final class FlightDriver:@unchecked Sendable {
             defer {rr_string_free(raw)}
             let n=strnlen(raw,4097)
             guard n>0,n<=4096,let next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return nil}
-            poseLock.withLock{shown=next}
+            poseLock.withLock {
+                shown=next
+                livePoseConfirmed=true
+            }
             next.remember()
             return next
         }
@@ -221,16 +247,22 @@ final class FlightDriver:@unchecked Sendable {
             case .open:
                 guard let app else {return .changed}
                 p=rr_device_activate(d,app)
+            case let .openURL(url):
+                p=flight_open_url(d,url)
             case let .tap(x,y):
+                if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let at=spot(CGPoint(x:x,y:y))
                 p=rr_device_tap(d,at.x,at.y)
             case let .drag(x,y,a,b,t):
+                if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let from=spot(CGPoint(x:x,y:y)),to=spot(CGPoint(x:a,y:b))
                 p=rr_device_swipe(d,from.x,from.y,to.x,to.y,UInt32(t*1000))
             case let .longPress(x,y,t):
+                if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let at=spot(CGPoint(x:x,y:y))
                 p=rr_device_swipe(d,at.x,at.y,at.x,at.y,UInt32(t*1000))
             case let .pinch(x,y,scale,degrees,t):
+                if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let at=spot(CGPoint(x:x,y:y))
                 p=rr_device_pinch(d,at.x,at.y,scale,degrees,UInt32(t*1000))
             case let .text(text):p=rr_device_type(d,text)
@@ -243,6 +275,7 @@ final class FlightDriver:@unchecked Sendable {
             case .switcher:p=rr_device_button(d,"appswitcher")
             case .volumeUp:p=rr_device_button(d,"volume-up")
             case .volumeDown:p=rr_device_button(d,"volume-down")
+            case .lock:p=rr_device_button(d,"lock")
             }
             return TapReceipt.consume(p){rr_string_free($0)} == .accepted ? .sent : .uncertain
         }

@@ -66,6 +66,10 @@ struct TaskNotebook: Codable, Identifiable {
     var checkpoint: TaskCheckpoint
     var items = [Item]()
     private var processed = Set<String>()
+    static func requestsCollection(_ text: String) -> Bool {
+        ["统计", "汇总", "记录", "采集", "算账", "查账", "记账", "账单", "账本", "总额", "合计", "多少笔", "明细", "导出", "盘点", "清单"]
+            .contains(where: text.contains)
+    }
     init(goal: String, id: UUID = UUID()) {
         self.id = id
         checkpoint = TaskCheckpoint(goal: goal)

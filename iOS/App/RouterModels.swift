@@ -28,10 +28,10 @@ extension RouterModel {
 
     var doubaoDedicatedEndpoint: String? { Self.doubaoDedicatedEndpoints[id] }
 
-    /// 火山方舟单核视觉多模态主力模型（全程不切模型，100% 保持前缀缓存不断裂；统一使用 0–1000 归一化坐标）。
+    /// 火山方舟单核视觉多模态主力模型（全程恒定 low 轻度思考、不切模型不切档，100% 保持前缀缓存不断裂；统一使用 0–1000 归一化坐标）。
     static let doubaoTested = [
         RouterModel(id: "deepseek-v4-1-flash-261214", name: "DeepSeek V4.1 Flash (VLM)", maker: "火山方舟", pixels: false,
-                    chains: true, reasoning: #"{"effort":"none"}"#, pace: 1.5, passed: nil, cents: 8),
+                    chains: true, reasoning: #"{"effort":"low"}"#, pace: 1.5, passed: nil, cents: 8),
     ]
 }
 extension RouterSetup.Preset {

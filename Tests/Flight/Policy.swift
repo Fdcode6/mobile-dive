@@ -10,10 +10,10 @@ import Foundation
         for text in ["", "first\nsecond", "[[skydive:open:Calculator]]", "\u{8}", "🧭"] {
             precondition(!FlightPolicy.supports(.text(text)))
         }
-        for c:Gesture in [.tap(0,0),.tap(0.999,0.99),.text("apple.com"),.text("Buy MacBook Pro"),.enter,.erase,.home,.spotlight,.switcher,.tap(0.5,0.18),.drag(0.5,0.82,0.5,0.18,0.3)] {
+        for c:Gesture in [.tap(0,0),.tap(0.999,0.99),.text("apple.com"),.text("Buy MacBook Pro"),.enter,.erase,.home,.spotlight,.switcher,.lock,.openURL("https://www.apple.com/cn/"),.openURL("shortcuts://run-shortcut?name=%E6%97%A9%E5%AE%89"),.tap(0.5,0.18),.drag(0.5,0.82,0.5,0.18,0.3)] {
             precondition(FlightPolicy.supports(c))
         }
-        for c:Gesture in [.tap(-0.001,0),.tap(0.5,1),.tap(1,0.99),.tap(.nan,0.3),.drag(0.3,0.9,0.1,0.2,1.5)] {
+        for c:Gesture in [.tap(-0.001,0),.tap(0.5,1),.tap(1,0.99),.tap(.nan,0.3),.drag(0.3,0.9,0.1,0.2,1.5),.openURL("javascript:alert(1)"),.openURL("file:///etc/passwd"),.openURL("https://"),.openURL("https://bad url")] {
             precondition(!FlightPolicy.supports(c))
         }
         precondition(FlightScene(ok:true,pid:27).valid)

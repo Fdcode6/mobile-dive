@@ -54,25 +54,36 @@ struct OpenXiaobaiControlIntent: AppIntent {
     }
 }
 
-/// 灵动岛展开面板里的「暂停 / 继续」按钮（不拉起主 App，后台直接生效）。
+/// 灵动岛展开面板里的「暂停 / 继续」按钮（直达主进程后台生效，避免跨进程通知丢失）。
 struct TogglePauseDiveIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "暂停或继续小白助手"
     static var openAppWhenRun: Bool = false
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var isDiscoverable: Bool = false
 
-    func perform() async throws -> some IntentResult {
+    @MainActor func perform() async throws -> some IntentResult {
+        #if !DIVE_CONTROL_EXTENSION
+        ControlHost.live.togglePause()
+        #else
         DiveControlSignal.post(DiveControlSignal.togglePause)
+        #endif
         return .result()
     }
 }
 
-/// 灵动岛展开面板里的「结束共享」按钮（不拉起主 App，直接结束通话）。
+/// 灵动岛展开面板里的「结束共享」按钮（直达主进程立即停止并同步控制中心图标）。
 struct StopDiveIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "结束小白助手共享"
     static var openAppWhenRun: Bool = false
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    static var isDiscoverable: Bool = false
 
-    func perform() async throws -> some IntentResult {
+    @MainActor func perform() async throws -> some IntentResult {
+        #if !DIVE_CONTROL_EXTENSION
+        ControlHost.live.stop()
+        #else
         DiveControlSignal.post(DiveControlSignal.stopSession)
+        #endif
         return .result()
     }
 }

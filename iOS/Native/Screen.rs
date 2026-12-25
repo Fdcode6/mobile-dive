@@ -77,13 +77,22 @@ pub unsafe extern "C" fn flight_screen_read(dev: *mut RRDevice, timeout_ms: u32)
             let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
             let link = &mut *link;
             let (unique, id) = kept_shown((None, None), Some(&displays));
-            if unique != link.shown || link.shown_id != id {
-                (link.shown, link.shown_id, link.shown_size) = (unique, id, screen_size(&displays));
-                link.touchscreen = None;
+            if unique != link.shown || link.shown_id != id || link.touchscreen.is_none() {
+                if unique != link.shown || link.shown_id != id {
+                    (link.shown, link.shown_id, link.shown_size) = (unique, id, screen_size(&displays));
+                    link.touchscreen = None;
+                }
                 if link.hid.is_some() && !link.stop.raised() {
-                    link.touchscreen = device.runtime.block_on(async {
-                        tokio::time::timeout(Duration::from_millis(1200), find_touchscreen(link)).await.ok().flatten()
-                    });
+                    match device.runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_millis(1500), find_touchscreen(link)).await
+                    }) {
+                        Ok(resolved) => link.touchscreen = resolved,
+                        Err(_) => {
+                            // Outer timeout cancelled `list_connected_services()` mid-stream; drop `link.hid` so next touch reconnects cleanly.
+                            link.hid = None;
+                            link.touchscreen = None;
+                        }
+                    }
                 }
             }
         }
