@@ -15,7 +15,7 @@ struct OperationGuard: Sendable {
         var closeoutReason: String? = nil
         /// 上一步是 tap 且画面未变化时，记录归一化坐标（0...1），供下一帧绘制红圈回显。
         var missedTap: CGPoint? = nil
-        /// 是否需要临时抬升大脑思考档位（minimal -> low）。
+        /// 是否需要临时抬升当前模型的思考档位（none -> low）。
         var triggeredBoost: Bool = false
         var newViewport = false
     }
@@ -41,6 +41,14 @@ struct OperationGuard: Sendable {
     static let bounceWarnCount = 2
     static let bounceStopCount = 3
 
+    /// 同一列表/分栏内连续方向折返滚动（up↔down 或 left↔right）且无数据进展的提醒/叫停次数。
+    static let scrollReversalWarn = 2
+    static let scrollReversalStop = 4
+
+    /// 同一坐标邻域（<=4.8% 屏幕跨度）且落点局部像素无变化时的提醒/叫停次数（专治背景有动效但手指一直戳同一死区）。
+    static let sameSpotTapWarn = 2
+    static let sameSpotTapStop = 4
+
     /// 触发卡壳后强制使用更高思考档位的步数（参考 Mika ModelRouter.TROUBLE_STEPS）。
     static let troubleBoostSteps = 2
 
@@ -64,9 +72,18 @@ struct OperationGuard: Sendable {
     private var stateActionDepartures = [String: Int]()
     private var bouncedBackKeys = Set<String>()
     private var typedCounts = [String: Int]()
+    private enum ScrollAxis: Equatable, Sendable {
+        case vertical
+        case horizontal
+    }
+
     private(set) var keyboardLikelyVisible = false
     private(set) var viewportEpoch = 0
     private(set) var oscillatingScrolls = 0
+    private(set) var scrollReversals = 0
+    private var lastScroll: (axis: ScrollAxis, positive: Bool, crossCoord: Double)? = nil
+    private(set) var sameSpotStaticTaps = 0
+    private var lastStaticTapPoint: CGPoint? = nil
     private var recentViewports = [[UInt8]]()
     private var explored = [String: Int]()
     private var excursion: (parent: Int, detail: Int, fresh: Bool)?
@@ -93,7 +110,10 @@ struct OperationGuard: Sendable {
         actionName: String,
         actionBucket: String? = nil,
         tapPoint: CGPoint? = nil,
+        tapSiteStatic: Bool = false,
+        dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)? = nil,
         typedText: String? = nil,
+        confirmedRecord: Bool = false,
         toolSucceeded: Bool,
         screenChanged: Bool,
         afterOutline: [UInt8]
@@ -103,6 +123,14 @@ struct OperationGuard: Sendable {
         func triggerBoost() {
             boostTurnsLeft = max(boostTurnsLeft, Self.troubleBoostSteps)
             report.triggeredBoost = true
+        }
+
+        if confirmedRecord {
+            scrollReversals = 0
+            lastScroll = nil
+            oscillatingScrolls = 0
+            sameSpotStaticTaps = 0
+            lastStaticTapPoint = nil
         }
 
         // 1. 连续工具执行失败检测
@@ -149,14 +177,51 @@ struct OperationGuard: Sendable {
             }
         }
 
-        // 3. 点偏红圈记录（仅当上一步是成功发出的 tap 但画面未变化）
-        if actionName == "tap", toolSucceeded, !screenChanged, let tapPoint {
+        // 3. 点偏红圈与同位死区连点记录（不仅捕捉完全静止帧，也能揪出页面别处有动效但手指一直戳同一死区的情况）
+        var repeatedDeadSpotTap = false
+        if actionName == "tap", toolSucceeded, let tapPoint {
+            if !screenChanged || tapSiteStatic {
+                if let prev = lastStaticTapPoint, hypot(tapPoint.x - prev.x, tapPoint.y - prev.y) <= 0.048 {
+                    sameSpotStaticTaps += 1
+                } else {
+                    sameSpotStaticTaps = 1
+                }
+                lastStaticTapPoint = tapPoint
+                if screenChanged && sameSpotStaticTaps >= Self.sameSpotTapWarn {
+                    repeatedDeadSpotTap = true
+                }
+            } else {
+                sameSpotStaticTaps = 0
+                lastStaticTapPoint = nil
+            }
+        } else if toolSucceeded, screenChanged {
+            sameSpotStaticTaps = 0
+            lastStaticTapPoint = nil
+        }
+
+        if actionName == "tap", toolSucceeded, (!screenChanged || repeatedDeadSpotTap), let tapPoint {
             lastMissedTap = tapPoint
             report.missedTap = tapPoint
             if keyboardLikelyVisible, tapPoint.y >= 0.50 {
                 report.warnings.append(
                     "当前刚完成文字输入，屏幕下半部很可能被输入法软键盘遮挡（或点在了键盘上）。若需提交搜索/发送请调用 press(button=\"return\") 或点键盘右下角确认键；若需查看被遮挡的下方列表项，请传入上半屏安全坐标 scroll(direction=\"down\", amount=\"half\", x=500, y=300) 滑动列表收起键盘，切勿盲点页面空白处！"
                 )
+            }
+            if repeatedDeadSpotTap {
+                triggerBoost()
+                if sameSpotStaticTaps >= Self.sameSpotTapStop {
+                    shouldCloseout = true
+                    closeoutReason = "在同一无效坐标反复连续点击无响应"
+                    report.shouldCloseout = true
+                    report.closeoutReason = closeoutReason
+                    return report
+                } else {
+                    let mx = Int((tapPoint.x * 1000).rounded())
+                    let my = Int((tapPoint.y * 1000).rounded())
+                    report.warnings.append(
+                        "你已连续 \(sameSpotStaticTaps) 次点击 (\(mx), \(my)) 附近，但该点击落点周围画面毫无变化（页面其他位置的微动只是计时器或背景动效，并非点击生效）。请查看图中红圈实际落点并直接采用【离线文字测距】给出的精确坐标，或改点弹窗外侧空白区/返回键，严禁再次点击同一坐标！"
+                    )
+                }
             }
         } else {
             lastMissedTap = nil
@@ -198,6 +263,26 @@ struct OperationGuard: Sendable {
 
         let beforeID = currentStateID
         let scrolling = actionName == "scroll"
+        if toolSucceeded {
+            if scrolling {
+                if !confirmedRecord, let sample = Self.resolveScrollSample(dragLine: dragLine, actionBucket: actionBucket) {
+                    if let prev = lastScroll,
+                       prev.axis == sample.axis,
+                       abs(prev.crossCoord - sample.crossCoord) <= 0.25 {
+                        if prev.positive != sample.positive {
+                            scrollReversals += 1
+                        }
+                    } else {
+                        scrollReversals = 0
+                    }
+                    lastScroll = sample
+                }
+            } else {
+                scrollReversals = 0
+                lastScroll = nil
+            }
+        }
+        let reversalLoop = scrolling && scrollReversals >= Self.scrollReversalWarn
         let substantial = beforeID.map { ScreenPatch.substantialScrollChange(uniqueStates[$0], afterOutline) } ?? false
         if toolSucceeded, !scrolling || substantial {
             let known = recentViewports.firstIndex {
@@ -206,8 +291,8 @@ struct OperationGuard: Sendable {
             if let known { recentViewports.remove(at: known) }
             recentViewports.append(afterOutline)
             if recentViewports.count > 8 { recentViewports.removeFirst() }
-            report.newViewport = known == nil
-            if scrolling {
+            report.newViewport = (known == nil) && !reversalLoop && !repeatedDeadSpotTap
+            if scrolling && !reversalLoop {
                 if report.newViewport {
                     viewportEpoch += 1
                     oscillatingScrolls = 0
@@ -224,6 +309,20 @@ struct OperationGuard: Sendable {
                         report.closeoutReason = closeoutReason
                     }
                 }
+            }
+        }
+        if toolSucceeded, reversalLoop {
+            triggerBoost()
+            if scrollReversals >= Self.scrollReversalStop {
+                shouldCloseout = true
+                closeoutReason = "在同一列表区间反复往返滚动未找到目标"
+                report.shouldCloseout = true
+                report.closeoutReason = closeoutReason
+                return report
+            } else {
+                report.warnings.append(
+                    "你已在同一列表连续 \(scrollReversals) 次往返折返滚动。按时间或顺序排列的列表中，若目标区间的前一边界与后一边界已直接相邻（如更早日期与今天/纯时刻紧挨着），说明该区间本身没有任何记录！请立即停止来回空滚：若确认目标区间为空或不存在，直接调用 reply 如实汇报；否则请改用搜索框或换其他入口。"
+                )
             }
         }
         let afterID: Int
@@ -264,7 +363,7 @@ struct OperationGuard: Sendable {
         // when the detail template is visually identical across rows.
         let previous = excursion
         excursion = nil
-        var exempt = scrolling && substantial
+        var exempt = scrolling && substantial && !reversalLoop
         if let previous, beforeID == previous.detail, afterID == previous.parent {
             exempt = previous.fresh
         } else if actionName == "tap", toolSucceeded, let point = tapPoint, let beforeID, beforeID != afterID {
@@ -361,13 +460,17 @@ struct OperationGuard: Sendable {
         stateActionDepartures.removeAll()
         bouncedBackKeys.removeAll()
         oscillatingScrolls = 0
+        scrollReversals = 0
+        lastScroll = nil
+        sameSpotStaticTaps = 0
+        lastStaticTapPoint = nil
         excursion = nil
         explored.removeAll()
         shouldCloseout = false
         closeoutReason = nil
     }
 
-    /// 本步请求模型前调用：若处于卡壳破局窗口，消耗 1 步并返回 true（将豆包思考深度抬升至 low）。
+    /// 本步请求模型前调用：若处于卡壳破局窗口，消耗 1 步并返回 true（将当前模型思考深度抬升至 low）。
     mutating func consumeBoost() -> Bool {
         guard boostTurnsLeft > 0 else { return false }
         boostTurnsLeft -= 1
@@ -465,6 +568,27 @@ struct OperationGuard: Sendable {
             }
         }
         return best
+    }
+
+    private static func resolveScrollSample(
+        dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)?,
+        actionBucket: String?
+    ) -> (axis: ScrollAxis, positive: Bool, crossCoord: Double)? {
+        if let line = dragLine {
+            let dx = line.x2 - line.x1
+            let dy = line.y2 - line.y1
+            if abs(dy) >= abs(dx) {
+                return (.vertical, dy >= 0, (line.x1 + line.x2) * 0.5)
+            } else {
+                return (.horizontal, dx >= 0, (line.y1 + line.y2) * 0.5)
+            }
+        }
+        guard let bucket = actionBucket else { return nil }
+        if bucket.contains(":up") { return (.vertical, false, 0.5) }
+        if bucket.contains(":down") { return (.vertical, true, 0.5) }
+        if bucket.contains(":left") { return (.horizontal, false, 0.5) }
+        if bucket.contains(":right") { return (.horizontal, true, 0.5) }
+        return nil
     }
 
     private func matchState(_ outline: [UInt8]) -> Int? {

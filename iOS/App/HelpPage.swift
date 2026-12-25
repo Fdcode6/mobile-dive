@@ -39,8 +39,8 @@ struct HelpPage: View {
                 }
                 .buttonStyle(RowButton())
                 .accessibilityIdentifier("flight.shortcuts")
-                HelpTopic(title: "三级智能调度与实时账单", icon: "yensign.circle", hue: .lilac,
-                    words: "默认开启“智能自动调度”：日常任务由 DeepSeek V4.1 Flash 极速完成，遇到跨 App 复杂指令或点偏卡壳时自动升档至 Doubao-Seed 2.2 Turbo / 2.1 Pro。每轮气泡底部直接展示真实花费，点击可查看逐步计费小票。")
+                HelpTopic(title: "单核满缓存与实时账单", icon: "yensign.circle", hue: .lilac,
+                    words: "全程采用 DeepSeek V4.1 Flash 单核驱动，100% 保持多步前缀缓存不断裂（闲时缓存仅 ¥0.02/百万），并在首步看屏与遇阻时自动开启轻度思考。每轮气泡底部直接展示真实花费，点击可查看逐步计费小票。")
                 HelpTopic(title: "本地通道与蜂窝网络", icon: "lock.shield.fill", hue: .rose,
                     words: "操控期间本地通道会临时接管 VPN，结束后自动恢复。纯蜂窝数据下若首次建连受阻，开关一次飞行模式即可恢复。")
             }

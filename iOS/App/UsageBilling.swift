@@ -39,8 +39,15 @@ enum VolcPricing {
         if modelID.hasPrefix("doubao-seed-2-1-pro") {
             return Rate(inputPerMillion: 6.0, cachedInputPerMillion: 1.20, outputPerMillion: 30.0, isOffPeak: nil)
         }
-        // 默认按 Doubao-Seed 2.2 Turbo 官方标准价计费
-        return Rate(inputPerMillion: 3.0, cachedInputPerMillion: 0.15, outputPerMillion: 15.0, isOffPeak: nil)
+        if modelID.hasPrefix("doubao-seed-2-2-turbo") {
+            return Rate(inputPerMillion: 3.0, cachedInputPerMillion: 0.15, outputPerMillion: 15.0, isOffPeak: nil)
+        }
+        // 默认按 DeepSeek V4.1 Flash 计费（保留历史豆包账单费率兼容）
+        if isBeijingWorkdayPeak(at: date) {
+            return Rate(inputPerMillion: 2.0, cachedInputPerMillion: 0.04, outputPerMillion: 8.0, isOffPeak: false)
+        } else {
+            return Rate(inputPerMillion: 1.0, cachedInputPerMillion: 0.02, outputPerMillion: 4.0, isOffPeak: true)
+        }
     }
 
     static func shortModelName(_ modelID: String) -> String {
@@ -103,122 +110,6 @@ enum VolcPricing {
     }
 }
 
-/// 卡壳时临时升档，连续三步顺畅后回到起步档。
-/// - Tier 0 (`DeepSeek V4.1 Flash`)：日常单 App 先锋，极速且每轮仅 1~2 分钱，保持同模型连续命中缓存；
-/// - Tier 1 (`Doubao-Seed 2.2 Turbo`)：跨 App 复杂指令起步直达，或先锋出现点偏/画面无变化时立即无缝升档接管；
-/// - Tier 2 (`Doubao-Seed 2.1 Pro`)：守卫检测到连续卡壳/页面兜圈（`boostActive`）时，满血旗舰出马破局。
-enum SmartModelRouter {
-    enum Tier: Int, Comparable, Codable, CaseIterable, Sendable {
-        case flash = 0
-        case turbo = 1
-        case pro = 2
-
-        static func < (lhs: Tier, rhs: Tier) -> Bool { lhs.rawValue < rhs.rawValue }
-
-        var modelID: String {
-            switch self {
-            case .flash: return "deepseek-v4-1-flash-261214"
-            case .turbo: return "doubao-seed-2-2-turbo-261215"
-            case .pro: return "doubao-seed-2-1-pro-260915"
-            }
-        }
-
-        var shortName: String { VolcPricing.shortModelName(modelID) }
-    }
-
-    static func model(for tier: Tier) -> RouterModel {
-        RouterModel.doubaoTested.first { $0.id == tier.modelID } ?? RouterModel.doubaoTested[0]
-    }
-
-    /// 识别是否属于跨多 App 传递信息、比价或长链路复合指令（是则直接从 2.2 Turbo 起步，省去小模型试错步数）。
-    static func isComplexCommand(_ raw: String) -> Bool {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 10 else { return false }
-
-        let crossAppKeywords = [
-            "发给", "转发给", "发到", "发送到", "复制到", "粘贴到",
-            "对比", "比价", "哪个便宜", "哪个更便宜", "哪家便宜",
-            "整理成", "汇总", "分别打开",
-        ]
-        if crossAppKeywords.contains(where: { text.contains($0) }) {
-            return true
-        }
-        if text.contains("先"), (text.contains("再去") || text.contains("再打开") || text.contains("然后再去") || text.contains("然后再打开")) {
-            return true
-        }
-        // 超长且含 3 段以上分句的复合任务
-        if text.count >= 38 {
-            let clauses = text.split { "，,。；;、".contains($0) }
-            if clauses.count >= 3 { return true }
-        }
-        return false
-    }
-
-    struct TurnSession: Sendable {
-        let autoEnabled: Bool
-        let fixedModel: RouterModel
-        private(set) var tier: Tier
-        let startedComplex: Bool
-
-        init(command: String, setup: RouterSetup) {
-            self.autoEnabled = setup.provider == .doubao && setup.autoRouting
-            self.fixedModel = setup.hands
-            let complex = Self.autoEnabledInitialComplex(auto: self.autoEnabled, command: command)
-            self.startedComplex = complex
-            self.tier = complex ? .turbo : .flash
-        }
-
-        private static func autoEnabledInitialComplex(auto: Bool, command: String) -> Bool {
-            auto && SmartModelRouter.isComplexCommand(command)
-        }
-
-        var currentModel: RouterModel {
-            autoEnabled ? SmartModelRouter.model(for: tier) : fixedModel
-        }
-
-        private var smoothSteps = 0
-        mutating func selectModel(
-            turn: Int,
-            boostActive: Bool,
-            hadMissedOrUnchanged: Bool,
-            strikes: Int,
-            steered: Bool
-        ) -> (model: RouterModel, escalatedFrom: Tier?, reason: String?) {
-            guard autoEnabled else { return (fixedModel, nil, nil) }
-            let previous = tier
-            var reason: String? = nil
-            let cruise: Tier = startedComplex ? .turbo : .flash
-            if boostActive || hadMissedOrUnchanged || strikes > 0 || steered {
-                smoothSteps = 0
-            } else if tier > cruise {
-                smoothSteps += 1
-                if smoothSteps >= 3 { tier = cruise; smoothSteps = 0 }
-            }
-
-            if boostActive || (tier >= .turbo && strikes >= 2) {
-                if tier < .pro {
-                    tier = .pro
-                    reason = boostActive ? "页面卡壳兜圈，升档 2.1 Pro 深度破局" : "连续重试，升档 2.1 Pro 接管"
-                }
-            } else if hadMissedOrUnchanged || strikes >= 1 || steered {
-                if tier < .turbo {
-                    tier = .turbo
-                    if hadMissedOrUnchanged {
-                        reason = "上步画面未变化，升档 2.2 Turbo 精准定位"
-                    } else if steered {
-                        reason = "收到补充指令，升档 2.2 Turbo"
-                    } else if strikes >= 1 {
-                        reason = "请求异常重试，升档 2.2 Turbo"
-                    }
-                }
-            }
-
-            let current = SmartModelRouter.model(for: tier)
-            return (current, tier > previous ? previous : nil, reason)
-        }
-    }
-}
-
 /// 单步大模型调用的计费明细。
 struct TurnStepBill: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
@@ -277,7 +168,7 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         timestamp: Date = Date(),
         command: String,
-        autoRouted: Bool,
+        autoRouted: Bool = false,
         stepBills: [TurnStepBill],
         actionSteps: Int,
         ttsCharacters: Int
@@ -364,7 +255,7 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     var tts = 0
     private let previousSteps: Int
 
-    init(command: String, auto: Bool, book: TaskNotebook?, store: TaskNotebookStore,
+    init(command: String, auto: Bool = false, book: TaskNotebook?, store: TaskNotebookStore,
          ledger: UsageLedgerStore, publish: @escaping (TurnUsageReceipt) -> Void) {
         self.command = command
         self.auto = auto
@@ -557,8 +448,6 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     func sourceBreakdown() -> [SourceBreakdownItem] {
         let orderedModelIDs = [
             "deepseek-v4-1-flash-261214",
-            "doubao-seed-2-2-turbo-261215",
-            "doubao-seed-2-1-pro-260915",
         ]
         var buckets = archivedModels
         for receipt in receipts {

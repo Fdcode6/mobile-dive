@@ -66,15 +66,7 @@ struct LiveView: View {
         String(format: "%d:%02d", model.activeSeconds / 60, model.activeSeconds % 60)
     }
     private var shortModelTag: String {
-        if doubao.autoRouting {
-            return "智能自动"
-        }
-        switch doubao.hands.id {
-        case "doubao-seed-2-2-turbo-261215": return "2.2 Turbo"
-        case "deepseek-v4-1-flash-261214": return "DeepSeek V4.1"
-        case "doubao-seed-2-1-pro-260915": return "2.1 Pro"
-        default: return doubao.hands.name
-        }
+        "DeepSeek V4.1"
     }
 
     private func send() {
@@ -83,20 +75,6 @@ struct LiveView: View {
         softPulse += 1
         draft = ""
         writing = false
-    }
-
-    private func selectAutoRouting() {
-        doubao.autoRouting = true
-        RouterSetup.doubaoSaved = doubao
-        softPulse += 1
-    }
-
-    private func selectQuickModel(_ id: String) {
-        guard let picked = RouterModel.doubaoTested.first(where: { $0.id == id }) else { return }
-        doubao.autoRouting = false
-        doubao.hands = picked
-        RouterSetup.doubaoSaved = doubao
-        softPulse += 1
     }
 
     private var resumeAction: ((UUID) -> Void)? {
@@ -350,12 +328,7 @@ struct LiveView: View {
     }
 
     private var quickModelSheet: some View {
-        let quickModels: [(id: String, title: String, sub: String)] = [
-            ("deepseek-v4-1-flash-261214", "DeepSeek V4.1 Flash (VLM)", "固定极速 · 约 1.5s 响应（闲时 ¥1/¥4）"),
-            ("doubao-seed-2-2-turbo-261215", "Doubao-Seed 2.2 Turbo", "固定主力 · 规划稳认图准（¥3/¥15）"),
-            ("doubao-seed-2-1-pro-260915", "Doubao-Seed 2.1 Pro", "固定旗舰 · 跨 App 疑难任务最稳（¥6/¥30）"),
-        ]
-        return NavigationStack {
+        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -396,75 +369,35 @@ struct LiveView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("选择视觉模型")
+                        Text("当前视觉引擎")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(FlightPalette.detail)
                             .padding(.horizontal, 4)
 
-                        VStack(spacing: 0) {
-                            Button {
-                                selectAutoRouting()
-                                showModelSheet = false
-                            } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text("智能自动调度")
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(FlightPalette.ink)
-                                            Text("推荐")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 1.5)
-                                                .background(FlightPalette.sea, in: Capsule())
-                                        }
-                                        Text("日常 DeepSeek 极速省钱 · 复杂或点偏自动升档豆包 2.2 / 2.1 Pro")
-                                            .font(.caption)
-                                            .foregroundStyle(FlightPalette.detail)
-                                    }
-                                    Spacer(minLength: 8)
-                                    Image(systemName: doubao.autoRouting ? "checkmark.circle.fill" : "circle")
-                                        .font(.title3)
-                                        .foregroundStyle(doubao.autoRouting ? FlightPalette.action : FlightPalette.border)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("DeepSeek V4.1 Flash (VLM)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(FlightPalette.ink)
+                                    Text("单核满缓存")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(FlightPalette.sea, in: Capsule())
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .contentShape(Rectangle())
+                                Text("全程不切模型 100% 保持缓存 · 首步看屏与遇阻自动开启轻度思考，常规步零思考极速（闲时 ¥1/¥4，缓存 ¥0.02）")
+                                    .font(.caption)
+                                    .foregroundStyle(FlightPalette.detail)
                             }
-                            .buttonStyle(.plain)
-
-                            ForEach(quickModels, id: \.id) { item in
-                                Rectangle()
-                                    .fill(FlightPalette.border.opacity(0.7))
-                                    .frame(height: 0.75)
-                                    .padding(.leading, 16)
-                                let active = !doubao.autoRouting && doubao.hands.id == item.id
-                                Button {
-                                    selectQuickModel(item.id)
-                                    showModelSheet = false
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(FlightPalette.ink)
-                                            Text(item.sub)
-                                                .font(.caption)
-                                                .foregroundStyle(FlightPalette.detail)
-                                        }
-                                        Spacer(minLength: 8)
-                                        Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                            .font(.title3)
-                                            .foregroundStyle(active ? FlightPalette.action : FlightPalette.border)
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(FlightPalette.action)
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                         .background(FlightPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -477,7 +410,7 @@ struct LiveView: View {
                         route = .modelPicker
                     } label: {
                         HStack {
-                            Label("查看全部模型与参数说明", systemImage: "slider.horizontal.3")
+                            Label("查看引擎与语音费率说明", systemImage: "slider.horizontal.3")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(FlightPalette.ink)
                             Spacer()
@@ -500,7 +433,7 @@ struct LiveView: View {
                 .padding(.bottom, 20)
             }
             .background(FlightPalette.sheet.ignoresSafeArea())
-            .navigationTitle("切换模型与停顿")
+            .navigationTitle("停顿节奏与引擎")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

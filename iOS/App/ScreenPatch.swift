@@ -26,10 +26,28 @@ enum ScreenPatch {
         return drawn ? values : nil
     }
 
-    /// The screen in 48 by 96 grays, without the status bar.
-    static func outline(_ image: CGImage) -> [UInt8] {
+    struct StepChangeAssessment: Equatable, Sendable {
+        /// 全局结构 + 点击落点局部像素综合判定：本步操作是否产生了真实界面响应。
+        let effectiveChanged: Bool
+        /// 是否发生了跨页跳转、弹窗开关或大幅滚动级别的全局变化。
+        let majorChanged: Bool
+        /// 48×96 网格中显著变化的格子数（已屏蔽系统状态栏与折叠屏灵动岛读秒区）。
+        let changedCells: Int
+        /// 若本步含具体点击坐标，落点周围局部区域的平均像素变化量（0...255）。
+        let localTapDelta: Double?
+
+        /// 点击落点周围像素是否纹丝未动（用于识别页面别处有轮播/动效、但手指实际点在死区的情况）。
+        var tapSiteStatic: Bool {
+            guard let localTapDelta else { return false }
+            return localTapDelta < 3.2
+        }
+    }
+
+    /// The screen in 48 by 96 grays, without the status bar (and without the unfolded foldable right-side Dynamic Island / clock rail).
+    static func outline(_ image: CGImage, folds: Bool = false) -> [UInt8] {
         let top = image.height * 7 / 100
-        guard let part = image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: image.height - top)) else { return [] }
+        guard image.height > top,
+              let part = image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: image.height - top)) else { return [] }
         var values = [UInt8](repeating: 0, count: 48 * 96)
         let drawn = values.withUnsafeMutableBytes { bytes -> Bool in
             guard let context = CGContext(data: bytes.baseAddress, width: 48, height: 96, bitsPerComponent: 8, bytesPerRow: 48,
@@ -38,14 +56,67 @@ enum ScreenPatch {
             context.draw(part, in: CGRect(x: 0, y: 0, width: 48, height: 96))
             return true
         }
-        return drawn ? values : []
+        guard drawn else { return [] }
+        // 折叠屏展开态（近方屏或横屏，宽高比 >= 0.62）：右侧竖栏顶部（x >= 0.84, y <= 0.38）为系统灵动岛读秒计时器、系统时钟与电量环，每秒跳字必须屏蔽。
+        let aspect = Double(image.width) / Double(max(1, image.height))
+        if folds && aspect >= 0.62 {
+            for row in 0..<96 {
+                let normY = 0.07 + 0.93 * (Double(row) + 0.5) / 96.0
+                guard normY <= 0.38 else { break }
+                for col in 0..<48 {
+                    let normX = (Double(col) + 0.5) / 48.0
+                    if normX >= 0.84 {
+                        values[row * 48 + col] = 0
+                    }
+                }
+            }
+        }
+        return values
     }
-    /// A blinking cursor is too small to count. A checkbox or a digit isn't.
+
+    static func countChangedCells(_ old: [UInt8], _ new: [UInt8], delta: Int = 14) -> Int {
+        guard !old.isEmpty, old.count == new.count else { return 0 }
+        var cells = 0
+        for (a, b) in zip(old, new) where abs(Int(a) - Int(b)) > delta { cells += 1 }
+        return cells
+    }
+
+    /// 过滤光标闪烁、角标呼吸与编码噪点：需至少 8 个网格单元（约 0.17% 画面）发生 >14 灰度变化才算画面变动。
     static func differs(_ old: [UInt8], _ new: [UInt8]) -> Bool {
         guard old.count == new.count else { return true }
-        var cells = 0
-        for (a, b) in zip(old, new) where abs(Int(a) - Int(b)) > 10 { cells += 1 }
-        return cells >= 3
+        return countChangedCells(old, new, delta: 14) >= 8
+    }
+
+    /// 综合全局结构变化与点击落点周围局部像素变化，像人眼一样判断上一步操作是否真正生效。
+    static func assessStepChange(
+        actionName: String,
+        beforeImage: CGImage?,
+        afterImage: CGImage?,
+        beforeOutline: [UInt8],
+        afterOutline: [UInt8],
+        tapPoint: CGPoint? = nil
+    ) -> StepChangeAssessment {
+        let cells = countChangedCells(beforeOutline, afterOutline, delta: 14)
+        let major = !beforeOutline.isEmpty && !afterOutline.isEmpty && majorChange(beforeOutline, afterOutline)
+        var localDelta: Double? = nil
+        if let tap = tapPoint, let beforeImage, let afterImage {
+            localDelta = change(beforeImage, afterImage, x: tap.x, y: tap.y)
+        }
+        let effective: Bool
+        if major || cells >= 24 {
+            effective = true
+        } else if actionName == "tap", let delta = localDelta {
+            // 既能捕捉仅占 2~4 格的小复选框/小开关勾选（delta >= 3.5），又能拦截全局微噪 + 落点死区（cells < 8 && delta < 3.5）
+            effective = delta >= 3.5 || cells >= 8
+        } else {
+            effective = cells >= 8
+        }
+        return StepChangeAssessment(
+            effectiveChanged: effective,
+            majorChanged: major,
+            changedCells: cells,
+            localTapDelta: localDelta
+        )
     }
     /// Only cancel an in-flight model request when a substantial part of the screen
     /// changed (app switch, scroll, new modal), not on subtle animations or cursors.

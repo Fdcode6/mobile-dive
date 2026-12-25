@@ -383,8 +383,8 @@ enum PhoneMove: Equatable {
                - 点搜索框/聊天输入框时，点**输入框正中间文字提示处**（避开左端放大镜/语音键与右端扫码/相机/清空 `×` 键）；
                - 点列表行进入详情时，点**该行标题文字正中心**（避开最左侧头像误进个人主页、最右侧更多按钮）。
             3. 聪明滚动内容（scroll 仅用于页面/列表内部翻动内容，down=看更下方[手指往上推]，up=看更上方[手指往下拉]；左右分栏或局部列表务必传该目标列表区域内的 x、y）：
-               - 常规浏览/翻找优先用 `half`（默认稳滑大半屏 ~75%，高效不漏行）或 `page`（整页翻动）；
-               - 需要快速翻很长一段距离时用 `fast`；只需微调对齐被截断的一行或按钮时用 `little`。
+               - 常规浏览/翻找优先用 `half`（默认稳滑大半屏 ~75%，高效不漏行）或 `page`（整页翻动）；需要快速翻很长一段距离时用 `fast`；只需微调对齐被截断的一行或按钮时用 `little`。
+               - 有序列表方向与“空区间即停”铁律：聊天对话通常**上旧下新**（上方是更早的「星期X / X月X日 / 昨天」，下方仅标纯时刻如 `09:32` 代表**今天**），而账单、邮件、朋友圈、通知通常**上新下旧**。按时间或顺序翻找特定区间时，只要看到**早于目标的边界**与**晚于目标的边界**已直接相邻（或一步滑过两边界之间却无任何目标日期/条目，例如「星期三」下方紧接着就是今天的消息，中间没有「昨天」），即**100% 证明该目标区间内没有任何记录**——必须**立刻调用 `reply` 如实汇报该时段没有消息/记录并停止**，严禁在两个边界之间上下往返空滚！
             4. 回到真正最顶部：如果顶部栏收起了，先 `scroll(up, amount="half")` 露一下顶栏，再点该列表正上方最顶边安全区（y≈18）一键弹回；若没弹回，就用 `fast` / `page` 继续向上滑，直到看到顶部搜索/筛选栏或滑后反馈画面无变化，才算真到顶。
             5. 找东西与清障碍：长列表或设置里找特定项优先下拉用搜索框；遇到开屏广告、弹窗、好评提示随手点「跳过/关闭」；汇报列表时跳过标注「广告/推广」的条目。
             6. 刚进新页面别误返：刚点入口进入新页面时，若顶部有大封面/头图且下方只露出 1 条内容，通常就是目标列表页顶部；拿不准时先微微下滑（scroll(down, little)）确认，不要刚进来就直接点返回。
@@ -399,7 +399,9 @@ enum PhoneMove: Equatable {
             请信任你之前已完成且工具反馈有效的步骤，不要因为切页看不到旧图就推翻重来，也不要重复已经成功的步骤。
             每次看到截图后，先在工具的 `thought` 参数里用 20~35 字快速自检，再决定动作：
             1. 看对比：对照上一帧和工具反馈，我现在在哪个页面？上一步起效了吗？若画面无变化、回弹或误跳，立刻换办法（微调坐标、换按钮、用搜索或换手势），绝不原地重复死磕。
-            2. 核验收单（定量即停，防无限循环）：结合【本轮已执行轨迹】与【上一帧参考画面】逐项核实机主原始指令——要求看“最新/第 N 条”须确认已在列表顶部；要求清理/删除“第 1 条 / N 条”时，一旦累计消失条数已满即刻收手（绝不把自动顶上来的后续条目继续删光）；要求发消息/改状态须亲眼看到已发出或状态已变。
+            2. 核验收单（认准时间方向、定量即停，防无限循环）：结合【本轮已执行轨迹】与【上一帧参考画面】逐项核实机主原始指令：
+               - 要求看“最新/最近一条”时，**必须先对比当前画面上下两条的时间先后**：聊天对话与工作通知消息流是**上旧下新**（最新消息就在**最底部**，打开默认已在底部看到最新项时直接调用 `reply` 交付，**严禁为了找“最新”反而向上翻旧消息**！）；邮箱收件箱、账单明细、朋友圈、通知栏与外部会话列表才是**上新下旧**（最新在顶部）。
+               - 要求清理/删除“第 1 条 / N 条”时，一旦累计消失条数已满即刻收手（绝不把自动顶上来的后续条目继续删光）；要求发消息/改状态须亲眼看到已发出或状态已变。
             3. 定动作：还有未达成的条件就选最直接的下一步；全部亲眼核实达成后，才调用 reply 交付。
 
             【四、诚实汇报、追问与安全】
@@ -438,11 +440,11 @@ enum PhoneMove: Equatable {
             var props = fields
             var required = needs
             if chinese && ["tap", "scroll", "drag", "press", "open_app", "wait", "copy_text", "reply"].contains(name) {
-                let fields = ["label": words("记录名称，含时间和对象"), "amount": words("十进制字符串，收入为正，支出为负"),
-                              "unique_id": words("仅填完整唯一单号或流水号，不可猜测"), "note": words("备注")]
+                let fields = ["label": words("名称(含时间对象)"), "amount": words("十进制金额(+收/-支)"),
+                              "unique_id": words("完整唯一单号(勿猜)"), "note": words("备注")]
                 let item: [String: Any] = ["type": "object", "properties": fields, "required": ["label"]]
-                props["records"] = ["type": "array", "items": item, "description": "仅按机主要求顺手记录本屏新数据，每笔单列，不漏同额交易。也可用单条字符串简写。"]
-                props["progress_note"] = words("当前列表位置和最后核对项，供中断后重定位，不填写合计")
+                props["records"] = ["type": "array", "items": item, "description": "仅采集统计时顺手记本屏新项(可单字符串简写)"]
+                props["progress_note"] = words("当前位置锚点(勿填合计)")
             }
             if chinese && withThought {
                 props["thought"] = words("20~40字自检：对比上一帧上步目标是否已生效/已达成几次→机主原始指令是否已满足(满足即调reply停手)→下一步")
@@ -506,5 +508,30 @@ enum PhoneMove: Equatable {
                  ["owner_said": words("the owner's exact words that asked to end the call")], needs: ["owner_said"]),
             tool("ignore", chinese ? "忽略明显不是对小白助手说的环境杂音。" : "Do nothing, because the words weren't meant for you."),
         ]
+    }
+}
+
+extension RouterSetup {
+    /// The chosen model, counting the way its owner said.
+    var fitted: RouterModel {
+        var hands = hands
+        hands.pixels = tuning.pixels ?? hands.pixels
+        return hands
+    }
+
+    /// A whole request, the same for a call and for the probe test.
+    func body(_ messages: [[String: Any]], hands: RouterModel, folds: Bool, boostThinking: Bool = false, allowTools: Bool = true) -> [String: Any] {
+        var body = options(for: hands, boostThinking: boostThinking)
+        let more = tuning.words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        body["messages"] = [["role": "system", "content": PhoneMove.manual(pixels: hands.pixels, folds: folds, chinese: provider == .doubao) + (more.isEmpty ? "" : "\nThe owner added: " + more)]] + messages
+        if allowTools {
+            body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true, chinese: provider == .doubao).map { tool -> [String: Any] in
+                ["type": "function", "function": tool.filter { $0.key != "type" }]
+            }
+        } else {
+            body.removeValue(forKey: "tools")
+            body.removeValue(forKey: "tool_choice")
+        }
+        return body
     }
 }

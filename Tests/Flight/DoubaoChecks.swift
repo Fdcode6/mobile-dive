@@ -147,38 +147,39 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(PhoneMove.opening("在设置里，") == "设置")
         precondition(PhoneMove.farewell("挂断", heard: "挂断吧"))
 
-        // 10. Doubao RouterSetup request body (curated 3 high-IQ models, dedicated isolated endpoints, 0-1000 coords, legacy config compatibility)
+        // 10. Doubao RouterSetup request body (single-core DeepSeek V4.1 Flash VLM, dedicated isolated endpoint, 0-1000 coords, legacy config compatibility)
         precondition(
             RouterModel.doubaoTested.map(\.id) == [
-                "doubao-seed-2-2-turbo-261215",
                 "deepseek-v4-1-flash-261214",
-                "doubao-seed-2-1-pro-260915",
             ],
-            "only the 3 curated high-IQ models remain in doubaoTested"
+            "only DeepSeek V4.1 Flash remains as the unified single-core visual model"
         )
         let doubao = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "doubao-seed-2-2-turbo-261215", "balanced default is Doubao-Seed 2.2 Turbo")
-        let defaultTurboOpts = doubao.options(for: doubao.hands)
-        precondition(defaultTurboOpts["provider"] == nil && defaultTurboOpts["usage"] == nil, "no openrouter fields")
-        precondition(defaultTurboOpts["model"] as? String == "ep-20261224183837-kkwsf" && defaultTurboOpts["service_tier"] == nil && defaultTurboOpts["reasoning_effort"] as? String == "none", "2.2-turbo routes to dedicated endpoint")
+        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "deepseek-v4-1-flash-261214", "all Doubao presets converge to DeepSeek V4.1 Flash")
+        let defaultOpts = doubao.options(for: doubao.hands)
+        precondition(defaultOpts["provider"] == nil && defaultOpts["usage"] == nil, "no openrouter fields")
+        precondition(defaultOpts["model"] as? String == "ep-20261224184304-b98kw" && defaultOpts["service_tier"] == nil && defaultOpts["reasoning_effort"] as? String == "none", "deepseek-v4-1-flash routes to dedicated endpoint with effort=none")
 
         let enc = try JSONEncoder().encode(doubao)
         let dec = try JSONDecoder().decode(RouterSetup.self, from: enc)
         precondition(dec == doubao && dec.provider == .doubao, "setup codable roundtrip")
 
-        // Legacy saved config containing obsolete fastTier key still decodes cleanly without failing.
-        let legacyJSON = Data(#"{"vendor":"doubao","fastTier":true,"ears":"elevenlabs/scribe-v3-live","eager":true,"instant":true,"hands":{"id":"doubao-seed-2-0-lite-260428","name":"Lite","maker":"火山方舟","pixels":false}}"#.utf8)
+        // Legacy saved config containing obsolete fastTier / autoRoute / retired Doubao visual model keys still decodes cleanly without failing.
+        let legacyJSON = Data(#"{"vendor":"doubao","fastTier":true,"autoRoute":true,"ears":"elevenlabs/scribe-v3-live","eager":true,"instant":true,"hands":{"id":"doubao-seed-2-2-turbo-261215","name":"2.2 Turbo","maker":"火山方舟","pixels":false}}"#.utf8)
         let legacy = try JSONDecoder().decode(RouterSetup.self, from: legacyJSON)
-        precondition(legacy.provider == .doubao, "legacy JSON with retired fastTier key decodes safely")
+        precondition(legacy.provider == .doubao, "legacy JSON with retired fastTier/autoRoute keys decodes safely")
 
-        // Verify Doubao-Seed 2.1 Pro & DeepSeek V4.1 Flash (VLM) dedicated endpoints & presets
-        let pro21 = RouterSetup.Preset.careful.doubaoModel
-        let proOpts = doubao.options(for: pro21)
-        precondition(pro21.id == "doubao-seed-2-1-pro-260915" && proOpts["model"] as? String == "ep-20261224184155-mzwkv" && proOpts["service_tier"] == nil && proOpts["reasoning_effort"] as? String == "minimal", "2.1-pro uses dedicated endpoint")
+        // Verify all presets map to single-core DeepSeek V4.1 Flash & retired Doubao visual endpoints are removed
+        let carefulDS = RouterSetup.Preset.careful.doubaoModel
         let ds41 = RouterSetup.Preset.fastest.doubaoModel
-        let dsOpts = doubao.options(for: ds41)
-        precondition(ds41.id == "deepseek-v4-1-flash-261214" && dsOpts["model"] as? String == "ep-20261224184304-b98kw" && dsOpts["service_tier"] == nil && dsOpts["reasoning_effort"] as? String == "none", "deepseek-v4-1-flash uses dedicated endpoint and effort=none")
-        precondition(RouterModel.doubaoTested.allSatisfy { !$0.pixels && $0.extra == nil }, "all doubao 0-1000 without hardcoded extra")
+        precondition(
+            carefulDS.id == "deepseek-v4-1-flash-261214"
+            && ds41.id == "deepseek-v4-1-flash-261214"
+            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-2-turbo-261215"] == nil
+            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-1-pro-260915"] == nil,
+            "retired Doubao visual models removed from active endpoints and presets"
+        )
+        precondition(RouterModel.doubaoTested.allSatisfy { !$0.pixels && $0.extra == nil }, "single-core model uses 0-1000 without hardcoded extra")
 
         // 11. Real Chinese input via clipboard paste (`rr_device_paste`) in Doubao mode.
         // P1-2: submit=true MUST NOT bundle .enter in the same batch as .paste!
@@ -214,7 +215,8 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("自身实时活动面板禁区")
             && cnPrompt.contains("原地顶替")
             && cnPrompt.contains("整摞清理")
-            && cnPrompt.contains("直接一步清除卡片"),
+            && cnPrompt.contains("直接一步清除卡片")
+            && cnPrompt.contains("空区间即停"),
             "first-principles chinese foldable prompt"
         )
         precondition(RouterModel.doubaoTested.allSatisfy { $0.chains == true }, "all doubao models enable multi-tap chains")
@@ -301,29 +303,20 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
-        // 15. RouterSetup dynamic boostThinking & manual Doubao thinking level mapping
+        // 15. RouterSetup dynamic boostThinking & manual thinking level mapping on DeepSeek V4.1 Flash
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
-        precondition(calmOpts["reasoning_effort"] as? String == "none" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates 2.2-turbo none -> low")
-        let proCalm = boostSetup.options(for: pro21, boostThinking: false)
-        let proBoost = boostSetup.options(for: pro21, boostThinking: true)
-        precondition(proCalm["reasoning_effort"] as? String == "minimal" && proBoost["reasoning_effort"] as? String == "low", "boostThinking elevates 2.1-pro minimal -> low")
-        let dsBoost = boostSetup.options(for: ds41, boostThinking: true)
-        precondition(dsBoost["reasoning_effort"] as? String == "low" && (dsBoost["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates deepseek-v4-1-flash none -> low")
+        precondition(calmOpts["reasoning_effort"] as? String == "none" && boostedOpts["reasoning_effort"] as? String == "low" && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400, "boostThinking elevates deepseek-v4-1-flash none -> low")
         precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
         boostSetup.tuning.thinking = .minimal
-        precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none" && boostSetup.options(for: pro21)["reasoning_effort"] as? String == "minimal", "minimal maps to none on DeepSeek V4.1 Flash and minimal on 2.1 Pro")
+        precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none", "minimal maps to none on DeepSeek V4.1 Flash")
         boostSetup.tuning.thinking = .low
         let lowOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         precondition(lowOpts["reasoning_effort"] as? String == "low" && (lowOpts["max_tokens"] as? Int ?? 0) >= 2400 && boostSetup.doubaoThinkingBadge == "轻度思考", "manual low thinking bumps max_tokens")
         boostSetup.tuning.thinking = .medium
-        let proMedOpts = boostSetup.options(for: pro21, boostThinking: false)
-        precondition(proMedOpts["reasoning_effort"] as? String == "medium" && (proMedOpts["max_tokens"] as? Int ?? 0) == 8000, "2.1-pro supports native medium thinking")
-        let turboModel = RouterModel.doubaoTested.first { $0.id == "doubao-seed-2-2-turbo-261215" }!
-        let turboMedOpts = boostSetup.options(for: turboModel, boostThinking: false)
         let dsMedOpts = boostSetup.options(for: ds41, boostThinking: false)
-        precondition(turboMedOpts["reasoning_effort"] as? String == "high" && dsMedOpts["reasoning_effort"] as? String == "high", "2.2-turbo and deepseek-v4-1-flash map medium -> high safely")
+        precondition(dsMedOpts["reasoning_effort"] as? String == "high" && (dsMedOpts["max_tokens"] as? Int ?? 0) == 8000, "deepseek-v4-1-flash maps medium -> high safely")
         boostSetup.tuning.thinking = .high
         let lockedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
         precondition(lockedOpts["reasoning_effort"] as? String == "high", "manual thinking setting is respected")
@@ -1037,49 +1030,14 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("use_keyboard=true falls back to hardware HID strokes")
         }
 
-        // 31. SmartModelRouter 3-tier monotonic escalation, VolcPricing peak/off-peak & cache savings, SSE usage capture, ChatHistory receipt & UsageLedgerStore
-        var autoSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        precondition(autoSetup.autoRouting && autoSetup.doubaoModelTitle == "智能自动调度", "autoRouting defaults to enabled")
+        // 31. Single-core DeepSeek V4.1 Flash setup, VolcPricing peak/off-peak & cache savings, SSE usage capture, ChatHistory receipt & UsageLedgerStore
+        let autoSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
+        precondition(autoSetup.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "single-core model title")
         let streamOpts = autoSetup.options(for: autoSetup.hands)["stream_options"] as? [String: Any]
         precondition(streamOpts?["include_usage"] as? Bool == true, "stream_options.include_usage enabled for Doubao/Ark")
 
-        autoSetup.autoRouting = false
         let manualRoundtrip = try JSONDecoder().decode(RouterSetup.self, from: try JSONEncoder().encode(autoSetup))
-        precondition(!manualRoundtrip.autoRouting && manualRoundtrip.doubaoModelTitle == "Doubao-Seed 2.2 Turbo", "manual model lock persists cleanly")
-        autoSetup.autoRouting = true
-
-        // Routine single-app commands start on DeepSeek V4.1 Flash, escalate to 2.2 Turbo on missed tap, stay monotonic, and escalate to 2.1 Pro on boost
-        for simpleCmd in ["打开微信看一下朋友圈", "打开通知栏，帮我清理第一条通知", "帮我打开 QQ 邮箱，看一下最新一封邮件"] {
-            precondition(!SmartModelRouter.isComplexCommand(simpleCmd), "simple command must start on Flash: \(simpleCmd)")
-        }
-        for complexCmd in ["去京东复制最新订单号发给微信张三", "帮我对比美团和淘宝哪个更便宜"] {
-            precondition(SmartModelRouter.isComplexCommand(complexCmd), "cross-app command starts on 2.2 Turbo: \(complexCmd)")
-        }
-        var cruise = SmartModelRouter.TurnSession(command: "逐条查看", setup: autoSetup)
-        for step in 0..<120 {
-            _ = cruise.selectModel(turn: step, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
-            precondition(cruise.tier == .flash)
-        }
-        _ = cruise.selectModel(turn: 120, boostActive: true, hadMissedOrUnchanged: true, strikes: 0, steered: false)
-        for step in 1...3 {
-            _ = cruise.selectModel(turn: 120 + step, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
-            precondition(cruise.tier == (step == 3 ? .flash : .pro))
-        }
-        var routeTurn = SmartModelRouter.TurnSession(command: "打开微信看一下朋友圈", setup: autoSetup)
-        let s0 = routeTurn.selectModel(turn: 0, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
-        precondition(s0.model.id == "deepseek-v4-1-flash-261214" && s0.escalatedFrom == nil, "step 1 starts on DeepSeek V4.1 Flash")
-        let s1 = routeTurn.selectModel(turn: 1, boostActive: false, hadMissedOrUnchanged: true, strikes: 0, steered: false)
-        precondition(s1.model.id == "doubao-seed-2-2-turbo-261215" && s1.escalatedFrom == .flash, "missed tap escalates Flash -> 2.2 Turbo")
-        let s2 = routeTurn.selectModel(turn: 2, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
-        precondition(s2.model.id == "doubao-seed-2-2-turbo-261215" && s2.escalatedFrom == nil, "monotonic within turn preserves 2.2 Turbo prefix cache")
-        let s3 = routeTurn.selectModel(turn: 3, boostActive: true, hadMissedOrUnchanged: true, strikes: 0, steered: false)
-        precondition(s3.model.id == "doubao-seed-2-1-pro-260915" && s3.escalatedFrom == .turbo, "guard boost escalates 2.2 Turbo -> 2.1 Pro")
-
-        var lockedSetup = autoSetup
-        lockedSetup.autoRouting = false
-        lockedSetup.hands = RouterSetup.Preset.fastest.doubaoModel
-        var lockedTurn = SmartModelRouter.TurnSession(command: "去京东复制最新订单号发给微信张三", setup: lockedSetup)
-        precondition(lockedTurn.selectModel(turn: 3, boostActive: true, hadMissedOrUnchanged: true, strikes: 2, steered: true).model.id == "deepseek-v4-1-flash-261214", "manual lock never switches model")
+        precondition(manualRoundtrip.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "single-core model setup persists cleanly")
 
         // Verify VolcPricing peak vs off-peak Beijing timestamps & cache savings
         let bjCal = VolcPricing.beijingCalendar
@@ -1113,16 +1071,15 @@ enum RouterVault { static func read() -> String? { nil } }
         let turnReceipt = TurnUsageReceipt(
             timestamp: wedEvening,
             command: "打开微信看一下朋友圈",
-            autoRouted: true,
             stepBills: [
                 TurnStepBill(stepIndex: 1, actionSummary: "打开 微信", modelID: "deepseek-v4-1-flash-261214", usage: sampleUsage, at: wedEvening),
-                TurnStepBill(stepIndex: 2, actionSummary: "核验交付", modelID: "doubao-seed-2-2-turbo-261215", usage: sampleUsage, at: wedEvening),
+                TurnStepBill(stepIndex: 2, actionSummary: "核验交付", modelID: "deepseek-v4-1-flash-261214", usage: sampleUsage, at: wedEvening),
             ],
             actionSteps: 2,
             ttsCharacters: 13
         )
         billHist.attachReceipt(turnReceipt)
-        precondition(billHist.entries.last?.receipt == turnReceipt && turnReceipt.escalated && turnReceipt.cardBadgeText.hasPrefix("¥") && turnReceipt.cardBadgeText.contains("智能升档 DeepSeek→2.2 Turbo"), "receipt attaches after commitAssistant with price-first anti-truncation badge")
+        precondition(billHist.entries.last?.receipt == turnReceipt && !turnReceipt.escalated && turnReceipt.cardBadgeText.hasPrefix("¥") && turnReceipt.cardBadgeText.contains("DeepSeek V4.1"), "receipt attaches after commitAssistant with price-first anti-truncation badge")
 
         let ledgerFile = UUID().uuidString + "-billing.json"
         let directory = FileManager.default.temporaryDirectory
@@ -1132,7 +1089,10 @@ enum RouterVault { static func read() -> String? { nil } }
         let thuNow = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12, minute: 0))!
         precondition(ledger.yesterdaySummary(now: thuNow).turns == 1 && ledger.todaySummary(now: thuNow).turns == 0, "Beijing day bucketing")
         let reloadedLedger = UsageLedgerStore(persist: true, filename: ledgerFile, directory: directory)
-        precondition(reloadedLedger.lifetimeSummary.turns == 1 && reloadedLedger.sourceBreakdown().count == 4, "UsageLedgerStore persistence roundtrip")
+        precondition(reloadedLedger.lifetimeSummary.turns == 1 && reloadedLedger.sourceBreakdown().count == 2, "UsageLedgerStore persistence roundtrip shows single-core DeepSeek + TTS")
+        let historicalProCost = VolcPricing.calculateStepCost(modelID: "doubao-seed-2-1-pro-260915", usage: sampleUsage, at: wedEvening)
+        let historicalTurboCost = VolcPricing.calculateStepCost(modelID: "doubao-seed-2-2-turbo-261215", usage: sampleUsage, at: wedEvening)
+        precondition(abs(historicalProCost.costRMB - 0.0372) < 1e-7 && abs(historicalTurboCost.costRMB - 0.0159) < 1e-7, "historical Doubao receipts retain accurate pricing")
 
         // 32. ScreenOCR offline laser ranging (GPU-free, sub-word bounding boxes, Dynamic Island exclusion), wait_for_owner takeover, copy_text clipboard, and soft-keyboard occlusion guard
         precondition(!ScreenOCR.usesGPU, "ScreenOCR never binds Metal GPU for background safety")
@@ -1235,6 +1195,212 @@ enum RouterVault { static func read() -> String? { nil } }
         _ = kbGuard.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: true, afterOutline: kbScreen2)
         precondition(!kbGuard.keyboardLikelyVisible, "effective scroll clears soft-keyboard flag")
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR, wait_for_owner, copy_text and keyboard guard")
+        // 33. Geometric scroll-reversal guard defeats inertial pixel-offset oscillation while allowing split-pane & single-overshoot scrolling
+        func distinctViewport(_ seed: Int) -> [UInt8] {
+            (0..<(48 * 96)).map { idx in UInt8((idx * 17 + seed * 53) % 251) }
+        }
+        var revGuard = OperationGuard()
+        revGuard.observeInitialScreen(distinctViewport(0))
+        // 3 upward scrolls on right split-pane (x = 0.65) -> 0 reversals, newViewport = true
+        for s in 1...3 {
+            let r = revGuard.recordStep(
+                actionName: "scroll",
+                dragLine: (0.65, 0.15, 0.65, 0.77),
+                toolSucceeded: true,
+                screenChanged: true,
+                afterOutline: distinctViewport(s)
+            )
+            precondition(revGuard.scrollReversals == 0 && r.newViewport && r.warnings.isEmpty && !r.shouldCloseout, "unidirectional scroll is normal progress")
+        }
+        // 1st reversal (up -> down) + continued downward scrolls -> allowed without false warning (normal overshoot adjustment)
+        for s in 4...6 {
+            let r = revGuard.recordStep(
+                actionName: "scroll",
+                dragLine: (0.65, 0.77, 0.65, 0.15),
+                toolSucceeded: true,
+                screenChanged: true,
+                afterOutline: distinctViewport(s)
+            )
+            precondition(revGuard.scrollReversals == 1 && r.newViewport && r.warnings.isEmpty && !r.shouldCloseout, "single scroll reversal does not false-alarm")
+        }
+        // 2nd reversal (down -> up on same pane, even with distinct inertial pixels!) -> blocks newViewport, triggers boost + empty-interval warning
+        let rev2 = revGuard.recordStep(
+            actionName: "scroll",
+            dragLine: (0.65, 0.15, 0.65, 0.77),
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(7)
+        )
+        precondition(
+            revGuard.scrollReversals == 2
+            && !rev2.newViewport
+            && rev2.triggeredBoost
+            && rev2.warnings.contains { $0.contains("往返折返滚动") && $0.contains("没有任何记录") }
+            && !rev2.shouldCloseout,
+            "2nd scroll reversal blocks infinite budget extension and triggers boost + empty-interval warning"
+        )
+        // 3rd reversal (up -> down) -> still warns, not closed out yet
+        let rev3 = revGuard.recordStep(
+            actionName: "scroll",
+            dragLine: (0.65, 0.77, 0.65, 0.15),
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(8)
+        )
+        precondition(revGuard.scrollReversals == 3 && !rev3.newViewport && !rev3.shouldCloseout, "3rd reversal gives boosted 2.2 Turbo one more step")
+        // 4th reversal (down -> up) -> hard safety-net closeout
+        let rev4 = revGuard.recordStep(
+            actionName: "scroll",
+            dragLine: (0.65, 0.15, 0.65, 0.77),
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(9)
+        )
+        precondition(revGuard.scrollReversals == 4 && rev4.shouldCloseout && rev4.closeoutReason?.contains("反复往返滚动") == true, "4th scroll reversal triggers deterministic closeout")
+
+        // Verify scrolling a DIFFERENT split-pane column (x = 0.20 vs x = 0.72) or recording a confirmed item resets scrollReversals cleanly
+        var splitGuard = OperationGuard()
+        splitGuard.observeInitialScreen(distinctViewport(20))
+        _ = splitGuard.recordStep(actionName: "scroll", dragLine: (0.72, 0.15, 0.72, 0.77), toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(21))
+        _ = splitGuard.recordStep(actionName: "scroll", dragLine: (0.72, 0.77, 0.72, 0.15), toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(22))
+        precondition(splitGuard.scrollReversals == 1)
+        let leftPane = splitGuard.recordStep(actionName: "scroll", dragLine: (0.20, 0.15, 0.20, 0.77), toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(23))
+        precondition(splitGuard.scrollReversals == 0 && leftPane.newViewport && leftPane.warnings.isEmpty, "switching to left split-pane resets scrollReversals")
+        _ = splitGuard.recordStep(actionName: "scroll", dragLine: (0.20, 0.77, 0.20, 0.15), toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(24))
+        precondition(splitGuard.scrollReversals == 1)
+        let confirmedReset = splitGuard.recordStep(actionName: "scroll", dragLine: (0.20, 0.15, 0.20, 0.77), confirmedRecord: true, toolSucceeded: true, screenChanged: true, afterOutline: distinctViewport(25))
+        precondition(splitGuard.scrollReversals == 0 && confirmedReset.newViewport && confirmedReset.warnings.isEmpty, "confirming a notebook record resets scrollReversals")
+
+        // 34. Dual-scale local pixel diff (unfolded Dynamic Island timer masking + local checkbox rescue) & same-spot dead-tap guard + leading wake-echo strip
+        if let cs2 = CGColorSpace(name: CGColorSpace.sRGB),
+           let ctxA = CGContext(data: nil, width: 1536, height: 1080, bitsPerComponent: 8, bytesPerRow: 0, space: cs2, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+           let ctxB = CGContext(data: nil, width: 1536, height: 1080, bitsPerComponent: 8, bytesPerRow: 0, space: cs2, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+           let ctxC = CGContext(data: nil, width: 1536, height: 1080, bitsPerComponent: 8, bytesPerRow: 0, space: cs2, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            for c in [ctxA, ctxB, ctxC] {
+                c.setFillColor(red: 0.94, green: 0.94, blue: 0.96, alpha: 1)
+                c.fill(CGRect(x: 0, y: 0, width: 1536, height: 1080))
+            }
+            // Frame B: ONLY the unfolded right-side Dynamic Island / clock rail (x >= 0.86, top y <= 0.30) changes brightly (simulating 00:21 -> 00:22 timer tick)
+            ctxB.setFillColor(red: 0.05, green: 0.05, blue: 0.05, alpha: 1)
+            ctxB.fill(CGRect(x: 1350, y: 1080 - 300, width: 160, height: 220))
+            // Frame C: A tiny checkbox right at tap target (x=0.262, top-down y=0.224 -> CG bottom-up y = 1080*(1-0.224) = 838) toggles color!
+            ctxC.setFillColor(red: 0.10, green: 0.45, blue: 0.95, alpha: 1)
+            ctxC.fill(CGRect(x: 1536 * 0.262 - 22, y: 1080 * (1 - 0.224) - 18, width: 44, height: 36))
+
+            if let imgA = ctxA.makeImage(), let imgB = ctxB.makeImage(), let imgC = ctxC.makeImage() {
+                let outA = ScreenPatch.outline(imgA, folds: true)
+                let outB = ScreenPatch.outline(imgB, folds: true)
+                let outC = ScreenPatch.outline(imgC, folds: true)
+                precondition(!ScreenPatch.differs(outA, outB), "unfolded right-side Dynamic Island timer tick is completely masked out of outline diff")
+                let missedAssess = ScreenPatch.assessStepChange(
+                    actionName: "tap",
+                    beforeImage: imgA,
+                    afterImage: imgB,
+                    beforeOutline: outA,
+                    afterOutline: outB,
+                    tapPoint: CGPoint(x: 0.262, y: 0.224)
+                )
+                precondition(!missedAssess.effectiveChanged && missedAssess.tapSiteStatic, "missed tap at (262,224) with right-rail timer tick is locally classified as UNCHANGED")
+
+                let checkboxAssess = ScreenPatch.assessStepChange(
+                    actionName: "tap",
+                    beforeImage: imgA,
+                    afterImage: imgC,
+                    beforeOutline: outA,
+                    afterOutline: outC,
+                    tapPoint: CGPoint(x: 0.262, y: 0.224)
+                )
+                precondition(checkboxAssess.effectiveChanged && !checkboxAssess.tapSiteStatic, "tiny checkbox toggle right at tap coordinate is rescued by local pixel patch delta")
+            }
+        }
+
+        // Verify same-spot static tap guard when a background carousel elsewhere on screen changes (>24 cells) while (262,224) stays dead
+        var deadTapGuard = OperationGuard()
+        deadTapGuard.observeInitialScreen(distinctViewport(40))
+        // 1st tap on dead spot with moving background: recorded silently, no premature escalation
+        let dt1 = deadTapGuard.recordStep(
+            actionName: "tap",
+            tapPoint: CGPoint(x: 0.262, y: 0.224),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(41)
+        )
+        precondition(dt1.missedTap == nil && dt1.warnings.isEmpty && !dt1.triggeredBoost, "1st tap with moving background waits before warning")
+        // 2nd tap at same dead spot: forces red crosshair (missedTap) + warning + DeepSeek low-thinking boost!
+        let dt2 = deadTapGuard.recordStep(
+            actionName: "tap",
+            tapPoint: CGPoint(x: 0.264, y: 0.226),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(42)
+        )
+        precondition(
+            dt2.missedTap != nil
+            && dt2.triggeredBoost
+            && !dt2.newViewport
+            && dt2.warnings.contains { $0.contains("落点周围画面毫无变化") },
+            "2nd same-spot dead tap draws crosshair, runs OCR & warns on DeepSeek"
+        )
+        // 3rd tap at same dead spot: continues warning + boost
+        let dt3 = deadTapGuard.recordStep(
+            actionName: "tap",
+            tapPoint: CGPoint(x: 0.262, y: 0.224),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(43)
+        )
+        precondition(dt3.missedTap != nil && dt3.triggeredBoost && !dt3.shouldCloseout, "3rd same-spot dead tap maintains boost")
+        // 4th tap at same dead spot: hard safety closeout (never pokes 9 times!)
+        let dt4 = deadTapGuard.recordStep(
+            actionName: "tap",
+            tapPoint: CGPoint(x: 0.262, y: 0.224),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: distinctViewport(44)
+        )
+        precondition(dt4.shouldCloseout && dt4.closeoutReason?.contains("反复连续点击") == true, "4th same-spot dead tap terminates cleanly")
+
+        // Verify DoubaoEcho.stripLeadingSpokenPrefix strips wake-ack bleed without harming real "我在..." user sentences
+        precondition(
+            DoubaoEcho.stripLeadingSpokenPrefix("我在听。帮我看一下我钉钉消息里面有个什么最新工单是啥呀？", recentSpoken: ["我在听，请说"])
+                == "帮我看一下我钉钉消息里面有个什么最新工单是啥呀？",
+            "strips '我在听。' wake-ack bleed from start of user command"
+        )
+        precondition(
+            DoubaoEcho.stripLeadingSpokenPrefix("在呢，请说，打开微信看一下余额", recentSpoken: ["在呢，请说"])
+                == "打开微信看一下余额",
+            "strips full two-clause wake-ack bleed"
+        )
+        precondition(
+            DoubaoEcho.stripLeadingSpokenPrefix("我在钉钉里找一下最新工单", recentSpoken: ["我在，请说"])
+                == "我在钉钉里找一下最新工单",
+            "never strips user's own '我在钉钉...' when no separator follows 2-char '我在'"
+        )
+
+        // 35. Deterministic .sortedKeys JSON serialization guarantees 100% byte-identical prefix for KV-cache & acceptance rule teaches bottom-newest chat streams
+        let dsModel = RouterSetup.Preset.fastest.doubaoModel
+        let sampleMsgs: [[String: Any]] = [["role": "user", "content": "帮我看一下钉钉最新工单"]]
+        let firstBytes = try JSONSerialization.data(
+            withJSONObject: autoSetup.body(sampleMsgs, hands: dsModel, folds: true, boostThinking: false, allowTools: true),
+            options: [.sortedKeys]
+        )
+        for _ in 0..<10 {
+            let nextBytes = try JSONSerialization.data(
+                withJSONObject: autoSetup.body(sampleMsgs, hands: dsModel, folds: true, boostThinking: false, allowTools: true),
+                options: [.sortedKeys]
+            )
+            precondition(firstBytes == nextBytes, ".sortedKeys guarantees 100% byte-for-byte deterministic tools & system prefix for KV cache")
+        }
+        let updatedManual = PhoneMove.manual(pixels: false, folds: true, chinese: true)
+        precondition(
+            updatedManual.contains("严禁为了找“最新”反而向上翻旧消息") && !updatedManual.contains("须确认已在列表顶部"),
+            "acceptance rule distinguishes bottom-newest chat/work-notice streams from top-newest feeds"
+        )
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff and deterministic KV cache")
     }
 }

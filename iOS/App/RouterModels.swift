@@ -23,22 +23,15 @@ extension RouterModel {
 
     /// 火山方舟专属隔离接入点映射（独立限流与账单隔离）。
     static let doubaoDedicatedEndpoints: [String: String] = [
-        "doubao-seed-2-2-turbo-261215": "ep-20261224183837-kkwsf",
         "deepseek-v4-1-flash-261214": "ep-20261224184304-b98kw",
-        "doubao-seed-2-1-pro-260915": "ep-20261224184155-mzwkv",
     ]
 
     var doubaoDedicatedEndpoint: String? { Self.doubaoDedicatedEndpoints[id] }
 
-    /// 火山方舟精简高智商视觉多模态主力模型清单（2026-12-24 实测）。
-    /// 统一使用 0–1000 归一化坐标（pixels = false）。
+    /// 火山方舟单核视觉多模态主力模型（全程不切模型，100% 保持前缀缓存不断裂；统一使用 0–1000 归一化坐标）。
     static let doubaoTested = [
-        RouterModel(id: "doubao-seed-2-2-turbo-261215", name: "Doubao-Seed 2.2 Turbo", maker: "火山方舟", pixels: false,
-                    chains: true, reasoning: #"{"effort":"none"}"#, pace: 1.8, passed: nil, cents: 20),
         RouterModel(id: "deepseek-v4-1-flash-261214", name: "DeepSeek V4.1 Flash (VLM)", maker: "火山方舟", pixels: false,
                     chains: true, reasoning: #"{"effort":"none"}"#, pace: 1.5, passed: nil, cents: 8),
-        RouterModel(id: "doubao-seed-2-1-pro-260915", name: "Doubao-Seed 2.1 Pro", maker: "火山方舟", pixels: false,
-                    chains: true, reasoning: #"{"effort":"minimal"}"#, pace: 2.2, passed: nil, cents: 45),
     ]
 }
 extension RouterSetup.Preset {
@@ -50,10 +43,6 @@ extension RouterSetup.Preset {
         }
     }
     var doubaoModel: RouterModel {
-        switch self {
-        case .fastest: RouterModel.doubaoTested[1] // DeepSeek V4.1 Flash (VLM)
-        case .balanced: RouterModel.doubaoTested[0] // Doubao-Seed 2.2 Turbo 默认推荐
-        case .careful: RouterModel.doubaoTested[2] // Doubao-Seed 2.1 Pro
-        }
+        RouterModel.doubaoTested[0]
     }
 }

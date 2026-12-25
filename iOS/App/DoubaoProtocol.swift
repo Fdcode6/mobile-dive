@@ -469,6 +469,54 @@ enum DoubaoEcho {
         guard chars.count >= 2 else { return [] }
         return (0 ..< chars.count - 1).map { String([chars[$0], chars[$0 + 1]]) }
     }
+
+    /// 剥离用户抢话时粘连在指令开头的 AI 唤醒/应答外放尾音（例如刚播报「我在听，请说」时用户开口变成「我在听。帮我看一下钉钉」）。
+    static func stripLeadingSpokenPrefix(_ heard: String, recentSpoken: [String]) -> String {
+        let trimmed = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !recentSpoken.isEmpty else { return trimmed }
+
+        let separators = CharacterSet(charactersIn: "。，,！!？?；;：:、 \t\n")
+        var clauses = [String]()
+        for phrase in recentSpoken {
+            let cleanPhrase = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (2...12).contains(cleanPhrase.count) {
+                clauses.append(cleanPhrase)
+            }
+            for piece in cleanPhrase.components(separatedBy: separators) {
+                let p = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                if (2...8).contains(p.count) {
+                    clauses.append(p)
+                }
+            }
+        }
+        // 优先匹配更长的前缀，避免只剥半截
+        let sortedClauses = Array(Set(clauses)).sorted { $0.count > $1.count }
+        guard !sortedClauses.isEmpty else { return trimmed }
+
+        var current = trimmed
+        var strippedAny = false
+        for _ in 0..<2 {
+            var matchedOnce = false
+            for clause in sortedClauses where current.hasPrefix(clause) {
+                let afterClause = current.dropFirst(clause.count)
+                guard let firstNext = afterClause.unicodeScalars.first else { continue }
+                let hasSeparator = separators.contains(firstNext)
+                // 2 字短词（如“我在”）必须后接明确标点停顿才剥离，绝不误伤“我在钉钉里看下消息”
+                guard hasSeparator || clause.count >= 3 else { continue }
+                var remainder = String(afterClause)
+                while let sc = remainder.unicodeScalars.first, separators.contains(sc) {
+                    remainder.unicodeScalars.removeFirst()
+                }
+                guard remainder.count >= 3 else { continue }
+                current = remainder
+                strippedAny = true
+                matchedOnce = true
+                break
+            }
+            if !matchedOnce { break }
+        }
+        return strippedAny ? current : trimmed
+    }
 }
 
 enum DoubaoGzip {

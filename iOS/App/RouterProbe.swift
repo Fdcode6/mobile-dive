@@ -1,30 +1,6 @@
 import Foundation
 import UIKit
 
-extension RouterSetup {
-    /// The chosen model, counting the way its owner said.
-    var fitted: RouterModel {
-        var hands = hands
-        hands.pixels = tuning.pixels ?? hands.pixels
-        return hands
-    }
-    /// A whole request, the same for a call and for the test below.
-    func body(_ messages: [[String: Any]], hands: RouterModel, folds: Bool, boostThinking: Bool = false, allowTools: Bool = true) -> [String: Any] {
-        var body = options(for: hands, boostThinking: boostThinking)
-        let more = tuning.words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        body["messages"] = [["role": "system", "content": PhoneMove.manual(pixels: hands.pixels, folds: folds, chinese: provider == .doubao) + (more.isEmpty ? "" : "\nThe owner added: " + more)]] + messages
-        if allowTools {
-            body["tools"] = PhoneMove.tools(pixels: hands.pixels, chains: hands.chains == true, chinese: provider == .doubao).map { tool -> [String: Any] in
-                ["type": "function", "function": tool.filter { $0.key != "type" }]
-            }
-        } else {
-            body.removeValue(forKey: "tools")
-            body.removeValue(forKey: "tool_choice")
-        }
-        return body
-    }
-}
-
 /// One tap on a drawn keypad, asked for the way a call does. It shows whether a
 /// model sees, uses tools and counts as expected before a call depends on it.
 enum RouterProbe {
@@ -58,7 +34,7 @@ enum RouterProbe {
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         let http = URLSession(configuration: .ephemeral)
         // So the time is the model's and not the first connection's.
         if setup.provider == .openRouter { _ = await RouterCatalog.credit() }

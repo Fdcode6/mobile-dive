@@ -87,12 +87,6 @@ struct RouterSetup: Codable, Equatable, Sendable {
     var eager = true
     /// Do "Open Maps" or "Go home" without a model.
     var instant = true
-    /// 火山方舟专用：是否开启「智能自动调度」（日常 DeepSeek V4.1 先锋极速省钱，复杂长链路或点偏卡壳自动阶梯升档 2.2 Turbo / 2.1 Pro）。默认开启。
-    private var autoRoute: Bool?
-    var autoRouting: Bool {
-        get { autoRoute ?? true }
-        set { autoRoute = newValue }
-    }
     /// Optional, so a setup saved by an earlier build still opens.
     private var tuned: RouterTuning?
     var tuning: RouterTuning {
@@ -114,9 +108,9 @@ struct RouterSetup: Codable, Equatable, Sendable {
         }
     }
 
-    /// 当前模型显示名（开启智能自动调度时展示「智能自动调度」）。
+    /// 当前模型显示名。
     var doubaoModelTitle: String {
-        autoRouting ? "智能自动调度" : hands.name
+        hands.name
     }
 
     /// 供顶部标签/设置摘要展示的简短思考后缀（自动模式不额外占字数）。
@@ -133,9 +127,9 @@ struct RouterSetup: Codable, Equatable, Sendable {
     /// How many of the settings under Advanced its owner has changed.
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
-    /// 部分火山方舟模型（2.2 Turbo、DeepSeek V4.1 Flash）的 reasoning_effort 枚举为 none/low/high，不支持 minimal/medium。
+    /// DeepSeek V4.1 Flash 的 reasoning_effort 枚举为 none/low/high，不支持 minimal/medium。
     static func usesNoneReasoningScale(_ modelID: String) -> Bool {
-        modelID == "doubao-seed-2-2-turbo-261215" || modelID.hasPrefix("deepseek-v4-1-flash")
+        modelID.hasPrefix("deepseek-v4-1-flash")
     }
 
     /// Everything in a request but its words, picture and tools.
@@ -253,7 +247,7 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 if let known = RouterModel.doubaoTested.first(where: { $0.id == setup.hands.id }) {
                     setup.hands = known
                 } else {
-                    // 已下线的旧版 Lite / Mini / 2.1 Turbo 配置自动升级到当前主力推荐模型
+                    // 已下线的旧版豆包视觉模型配置自动收敛到单核主力 DeepSeek V4.1 Flash
                     setup.hands = Preset.balanced.doubaoModel
                     migrated = true
                 }
@@ -356,7 +350,7 @@ enum RouterCatalog {
 
 /// 校验火山方舟 API Key 是否有效（最小请求）。
 enum DoubaoCatalog {
-    static func accepts(_ arkKey: String, model: String = "doubao-seed-2-2-turbo-261215") async throws -> Bool {
+    static func accepts(_ arkKey: String, model: String = RouterModel.doubaoTested[0].doubaoDedicatedEndpoint ?? RouterModel.doubaoTested[0].id) async throws -> Bool {
         var request = URLRequest(url: RouterSetup.Provider.doubao.chatURL, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("Bearer " + arkKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
