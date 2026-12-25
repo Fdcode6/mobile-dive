@@ -42,6 +42,7 @@ enum VoiceChimeKind: Sendable {
     var onTurnReceipt: ((TurnUsageReceipt) -> Void)? { get set }
     var onAsk: ((OwnerAsk) async -> Bool)? { get set }
     var onAsked: ((OwnerAsk) -> Void)? { get set }
+    var onOwnerWait: ((String?) -> Void)? { get set }
     var onStep: ((SessionStep) -> Void)? { get set }
     var onFrame: (() -> Void)? { get set }
     var onError: ((FlightFault?) -> Void)? { get set }
@@ -63,12 +64,14 @@ enum VoiceChimeKind: Sendable {
     func noteSpoken(_ text: String)
     func say(_ text: String) -> Bool
     func answer(_ id: UUID, _ yes: Bool)
+    func resolveOwnerWait(resume: Bool)
     func close()
 }
 extension PhoneCall {
     func resume(after previous: any PhoneCall) {}
     func setPaused(_ paused: Bool) {}
     func noteSpoken(_ text: String) {}
+    func resolveOwnerWait(resume: Bool) {}
     var onCue: ((String) -> Void)? { get { nil } set {} }
     var onChime: ((VoiceChimeKind) -> Void)? { get { nil } set {} }
     var onInterruptSpeech: (() -> Void)? { get { nil } set {} }
@@ -76,6 +79,7 @@ extension PhoneCall {
     var onWorking: ((Bool) -> Void)? { get { nil } set {} }
     var onStepNote: ((String) -> Void)? { get { nil } set {} }
     var onTurnReceipt: ((TurnUsageReceipt) -> Void)? { get { nil } set {} }
+    var onOwnerWait: ((String?) -> Void)? { get { nil } set {} }
 }
 extension PhoneSession: PhoneCall {
     var voice: any VoiceInput { input }

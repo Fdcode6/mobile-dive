@@ -170,6 +170,7 @@ struct ExecutionLogRun: Codable, Identifiable, Equatable, Sendable {
 
     @discardableResult
     func startRun(
+        id: UUID = UUID(),
         command: String,
         modelName: String,
         formFactor: DeviceFormFactor,
@@ -177,6 +178,7 @@ struct ExecutionLogRun: Codable, Identifiable, Equatable, Sendable {
         retrievedExperiences: [String] = []
     ) -> UUID {
         let run = ExecutionLogRun(
+            id: id,
             command: command,
             modelName: modelName,
             formFactor: formFactor,
@@ -205,7 +207,7 @@ struct ExecutionLogRun: Codable, Identifiable, Equatable, Sendable {
     func appendStep(runID: UUID, step: ExecutionLogStep) -> UUID? {
         guard let idx = runs.firstIndex(where: { $0.id == runID }) else { return nil }
         runs[idx].steps.append(step)
-        save()
+        if runs[idx].steps.count.isMultiple(of: 5) { save() }
         return step.id
     }
 
@@ -216,7 +218,7 @@ struct ExecutionLogRun: Codable, Identifiable, Equatable, Sendable {
         if !warnings.isEmpty {
             runs[idx].steps[stepIdx].warnings.append(contentsOf: warnings)
         }
-        save()
+        if runs[idx].steps.count.isMultiple(of: 5) { save() }
     }
 
     func finishRun(

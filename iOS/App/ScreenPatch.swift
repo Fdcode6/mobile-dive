@@ -49,6 +49,16 @@ enum ScreenPatch {
     }
     /// Only cancel an in-flight model request when a substantial part of the screen
     /// changed (app switch, scroll, new modal), not on subtle animations or cursors.
+    static func substantialScrollChange(_ old: [UInt8], _ new: [UInt8]) -> Bool {
+        guard old.count == new.count, !old.isEmpty else { return false }
+        var changes = 0
+        for i in old.count / 6 ..< old.count * 5 / 6 where abs(Int(old[i]) - Int(new[i])) > 16 {
+            changes += 1
+            if changes >= 90 { return true }
+        }
+        return false
+    }
+
     static func majorChange(_ old: [UInt8], _ new: [UInt8]) -> Bool {
         guard old.count == new.count else { return true }
         var cells = 0

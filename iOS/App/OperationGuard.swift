@@ -17,6 +17,7 @@ struct OperationGuard: Sendable {
         var missedTap: CGPoint? = nil
         /// 是否需要临时抬升大脑思考档位（minimal -> low）。
         var triggeredBoost: Bool = false
+        var newViewport = false
     }
 
     /// 连续操作无效果的提醒/叫停阶梯。
@@ -63,13 +64,16 @@ struct OperationGuard: Sendable {
     private var stateActionDepartures = [String: Int]()
     private var bouncedBackKeys = Set<String>()
     private var typedCounts = [String: Int]()
-    private var midwayHalfWarned = false
-    private var midwayLateWarned = false
+    private(set) var keyboardLikelyVisible = false
+    private(set) var viewportEpoch = 0
+    private(set) var oscillatingScrolls = 0
+    private var recentViewports = [[UInt8]]()
+    private var explored = [String: Int]()
+    private var excursion: (parent: Int, detail: Int, fresh: Bool)?
 
-    private static let maxStoredStates = 32
     private static let maxTrailLength = 24
 
-    init(maxSteps: Int = 28) {
+    init(maxSteps: Int = 500) {
         self.maxSteps = max(6, maxSteps)
     }
 
@@ -77,6 +81,7 @@ struct OperationGuard: Sendable {
     mutating func observeInitialScreen(_ outline: [UInt8]) {
         guard !outline.isEmpty, uniqueStates.isEmpty else { return }
         uniqueStates.append(outline)
+        recentViewports = [outline]
         stateVisits[0] = 1
         stateTrail.append(0)
         currentStateID = 0
@@ -118,17 +123,29 @@ struct OperationGuard: Sendable {
             consecutiveFailures = 0
         }
 
-        // 2. 重复输入同一关键词检测
-        if actionName == "type_text", toolSucceeded,
-           let raw = typedText?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty {
-            let count = (typedCounts[raw] ?? 0) + 1
-            typedCounts[raw] = count
-            if count >= 2 {
-                triggerBoost()
-                report.warnings.append(
-                    "你已经第 \(count) 次输入「\(raw)」了，原地重复输入相同内容不会得到新结果。请换一个关键词、尝试其他入口，或直接回复未找到。"
-                )
+        // 2. 重复输入同一关键词检测与软键盘状态标记
+        if actionName == "type_text", toolSucceeded {
+            keyboardLikelyVisible = true
+            if let raw = typedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                let count = (typedCounts[raw] ?? 0) + 1
+                typedCounts[raw] = count
+                if count >= 2 {
+                    triggerBoost()
+                    report.warnings.append(
+                        "你已经第 \(count) 次输入「\(raw)」了，原地重复输入相同内容不会得到新结果。请换一个关键词、尝试其他入口，或直接回复未找到。"
+                    )
+                }
+            }
+        } else if toolSucceeded {
+            if actionName == "open_app" {
+                keyboardLikelyVisible = false
+            } else if actionName == "press",
+                      let bucket = actionBucket,
+                      ["press:return", "press:home", "press:back", "press:app_switcher", "press:search"].contains(bucket) {
+                keyboardLikelyVisible = false
+            } else if actionName == "scroll", screenChanged {
+                keyboardLikelyVisible = false
             }
         }
 
@@ -136,6 +153,11 @@ struct OperationGuard: Sendable {
         if actionName == "tap", toolSucceeded, !screenChanged, let tapPoint {
             lastMissedTap = tapPoint
             report.missedTap = tapPoint
+            if keyboardLikelyVisible, tapPoint.y >= 0.50 {
+                report.warnings.append(
+                    "当前刚完成文字输入，屏幕下半部很可能被输入法软键盘遮挡（或点在了键盘上）。若需提交搜索/发送请调用 press(button=\"return\") 或点键盘右下角确认键；若需查看被遮挡的下方列表项，请传入上半屏安全坐标 scroll(direction=\"down\", amount=\"half\", x=500, y=300) 滑动列表收起键盘，切勿盲点页面空白处！"
+                )
+            }
         } else {
             lastMissedTap = nil
         }
@@ -175,6 +197,35 @@ struct OperationGuard: Sendable {
         guard !afterOutline.isEmpty else { return report }
 
         let beforeID = currentStateID
+        let scrolling = actionName == "scroll"
+        let substantial = beforeID.map { ScreenPatch.substantialScrollChange(uniqueStates[$0], afterOutline) } ?? false
+        if toolSucceeded, !scrolling || substantial {
+            let known = recentViewports.firstIndex {
+                scrolling ? !ScreenPatch.substantialScrollChange($0, afterOutline) : Self.screensSimilar($0, afterOutline)
+            }
+            if let known { recentViewports.remove(at: known) }
+            recentViewports.append(afterOutline)
+            if recentViewports.count > 8 { recentViewports.removeFirst() }
+            report.newViewport = known == nil
+            if scrolling {
+                if report.newViewport {
+                    viewportEpoch += 1
+                    oscillatingScrolls = 0
+                } else {
+                    oscillatingScrolls += 1
+                    if oscillatingScrolls >= 4 {
+                        triggerBoost()
+                        report.warnings.append("滚动反复回到已看过的内容，请换用其他路径。")
+                    }
+                    if oscillatingScrolls >= 6 {
+                        shouldCloseout = true
+                        closeoutReason = "反复滚动未发现新内容"
+                        report.shouldCloseout = true
+                        report.closeoutReason = closeoutReason
+                    }
+                }
+            }
+        }
         let afterID: Int
         var isRevisit = false
         var visits = 1
@@ -197,35 +248,45 @@ struct OperationGuard: Sendable {
             }
         } else {
             // 到达全新页面：正常进展
-            if uniqueStates.count < Self.maxStoredStates {
-                afterID = uniqueStates.count
-                uniqueStates.append(afterOutline)
-            } else {
-                // 环形复用最老槽位，避免内存增长
-                afterID = uniqueStates.count - 1
-                uniqueStates.removeFirst()
-                uniqueStates.append(afterOutline)
-                // 索引左移 1，丢弃已淘汰的 0 号状态
-                stateVisits = Dictionary(uniqueKeysWithValues: stateVisits.compactMap { key, val in
-                    key > 0 ? (key - 1, val) : nil
-                })
-                stateTrail = stateTrail.compactMap { $0 > 0 ? $0 - 1 : nil }
-                stateActionDepartures = Dictionary(uniqueKeysWithValues: stateActionDepartures.compactMap { key, val in
-                    let parts = key.split(separator: ":", maxSplits: 1)
-                    guard parts.count == 2, let oldID = Int(parts[0]), oldID > 0 else { return nil }
-                    return ("\(oldID - 1):\(parts[1])", val)
-                })
-                bouncedBackKeys = Set(bouncedBackKeys.compactMap { key in
-                    let parts = key.split(separator: ":", maxSplits: 1)
-                    guard parts.count == 2, let oldID = Int(parts[0]), oldID > 0 else { return nil }
-                    return "\(oldID - 1):\(parts[1])"
-                })
-            }
+            // Stable IDs for the duration of a bounded run (at most 501 outlines).
+            afterID = uniqueStates.count
+            uniqueStates.append(afterOutline)
             stateVisits[afterID] = 1
             stateTrail.append(afterID)
             if stateTrail.count > Self.maxTrailLength { stateTrail.removeFirst() }
         }
         currentStateID = afterID
+        if let beforeID, beforeID != afterID {
+            keyboardLikelyVisible = false
+        }
+
+        // Treat a new row and its immediate return as one exploration, even
+        // when the detail template is visually identical across rows.
+        let previous = excursion
+        excursion = nil
+        var exempt = scrolling && substantial
+        if let previous, beforeID == previous.detail, afterID == previous.parent {
+            exempt = previous.fresh
+        } else if actionName == "tap", toolSucceeded, let point = tapPoint, let beforeID, beforeID != afterID {
+            let slot = min(11, max(0, Int(point.y * 12))) * 6 + min(5, max(0, Int(point.x * 6)))
+            let key = "\(beforeID):\(viewportEpoch):\(slot)"
+            explored[key, default: 0] += 1
+            let count = explored[key] ?? 1
+            exempt = count == 1
+            excursion = (beforeID, afterID, exempt)
+            if count >= 3 {
+                shouldCloseout = true
+                closeoutReason = "反复进入同一视口的同一位置"
+                report.shouldCloseout = true
+                report.closeoutReason = closeoutReason
+                return report
+            }
+        }
+        if exempt {
+            if isRevisit { stateVisits[afterID] = max(1, visits - 1) }
+            stateTrail = [afterID]
+            return report
+        }
 
         // 同页面重复同方向/同分区动作跳离并回弹检测（既能揪出实时相机取景等 A-X->B1-Y->A-X->B2 错误手势，又不会把列表内连续同方向删卡/滚动因粗轮廓偶发相似误判成回弹）
         if let beforeID, beforeID != afterID {
@@ -296,8 +357,12 @@ struct OperationGuard: Sendable {
         unchangedCount = 0
         consecutiveFailures = 0
         lastMissedTap = nil
+        keyboardLikelyVisible = false
         stateActionDepartures.removeAll()
         bouncedBackKeys.removeAll()
+        oscillatingScrolls = 0
+        excursion = nil
+        explored.removeAll()
         shouldCloseout = false
         closeoutReason = nil
     }
@@ -309,24 +374,11 @@ struct OperationGuard: Sendable {
         return true
     }
 
-    /// 中途进度自查提醒（50% 与 ~78% 步数各触发一次，避免长任务盲跑）。
-    mutating func progressCheck(turn: Int) -> String? {
-        guard maxSteps >= 12 else { return nil }
-        let stepNumber = turn + 1
-        let half = maxSteps / 2
-        let late = (maxSteps * 3) / 4 + 1
-        if !midwayHalfWarned, stepNumber == half {
-            midwayHalfWarned = true
-            return "【中途自查】已执行一半步数（第 \(stepNumber)/\(maxSteps) 步）。如果当前入口走不通，请立刻换用搜索或其他路径；若目标不存在请如实回复。"
-        }
-        if !midwayLateWarned, stepNumber == late {
-            midwayLateWarned = true
-            return "【步数提醒】剩余步数不多（第 \(stepNumber)/\(maxSteps) 步）。请尽快完成最后关键操作，或直接整理目前已看到的内容回复用户。"
-        }
-        return nil
+    func progressCheck(turn: Int) -> String? {
+        guard turn > 0, turn.isMultiple(of: 20) else { return nil }
+        return "【中途自查】核对机主目标、已采集数据与当前位置。未完成时继续，不重复已核实的操作。"
     }
 
-    /// 比较两个 48×96 画面轮廓是否属于“同一个页面”（允许局部时间/小红点/光标微抖动）。
     static func screensSimilar(_ a: [UInt8], _ b: [UInt8]) -> Bool {
         guard !a.isEmpty, a.count == b.count else { return false }
         var diffCells = 0

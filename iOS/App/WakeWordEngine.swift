@@ -793,3 +793,107 @@ struct WakeWordGate: Sendable {
         }
     }
 }
+
+/// `wait_for_owner` 原地挂起期间的机主语音分类器：
+/// 支持免唤醒词识别明确完成短语（“好了/搞定了/输完了/继续”）与取消短语，同时严格忽略带否定词（“还没好/等一下”）及旁人无关环境闲聊。
+enum OwnerTakeoverDecision: Equatable, Sendable {
+    case ignore
+    case cancel
+    case resume(supplement: String?)
+}
+
+enum OwnerTakeoverMatcher {
+    private static let cancelExact: Set<String> = [
+        "取消", "算了", "算了吧", "不用了", "不弄了", "不要弄了", "不用弄了", "别弄了", "不搞了", "不要了", "不查了",
+        "停", "停下", "停止", "结束", "暂停", "先不弄了", "取消任务", "停止任务",
+    ]
+
+    private static let completionPrefixes: [String] = [
+        "已经弄好了", "已经搞定了", "已经输完了", "已经验证完了", "已经完成了", "已经好了",
+        "弄好了", "弄完了", "搞定了", "搞完了", "输完了", "输好了", "填完了", "填好了",
+        "验证完了", "验证好了", "滑完了", "滑好了", "刷完了", "通过了", "过啦", "过了",
+        "完成了", "可以继续了", "可以了", "行了", "好啦", "好了", "好的",
+        "继续吧", "继续做", "继续操作", "继续执行", "继续", "接着做", "接着弄", "接着来",
+        "ok了", "okay", "ok",
+    ]
+
+    private static let negationMarkers: [String] = [
+        "还没", "没好", "没弄", "没搞", "没输", "没收", "没来", "等一下", "等会儿", "等等", "稍等", "别继续", "不要继续",
+    ]
+
+    static func classify(_ rawText: String, wakeWord: String) -> OwnerTakeoverDecision {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .ignore }
+
+        let hit = WakeWordMatcher.matchAnywhere(trimmed, wakeWord: wakeWord)
+        if hit.matched {
+            if WakeWordMatcher.classifyStop(hit.remainder) != nil {
+                return .cancel
+            }
+            if WakeWordMatcher.isWakeOnlyRemainder(hit.remainder) {
+                return .ignore
+            }
+            let rem = hit.remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normRem = normalize(rem)
+            if negationMarkers.contains(where: { normRem.contains($0) }) {
+                return .ignore
+            }
+            if cancelExact.contains(normRem) {
+                return .cancel
+            }
+            if let rest = stripCompletionPrefix(from: rem) {
+                return .resume(supplement: rest)
+            }
+            return .resume(supplement: rem)
+        }
+
+        let norm = normalize(trimmed)
+        guard !norm.isEmpty else { return .ignore }
+        if negationMarkers.contains(where: { norm.contains($0) }) {
+            return .ignore
+        }
+        if cancelExact.contains(norm) {
+            return .cancel
+        }
+        if let rest = stripCompletionPrefix(from: trimmed) {
+            return .resume(supplement: rest)
+        }
+        return .ignore
+    }
+
+    private static func normalize(_ text: String) -> String {
+        var s = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        for filler in ["嗯", "啊", "哦", "呢", "吧", "啦", "嘞", "呀"] where s.count > 2 && s.hasSuffix(filler) {
+            s.removeLast(filler.count)
+        }
+        return s
+    }
+
+    /// 若文本以明确完成短语开头，返回剥离完成词后的补充说明（无补充则返回 `.some(nil)`；未命中完成词返回 `nil`）。
+    private static func stripCompletionPrefix(from raw: String) -> String?? {
+        var working = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        for lead in ["嗯", "喂", "诶", "哎"] where working.count > lead.count + 1 && working.hasPrefix(lead) {
+            let after = working.dropFirst(lead.count).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            if !after.isEmpty { working = after }
+        }
+        let lower = working.lowercased()
+        for prefix in completionPrefixes {
+            if lower.hasPrefix(prefix) {
+                var tail = String(working.dropFirst(prefix.count))
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+                for particle in ["啦", "了", "吧", "啊", "哦", "呢", "嘞", "呀"] where tail.hasPrefix(particle) {
+                    tail = String(tail.dropFirst(particle.count))
+                        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+                }
+                for nextDone in ["继续吧", "继续", "接着做", "可以继续了", "可以了"] where tail.lowercased() == nextDone {
+                    tail = ""
+                }
+                if tail.isEmpty || WakeWordMatcher.validCharCount(tail) < 2 {
+                    return .some(nil)
+                }
+                return .some(tail)
+            }
+        }
+        return nil
+    }
+}

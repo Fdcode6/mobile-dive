@@ -235,6 +235,7 @@ final class FlightDriver:@unchecked Sendable {
                 p=rr_device_pinch(d,at.x,at.y,scale,degrees,UInt32(t*1000))
             case let .text(text):p=rr_device_type(d,text)
             case let .paste(text):p=rr_device_paste(d,text)
+            case let .copy(text):p=flight_clipboard_copy(d,text)
             case .enter:p=rr_device_type(d,"\n")
             case .erase:p=rr_device_type(d,"\u{8}")
             case .home:p=rr_device_button(d,"home")

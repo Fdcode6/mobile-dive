@@ -28,12 +28,14 @@ struct SettingsPage: View {
     var clearHistory: (() -> Void)? = nil
     var historyCount: Int = 0
     var historyExport: String? = nil
+    var resumeTask: ((UUID) -> Void)?
     var embedded: Bool = false
     let signOut: () -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var scene
     @State private var microphone = AVAudioApplication.shared.recordPermission
     @State private var showApps = false
+    @State private var showNotebooks = false
     @State private var showBilling = false
     @State private var showLogs = false
     @State private var alerts: UNAuthorizationStatus?
@@ -107,6 +109,9 @@ struct SettingsPage: View {
                 }
                 .buttonStyle(RowButton())
                 .accessibilityIdentifier("settings.apps")
+                Button { showNotebooks = true } label: {
+                    FlightRow(title: "本地数据记录本", note: "查看、导出记录或继续任务", icon: "book.closed", hue: .mint) { RowArrow() }
+                }.buttonStyle(RowButton())
             }
             SettingsMemory()
 
@@ -135,6 +140,9 @@ struct SettingsPage: View {
         }
         .sheet(isPresented: $showApps) {
             InstalledAppsPage()
+        }
+        .sheet(isPresented: $showNotebooks) {
+            NotebookLibrary(resume: resumeTask)
         }
         .task(id: scene) {
             guard scene == .active else { return }

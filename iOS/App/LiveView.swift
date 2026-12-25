@@ -9,6 +9,8 @@ struct LiveView: View {
     @ObservedObject var model: FlightLive
     @ObservedObject var setup: FlightModel
     @ObservedObject private var history: ChatHistory
+    @ObservedObject private var notebooks = NotebookDirectory.shared
+    @State private var dismissedCheckpoint: UUID?
     @ObservedObject private var language = LanguageStore.shared
     @AppStorage(SpeechChoice.speaks) private var speaks = SpeechChoice.aloud
     @AppStorage(SpeechChoice.listens) private var listens = true
@@ -97,6 +99,14 @@ struct LiveView: View {
         softPulse += 1
     }
 
+    private var resumeAction: ((UUID) -> Void)? {
+        guard model.signedIn, model.brain.isDoubao, !model.working, model.phase == .live || model.phase == .idle else { return nil }
+        return { id in
+            route = nil
+            model.continueTask(id)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
@@ -139,6 +149,7 @@ struct LiveView: View {
                         },
                         historyCount: history.entries.count,
                         historyExport: history.entries.isEmpty ? nil : history.exportText(),
+                        resumeTask: resumeAction,
                         embedded: true,
                         signOut: model.signOut,
                         close: { route = nil })
@@ -185,6 +196,10 @@ struct LiveView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("仅清理本机历史对话，不影响配对、灵动岛和火山引擎密钥。")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            history.flushIfNeeded()
+            UsageLedgerStore.shared.flushIfNeeded()
         }
         .onChange(of: route) { old, next in
             if old != nil && next == nil {
@@ -538,6 +553,7 @@ struct LiveView: View {
                                         }
                                         ChatBubbleRow(
                                             entry: entry,
+                                            resume: resumeAction,
                                             liveStep: entry.isDraft && entry.role == .assistant ? model.liveStep : "",
                                             onCopy: {
                                                 UIPasteboard.general.string = entry.text
@@ -742,7 +758,12 @@ struct LiveView: View {
                     )
                     .transaction { $0.animation = nil }
             } else {
-                idleDock
+                VStack(spacing: 8) {
+                    if let entry = notebooks.latest, entry.checkpoint.id != dismissedCheckpoint, let resumeAction {
+                        NotebookBanner(entry: entry, resume: resumeAction) { dismissedCheckpoint = entry.checkpoint.id }
+                    }
+                    idleDock
+                }
             }
         }
         .frame(maxWidth: 520)
@@ -888,6 +909,33 @@ struct LiveView: View {
                 Text(elapsed)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(FlightPalette.detail)
+            }
+
+            if let waitPrompt = model.ownerWaitPrompt, !waitPrompt.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("等你完成屏幕操作：\(waitPrompt)")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(FlightPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button {
+                            softPulse += 1
+                            model.finishOwnerWait(resume: true)
+                        } label: {
+                            Label("我已完成，继续", systemImage: "play.fill")
+                        }
+                        .buttonStyle(FlightButton(.primary))
+                        Button {
+                            warnPulse += 1
+                            model.finishOwnerWait(resume: false)
+                        } label: {
+                            Text("先暂停")
+                        }
+                        .buttonStyle(FlightButton(.quiet))
+                    }
+                }
+                .padding(10)
+                .background(FlightPalette.actionSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
             if model.ask == nil {
@@ -1060,6 +1108,7 @@ struct LiveView: View {
 
 private struct ChatBubbleRow: View {
     let entry: ChatHistory.Entry
+    let resume: ((UUID) -> Void)?
     let liveStep: String
     let onCopy: () -> Void
     let onDelete: () -> Void
@@ -1122,6 +1171,9 @@ private struct ChatBubbleRow: View {
                             .foregroundStyle(FlightPalette.ink)
                             .lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let id = entry.notebookID {
+                        NotebookPill(id: id, checkpoint: entry.resumableCheckpointID, resume: resume)
                     }
                     if !entry.isDraft, let receipt = entry.receipt {
                         TurnReceiptPill(receipt: receipt) {

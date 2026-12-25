@@ -88,7 +88,9 @@ enum RouterProbe {
     var activeSeconds = 0
     var lastAnswer: String?
     @Published var ask: OwnerAsk?
+    @Published var ownerWaitPrompt: String?
     func allow(_ yes: Bool) { ask = nil; lastAnswer = yes ? "You said yes." : "You said no." }
+    func finishOwnerWait(resume: Bool) { ownerWaitPrompt = nil }
     func reply(_ words: String) -> Bool { lastAnswer = "You wrote: " + words; objectWillChange.send(); return true }
     @Published var needsPairing=false
     private var didRepair=false
@@ -178,6 +180,7 @@ enum RouterProbe {
     }
     func foreground() {}
     func locked() { stop() }
+    func continueTask(_ checkpoint: UUID) {}
     func start() {
         precondition(signedIn && !signingIn && phase == .idle)
         phase = .sharing

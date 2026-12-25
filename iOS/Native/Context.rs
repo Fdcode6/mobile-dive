@@ -4,8 +4,8 @@
 //! delay a tap. Inputs and lookups run side by side.
 use super::{c_string, find_touchscreen, quoted, with_room, AdapterHandle, Link, RRDevice, Stop};
 use ictl_ax::Session;
-use idevice::{core_device::{IndigoHidClient, UniversalHidServiceClient}, ReadWrite, RsdService as _};
-use std::{ffi::c_char, sync::Mutex, time::{Duration, Instant}};
+use idevice::{core_device::{IndigoHidClient, PasteboardServiceClient, UniversalHidServiceClient, GENERAL_PASTEBOARD}, ReadWrite, RsdService as _};
+use std::{ffi::{c_char, CStr}, sync::Mutex, time::{Duration, Instant}};
 
 type Ax = Session<Box<dyn ReadWrite>>;
 type Status<T> = Result<T, &'static str>;
@@ -112,4 +112,37 @@ pub unsafe extern "C" fn flight_warm(dev:*mut RRDevice)->bool {
             }).await.map_err(|_|"timeout".to_owned())
         })
     }).unwrap_or(false)
+}
+
+/// Writes UTF-8 text to the device's general pasteboard without pressing Command-V.
+/// Returned buffer must be freed with rr_string_free.
+/// # Safety
+/// `dev` is a live RRDevice or null; `text` is a NUL-terminated C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn flight_clipboard_copy(dev: *mut RRDevice, text: *const c_char) -> *mut c_char {
+    let Some(device) = (unsafe { dev.as_ref() }) else { return std::ptr::null_mut() };
+    let Some(value) = (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_str().ok()).flatten() else {
+        return c_string(r#"{"ok":false,"invalid":true}"#.into());
+    };
+    if value.is_empty() || value.len() > 16_000 {
+        return c_string(r#"{"ok":false,"invalid":true}"#.into());
+    }
+    let copied = value.to_owned();
+    let result = with_room(|| {
+        let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
+        if link.stop.raised() { return Err("stopped".to_owned()) }
+        let link = &mut *link;
+        device.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(4000), async {
+                let mut board = PasteboardServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
+                    .await.map_err(|_| "pasteboard-connect".to_owned())?;
+                board.set_text(&copied, GENERAL_PASTEBOARD)
+                    .await.map_err(|_| "pasteboard-write".to_owned())
+            }).await.map_err(|_| "timeout".to_owned())?
+        })
+    });
+    match result {
+        Ok(()) => c_string(r#"{"ok":true}"#.into()),
+        Err(_) => c_string(r#"{"ok":false}"#.into()),
+    }
 }

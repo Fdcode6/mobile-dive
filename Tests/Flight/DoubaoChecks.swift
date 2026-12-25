@@ -1,10 +1,13 @@
 import CoreGraphics
+import CoreText
 import Foundation
 
 enum RouterVault { static func read() -> String? { nil } }
 
 @main enum DoubaoChecks {
     @MainActor static func main() async throws {
+        try notebookChecks()
+        traversalChecks()
         try await catalogChecks()
         try await streamChecks()
         // 1. Gzip roundtrip
@@ -292,8 +295,7 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(dup1.warnings.isEmpty, "first input has no duplicate warning")
         let dup2 = guard2.recordStep(actionName: "type_text", typedText: "容声取暖器", toolSucceeded: true, screenChanged: true, afterOutline: frameC)
         precondition(dup2.warnings.contains { $0.contains("第 2 次输入") }, "repeated input warned")
-        precondition(guard2.progressCheck(turn: 13)?.contains("中途自查") == true, "midway progress check fires at step 14")
-        precondition(guard2.progressCheck(turn: 13) == nil, "midway progress check fires only once")
+        precondition(guard2.progressCheck(turn: 13) == nil && guard2.progressCheck(turn: 20)?.contains("中途自查") == true)
 
         // 14. UserMemory formatting & clipping
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
@@ -658,6 +660,178 @@ enum RouterVault { static func read() -> String? { nil } }
         print("Passed Doubao protocol, TTS/ASR, echo, Chinese commands, ChatHistory, OperationGuard, multi-tap chains, ExecutionLogStore, WakeWordEngine and setup checks")
     }
 
+    @MainActor static func notebookChecks() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = TaskNotebookStore(folder: folder)
+        let ledger = UsageLedgerStore(persist: false)
+        let chat = ChatHistory(persist: false)
+        chat.commitUser("逐笔统计")
+        chat.appendStep("滚动")
+        var published = 0
+        let run = TaskRun(command: "逐笔统计", auto: true, book: TaskNotebook(goal: "逐笔统计"), store: store, ledger: ledger) {
+            published += 1
+            chat.attachReceipt($0)
+        }
+        let batch = #"{"records":[{"label":"09:31 转入","amount":"0.10"},{"label":"09:31转入","amount":"0.1"},{"label":"转入","amount":"0.20","unique_id":"ABC12345678"},{"label":"支出","amount":"-0.03"}],"progress_note":"第二页"}"#
+        let first = run.record(ModelStep(id: "a", name: "scroll", arguments: batch))
+        precondition(first.confirmed == 3 && first.review == 1)
+        let duplicate = run.record(ModelStep(id: "a", name: "scroll", arguments: batch))
+        precondition(duplicate.skipped == 4 && duplicate.confirmed == 0)
+        let separated = run.record(ModelStep(id: "b", name: "tap", arguments: #"{"records":[{"label":"09:31 转入","amount":"0.10","unique_id":"***3456"},{"label":"另一页","amount":"0.20","unique_id":"ABC12345678"}]}"#))
+        precondition(separated.review == 1 && separated.skipped == 1 && separated.confirmed == 0)
+        let progressOnly = run.record(ModelStep(id: "c", name: "wait", arguments: #"{"progress_note":"第三页"}"#))
+        precondition(progressOnly.changed && progressOnly.confirmed == 0)
+        let last = run.record(ModelStep(id: "d", name: "reply", arguments: #"{"records":"最后一笔说明"}"#))
+        precondition(last.confirmed == 1 && !run.pending)
+        var book = store.book(run.book!.id)!
+        precondition(book.items.count == 6 && book.items[1].key == "a#1" && book.items.last?.label == "最后一笔说明")
+        precondition(book.checkpoint.progressNote == "第三页")
+        let totals = book.totals
+        precondition(totals.confirmedCount == 4 && totals.confirmedIncome == Decimal(string: "0.30")!)
+        precondition(totals.confirmedExpense == Decimal(string: "0.03")! && totals.confirmedNet == Decimal(string: "0.27")!)
+        precondition(totals.needsReviewCount == 2 && totals.needsReviewAmount == Decimal(string: "0.20")!)
+        precondition(book.delivery("共计0.47").contains("待核对") && !book.delivery("共计0.47").contains("0.47"))
+        book.items.remove(at: 1)
+        precondition(book.totals.needsReviewCount == 1 && book.totals.needsReviewAmount == Decimal(string: "0.1")!)
+        book.items.removeFirst()
+        precondition(book.totals.confirmedNet == Decimal(string: "0.17")!)
+        let invalid = book.commit(toolCallID: "other", arguments: #"{"records":[{"label":"错","amount":"12xyz"}]}"#)
+        precondition(invalid.invalid == 1 && book.totals.confirmedCount == 3)
+        let nullRec = book.commit(toolCallID: "null-rec", arguments: #"{"records":null}"#)
+        precondition(nullRec.invalid == 0 && nullRec.confirmed == 0)
+        let blankAmt = book.commit(toolCallID: "blank-amt", arguments: #"{"records":[{"label":"帖子点赞 420","amount":"  "}]}"#)
+        precondition(blankAmt.invalid == 0 && blankAmt.confirmed == 1 && book.items.last?.amount == nil)
+        book.items.removeLast()
+        let usage = ModelTokenUsage(promptTokens: 80, cachedTokens: 5, completionTokens: 22, reasoningTokens: 0)
+        run.bill(usage, request: 1, model: "test", summary: "step")
+        run.bill(usage, request: 1, model: "test", summary: "final usage")
+        run.steer("只查昨天")
+        run.finish(.paused)
+        chat.finalizeSession()
+        run.finish(.interrupted)
+        run.finish(.completed)
+        precondition(published == 1 && ledger.receipts.count == 1 && ledger.receipts[0].id == run.runID && ledger.receipts[0].stepBills.count == 1)
+        precondition(store.entries.count == 1 && store.latest?.count == 6)
+        precondition(store.latest?.checkpoint.goal.contains("只查昨天") == true)
+        precondition(chat.entries.last?.text.contains("暂停") == true && chat.entries.last?.resumableCheckpointID == store.latest?.checkpoint.id)
+        let instant = TaskRun(command: "打开应用", auto: true, book: nil, store: store, ledger: ledger) { _ in published += 1 }
+        instant.budget.executed()
+        instant.finish(.completed)
+        instant.finish(.paused)
+        precondition(ledger.receipts.count == 2 && ledger.receipts.first?.actionSteps == 1 && published == 2)
+        let restored = TaskNotebookStore(folder: folder)
+        let continuation = TaskRun(command: "继续任务", auto: true, book: restored.book(book.id), store: restored, ledger: ledger) { _ in }
+        continuation.persist()
+        precondition(continuation.runID != run.runID && restored.latest == nil)
+        let cold = TaskNotebookStore(folder: folder)
+        precondition(cold.latest?.checkpoint.status == .interrupted && cold.latest?.count == 6)
+        let limit = TaskRun(command: "继续任务", auto: true, book: cold.book(book.id), store: cold, ledger: ledger) { _ in }
+        for _ in 0..<500 { limit.budget.executed(); limit.budget.assess(materialProgress: true) }
+        limit.finish(.paused)
+        precondition(cold.latest?.checkpoint.status == .limitReached && cold.latest?.checkpoint.steps == 505)
+        precondition(cold.entries.count == 1 && cold.latest?.checkpoint.id != store.latest?.checkpoint.id)
+        let blocked = folder.appendingPathComponent("locked")
+        try Data().write(to: blocked)
+        let delayed = TaskNotebookStore(folder: blocked)
+        precondition(delayed.save(book) == .pending && delayed.hasPending)
+        try FileManager.default.removeItem(at: blocked)
+        delayed.unlock()
+        precondition(!delayed.hasPending && delayed.book(book.id)?.items.count == book.items.count)
+        precondition(TaskIntent.classify("小白继续之前的任务") == .resumeTask)
+        precondition(TaskIntent.classify("看看上次记了多少条") == .readHistory)
+        for text in ["不要继续之前的任务", "别读历史记录", "打开浏览器", "继续向下滚动", "打开上次的照片看看", "继续播放上次的视频"] {
+            precondition(TaskIntent.classify(text) == .newTask)
+        }
+        let tools = PhoneMove.tools(pixels: false, chinese: true)
+        for name in ["tap", "scroll", "drag", "press", "open_app", "wait", "reply"] {
+            let tool = tools.first { $0["name"] as? String == name }!
+            let params = tool["parameters"] as! [String: Any]
+            let props = params["properties"] as! [String: Any]
+            let required = params["required"] as! [String]
+            precondition(props["records"] != nil && props["progress_note"] != nil && !required.contains("records") && !required.contains("progress_note"))
+        }
+        var window = InteractionWindow()
+        window.steer(["role":"user", "content":"只看昨天"])
+        for i in 0..<21 {
+            let ids = ["\(i)a", "\(i)b"]
+            let assistant: [String: Any] = ["role":"assistant", "tool_calls":ids.map { ["id":$0] }]
+            window.append(.init(messages: [assistant] + ids.map { ["role":"tool","tool_call_id":$0] }, milestone:"已读\(i)"))
+        }
+        precondition(window.units.count == 11 && window.messages.contains { $0["content"] as? String == "只看昨天" })
+        let calls = window.messages.flatMap { ($0["tool_calls"] as? [[String:String]] ?? []).compactMap { $0["id"] } }
+        precondition(calls.count == 22 && calls == window.messages.compactMap { $0["tool_call_id"] as? String })
+        print("Passed notebook accounting, lock recovery, intent isolation, interaction folding and idempotent settlement")
+    }
+
+    static func traversalChecks() {
+        let a = [UInt8](repeating: 0, count: 48 * 96)
+        let b = [UInt8](repeating: 90, count: a.count)
+        let detail = [UInt8](repeating: 210, count: a.count)
+        var threshold = a
+        for i in 1000..<1089 { threshold[i] = 17 }
+        precondition(!ScreenPatch.substantialScrollChange(a, threshold))
+        threshold[1089] = 17
+        precondition(ScreenPatch.substantialScrollChange(a, threshold))
+        var guardState = OperationGuard()
+        guardState.observeInitialScreen(a)
+        for page in 0..<3 {
+            let list = [UInt8](repeating: UInt8(page * 70), count: a.count)
+            if page > 0 {
+                let scroll = guardState.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: true, afterOutline: list)
+                precondition(scroll.newViewport && !scroll.shouldCloseout && guardState.viewportEpoch == page)
+            }
+            for row in 2..<9 {
+                let point = CGPoint(x: 0.5, y: (Double(row) + 0.5) / 12)
+                let into = guardState.recordStep(actionName: "tap", tapPoint: point, toolSucceeded: true, screenChanged: true, afterOutline: detail)
+                let back = guardState.recordStep(actionName: "press", toolSucceeded: true, screenChanged: true, afterOutline: list)
+                precondition(!into.shouldCloseout && !back.shouldCloseout && into.warnings.isEmpty && back.warnings.isEmpty)
+            }
+        }
+        for slots in [1, 2] {
+            var guardState = OperationGuard()
+            guardState.observeInitialScreen(a)
+            var book = TaskNotebook(goal: "循环测试")
+            for i in 0..<(3 * slots) {
+                let change = book.commit(toolCallID: "\(i)", arguments: #"{"records":[{"label":"同名","amount":"1"}]}"#)
+                if i > 0 { precondition(change.review == 1 && change.confirmed == 0) }
+                let point = CGPoint(x: 0.5, y: (Double(i % slots) + 5.5) / 12)
+                _ = guardState.recordStep(actionName: "tap", tapPoint: point, toolSucceeded: true, screenChanged: true, afterOutline: detail)
+                if guardState.shouldCloseout { break }
+                _ = guardState.recordStep(actionName: "press", toolSucceeded: true, screenChanged: true, afterOutline: a)
+                if guardState.shouldCloseout { break }
+            }
+            precondition(guardState.shouldCloseout)
+        }
+        var oscillation = OperationGuard()
+        oscillation.observeInitialScreen(a)
+        for i in 0...6 {
+            let report = oscillation.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: true, afterOutline: i.isMultiple(of: 2) ? b : a)
+            if i == 4 { precondition(!report.warnings.isEmpty) }
+            precondition(report.shouldCloseout == (i == 6))
+        }
+        var growing = TaskBudget(), stalled = TaskBudget()
+        var extensionSteps = [Int]()
+        for _ in 0..<500 {
+            precondition(!growing.exhausted)
+            growing.requested(); growing.executed()
+            if growing.assess(materialProgress: true) {
+                extensionSteps.append(growing.executedSteps)
+            }
+        }
+        precondition(growing.exhausted && growing.executedSteps == 500 && growing.currentBudget == 500)
+        precondition(extensionSteps.first == 34 && extensionSteps.count == 12 && extensionSteps.last == 474, "extensions fire once per +40 chunk and never spam near 500: \(extensionSteps)")
+        var sampleBudget = TaskBudget()
+        for _ in 0..<34 { sampleBudget.executed() }
+        precondition(sampleBudget.progressCueText() == "已执行 34 步，进展正常，正在继续。")
+        precondition(sampleBudget.progressCueText(previousSteps: 186, itemCount: 42) == "已执行 220 步，记下 42 条数据，继续处理中。")
+        for i in 0..<40 {
+            stalled.requested(); stalled.requested(); stalled.executed(); stalled.assess(materialProgress: i < 16)
+        }
+        precondition(stalled.exhausted && stalled.requestCount == 80 && stalled.stagnantSteps == 24 && !stalled.reason.contains("500"))
+        print("Passed 21 detail visits, old-slot and scroll loop protection, dynamic 40–500 budget")
+    }
+
     @MainActor static func catalogChecks() async throws {
         let labels = ["Safari浏览器", "我的世界", "世界", "微信", "WhatsApp", "CashApp", "Shadowrocket", "Telegram", "Quantumult X", "App Store", "X", "Chrome", "YouTube", "TestFlight"]
         let apps = InstalledAppIndex(labels)
@@ -881,6 +1055,16 @@ enum RouterVault { static func read() -> String? { nil } }
         for complexCmd in ["去京东复制最新订单号发给微信张三", "帮我对比美团和淘宝哪个更便宜"] {
             precondition(SmartModelRouter.isComplexCommand(complexCmd), "cross-app command starts on 2.2 Turbo: \(complexCmd)")
         }
+        var cruise = SmartModelRouter.TurnSession(command: "逐条查看", setup: autoSetup)
+        for step in 0..<120 {
+            _ = cruise.selectModel(turn: step, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
+            precondition(cruise.tier == .flash)
+        }
+        _ = cruise.selectModel(turn: 120, boostActive: true, hadMissedOrUnchanged: true, strikes: 0, steered: false)
+        for step in 1...3 {
+            _ = cruise.selectModel(turn: 120 + step, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
+            precondition(cruise.tier == (step == 3 ? .flash : .pro))
+        }
         var routeTurn = SmartModelRouter.TurnSession(command: "打开微信看一下朋友圈", setup: autoSetup)
         let s0 = routeTurn.selectModel(turn: 0, boostActive: false, hadMissedOrUnchanged: false, strikes: 0, steered: false)
         precondition(s0.model.id == "deepseek-v4-1-flash-261214" && s0.escalatedFrom == nil, "step 1 starts on DeepSeek V4.1 Flash")
@@ -941,14 +1125,116 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(billHist.entries.last?.receipt == turnReceipt && turnReceipt.escalated && turnReceipt.cardBadgeText.hasPrefix("¥") && turnReceipt.cardBadgeText.contains("智能升档 DeepSeek→2.2 Turbo"), "receipt attaches after commitAssistant with price-first anti-truncation badge")
 
         let ledgerFile = UUID().uuidString + "-billing.json"
-        defer { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: ledgerFile)) }
-        let ledger = UsageLedgerStore(persist: true, filename: ledgerFile)
+        let directory = FileManager.default.temporaryDirectory
+        defer { try? FileManager.default.removeItem(at: directory.appending(path: ledgerFile)) }
+        let ledger = UsageLedgerStore(persist: true, filename: ledgerFile, directory: directory)
         ledger.record(turnReceipt)
         let thuNow = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12, minute: 0))!
         precondition(ledger.yesterdaySummary(now: thuNow).turns == 1 && ledger.todaySummary(now: thuNow).turns == 0, "Beijing day bucketing")
-        let reloadedLedger = UsageLedgerStore(persist: true, filename: ledgerFile)
+        let reloadedLedger = UsageLedgerStore(persist: true, filename: ledgerFile, directory: directory)
         precondition(reloadedLedger.lifetimeSummary.turns == 1 && reloadedLedger.sourceBreakdown().count == 4, "UsageLedgerStore persistence roundtrip")
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog and interrupted tool pairing")
+        // 32. ScreenOCR offline laser ranging (GPU-free, sub-word bounding boxes, Dynamic Island exclusion), wait_for_owner takeover, copy_text clipboard, and soft-keyboard occlusion guard
+        precondition(!ScreenOCR.usesGPU, "ScreenOCR never binds Metal GPU for background safety")
+        if let cs = CGColorSpace(name: CGColorSpace.sRGB),
+           let ctx = CGContext(data: nil, width: 750, height: 1624, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 750, height: 1624))
+            let font = CTFontCreateWithName("PingFangSC-Medium" as CFString, 24, nil)
+            func drawLabel(_ text: String, normX: Double, normTopY: Double) {
+                let attr = [
+                    kCTFontAttributeName: font,
+                    kCTForegroundColorAttributeName: CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+                ] as CFDictionary
+                let astr = CFAttributedStringCreate(nil, text as CFString, attr)!
+                let line = CTLineCreateWithAttributedString(astr)
+                let bounds = CTLineGetBoundsWithOptions(line, [])
+                let px = CGFloat(normX) * 750.0 - bounds.width / 2.0
+                let py = CGFloat(1.0 - normTopY) * 1624.0 - bounds.height / 2.0
+                ctx.textPosition = CGPoint(x: px, y: py)
+                CTLineDraw(line, ctx)
+            }
+            // Dynamic Island text at top center (500, 30) -> must be filtered out on slab
+            drawLabel("25:03", normX: 0.500, normTopY: 0.030)
+            // Small header buttons & horizontal multi-tab filter bar
+            drawLabel("导出账单", normX: 0.850, normTopY: 0.085)
+            drawLabel("统计", normX: 0.860, normTopY: 0.145)
+            drawLabel("全部   转账   红包   群收款", normX: 0.500, normTopY: 0.215)
+            drawLabel("Telegram", normX: 0.220, normTopY: 0.450)
+            if let ocrImg = ctx.makeImage() {
+                let anchors = ScreenOCR.measureAnchors(
+                    in: ocrImg,
+                    near: CGPoint(x: 0.83, y: 0.13),
+                    targetHint: "转账",
+                    folds: false,
+                    screenSize: (750, 1624)
+                )
+                precondition(!anchors.contains { $0.text.contains("25:03") }, "Dynamic Island text excluded from OCR anchors")
+                let isTransfer: (ScreenOCR.Anchor) -> Bool = { $0.text == "转账" || $0.text == "转帐" }
+                precondition(anchors.first.map(isTransfer) == true, "targetHint '转账' split out and ranked #1: \(anchors)")
+                if let transfer = anchors.first(where: isTransfer),
+                   let redPacket = anchors.first(where: { $0.text == "红包" }) {
+                    precondition(transfer.centerX < 490 && redPacket.centerX > 510 && abs(transfer.centerY - 215) <= 18, "sub-word bounding boxes isolate '转账' from '红包': \(transfer) vs \(redPacket)")
+                } else {
+                    preconditionFailure("expected split sub-word anchors for 转账 and 红包: \(anchors)")
+                }
+                if let stat = anchors.first(where: { $0.text == "统计" }) {
+                    precondition(abs(stat.centerX - 860) <= 18 && abs(stat.centerY - 145) <= 18, "accurate coordinate for '统计': \(stat)")
+                } else {
+                    preconditionFailure("expected anchor for 统计: \(anchors)")
+                }
+                let formatted = ScreenOCR.formatPromptLine(anchors: anchors, targetHint: "转账")
+                precondition(formatted?.contains("=(4") == true && formatted?.contains("「统计」=") == true, "OCR prompt line formatted: \(formatted ?? "")")
+            }
+        }
+
+        // Verify OwnerTakeoverMatcher wake-free resume, supplement, negation guard, ambient chatter ignore, and cancel
+        for phrase in ["好了", "好啦", "已经弄好了", "输完了，继续吧", "搞定了", "OK了", "验证完了"] {
+            precondition(OwnerTakeoverMatcher.classify(phrase, wakeWord: "小白") == .resume(supplement: nil), "wake-free completion should resume: \(phrase)")
+        }
+        precondition(OwnerTakeoverMatcher.classify("好了，顺便只看十二月的", wakeWord: "小白") == .resume(supplement: "顺便只看十二月的"), "wake-free completion + supplement")
+        precondition(OwnerTakeoverMatcher.classify("小白，弄好了，改看收入", wakeWord: "小白") == .resume(supplement: "改看收入"), "wake + completion + supplement")
+        for nonResume in ["还没好", "等一下还没输完", "验证码怎么还没来", "今天晚饭吃什么", "旁边人在打电话", "小白"] {
+            precondition(OwnerTakeoverMatcher.classify(nonResume, wakeWord: "小白") == .ignore, "negation or ambient chatter must NOT prematurely resume: \(nonResume)")
+        }
+        for abortPhrase in ["算了吧", "取消", "不弄了", "停止", "小白停", "小白不要弄了"] {
+            precondition(OwnerTakeoverMatcher.classify(abortPhrase, wakeWord: "小白") == .cancel, "cancel phrase stops wait: \(abortPhrase)")
+        }
+        guard case .waitForOwner(let waitMsg) = PhoneMove.read("wait_for_owner", #"{"thought":"遇到滑块验证码","prompt":"遇到滑块验证，请先滑一下，弄好说好了"}"#) else {
+            preconditionFailure("wait_for_owner tool parse")
+        }
+        precondition(waitMsg.contains("滑块验证"))
+        if case .refused = PhoneMove.read("wait_for_owner", #"{"prompt":"   "}"#) {} else {
+            preconditionFailure("empty wait_for_owner prompt must be refused")
+        }
+
+        // Verify copy_text gesture, 16KB multi-line support, control-char rejection, and non-screenAction classification
+        let multiLineCopy = "顺丰单号：SF152839481923\n收件人：张三 13800138000"
+        let copyJSON = try String(data: JSONSerialization.data(withJSONObject: ["thought": "复制单号", "text": multiLineCopy]), encoding: .utf8)!
+        guard case .gestures(let copyGestures) = PhoneMove.read("copy_text", copyJSON),
+              copyGestures == [.copy(multiLineCopy)],
+              copyGestures.allSatisfy(FlightPolicy.supports) else {
+            preconditionFailure("copy_text parses valid .copy gesture")
+        }
+        precondition(!OperationGuard.screenActionNames.contains("copy_text") && !OperationGuard.screenActionNames.contains("wait_for_owner"), "copy_text and wait_for_owner never count as unchanged screen touches")
+        if case .refused = PhoneMove.read("copy_text", #"{"text":"   "}"#) {} else {
+            preconditionFailure("blank copy_text refused")
+        }
+        precondition(!Gesture.copy("bad\u{0007}bell").valid, "control char rejected in Gesture.copy")
+
+        // Verify soft-keyboard occlusion tracking in OperationGuard
+        var kbGuard = OperationGuard()
+        let kbScreen1 = [UInt8](repeating: 40, count: 48 * 96)
+        var kbScreen2 = kbScreen1
+        for idx in 500..<750 { kbScreen2[idx] = 200 }
+        kbGuard.observeInitialScreen(kbScreen1)
+        _ = kbGuard.recordStep(actionName: "type_text", typedText: "微信转账", toolSucceeded: true, screenChanged: true, afterOutline: kbScreen1)
+        precondition(kbGuard.keyboardLikelyVisible, "type_text marks soft keyboard likely visible")
+        let lowerMissed = kbGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.5, y: 0.72), toolSucceeded: true, screenChanged: false, afterOutline: kbScreen1)
+        precondition(lowerMissed.warnings.contains { $0.contains("软键盘遮挡") && $0.contains("y=300") }, "lower-half missed tap after typing warns about soft keyboard occlusion")
+        _ = kbGuard.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: true, afterOutline: kbScreen2)
+        precondition(!kbGuard.keyboardLikelyVisible, "effective scroll clears soft-keyboard flag")
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR, wait_for_owner, copy_text and keyboard guard")
     }
 }

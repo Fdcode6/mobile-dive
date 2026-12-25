@@ -69,13 +69,16 @@ struct Connection: Codable {
 }
 enum Gesture:Codable, Equatable {
     case tap(Double,Double), drag(Double,Double,Double,Double,Double), longPress(Double,Double,Double), pinch(Double,Double,Double,Double,Double)
-    case text(String), paste(String), enter, erase
+    case text(String), paste(String), copy(String), enter, erase
     case home, spotlight, switcher, volumeUp, volumeDown, open(String)
     var navigation:Bool {
         switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
     }
     var types:Bool {
         switch self {case .text,.paste,.enter,.erase:return true;default:return false}
+    }
+    var usesPasteboard:Bool {
+        switch self {case .paste,.copy:return true;default:return false}
     }
     /// 生成围绕目标区域 `place` 的安全滚动轨迹：当目标位于上半屏（`y < 0.43`，通常下半屏被软键盘或半屏面板遮挡）时，
     /// 自动将起手点收拢在遮挡物上方可视区内，防止手指落在软键盘上导致 0 位移；侧轴钳制在 `[0.15, 0.85]` 安全腹地防擦边。
@@ -110,6 +113,7 @@ enum Gesture:Codable, Equatable {
                 && (0.25...4.0).contains(scale) && (-180...180).contains(degrees) && (0.15...2.0).contains(d)
         case .text(let s):return !LaunchName.reserved(s) && (1...128).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0)}
         case .paste(let s):return !LaunchName.reserved(s) && (1...4000).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"}
+        case .copy(let s):return !LaunchName.reserved(s) && (1...16000).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"}
         case .open(let name):return LaunchName.valid(name)
         case .home,.spotlight,.switcher,.volumeUp,.volumeDown,.enter,.erase:return true
         }

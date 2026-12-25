@@ -103,7 +103,7 @@ enum VolcPricing {
     }
 }
 
-/// 三级火箭单向阶梯模型调度器：
+/// 卡壳时临时升档，连续三步顺畅后回到起步档。
 /// - Tier 0 (`DeepSeek V4.1 Flash`)：日常单 App 先锋，极速且每轮仅 1~2 分钱，保持同模型连续命中缓存；
 /// - Tier 1 (`Doubao-Seed 2.2 Turbo`)：跨 App 复杂指令起步直达，或先锋出现点偏/画面无变化时立即无缝升档接管；
 /// - Tier 2 (`Doubao-Seed 2.1 Pro`)：守卫检测到连续卡壳/页面兜圈（`boostActive`）时，满血旗舰出马破局。
@@ -176,7 +176,7 @@ enum SmartModelRouter {
             autoEnabled ? SmartModelRouter.model(for: tier) : fixedModel
         }
 
-        /// 单向阶梯升档（同一轮内绝不降档回跳，保护新档位的前缀缓存连续命中）。
+        private var smoothSteps = 0
         mutating func selectModel(
             turn: Int,
             boostActive: Bool,
@@ -187,13 +187,20 @@ enum SmartModelRouter {
             guard autoEnabled else { return (fixedModel, nil, nil) }
             let previous = tier
             var reason: String? = nil
+            let cruise: Tier = startedComplex ? .turbo : .flash
+            if boostActive || hadMissedOrUnchanged || strikes > 0 || steered {
+                smoothSteps = 0
+            } else if tier > cruise {
+                smoothSteps += 1
+                if smoothSteps >= 3 { tier = cruise; smoothSteps = 0 }
+            }
 
             if boostActive || (tier >= .turbo && strikes >= 2) {
                 if tier < .pro {
                     tier = .pro
                     reason = boostActive ? "页面卡壳兜圈，升档 2.1 Pro 深度破局" : "连续重试，升档 2.1 Pro 接管"
                 }
-            } else if hadMissedOrUnchanged || strikes >= 1 || steered || turn >= 6 {
+            } else if hadMissedOrUnchanged || strikes >= 1 || steered {
                 if tier < .turbo {
                     tier = .turbo
                     if hadMissedOrUnchanged {
@@ -202,8 +209,6 @@ enum SmartModelRouter {
                         reason = "收到补充指令，升档 2.2 Turbo"
                     } else if strikes >= 1 {
                         reason = "请求异常重试，升档 2.2 Turbo"
-                    } else {
-                        reason = "多步长任务，升档 2.2 Turbo"
                     }
                 }
             }
@@ -264,6 +269,9 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     var actionSteps: Int
     var ttsCharacters: Int
     var ttsCostRMB: Double
+    var notebookID: UUID?
+    var resumableCheckpointID: UUID?
+    var interruption: String?
 
     init(
         id: UUID = UUID(),
@@ -338,6 +346,113 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// One receipt per invocation, including when continuing an existing notebook.
+@MainActor final class TaskRun {
+    let runID = UUID()
+    let started = Date()
+    let command: String
+    let auto: Bool
+    let store: TaskNotebookStore
+    private let ledger: UsageLedgerStore
+    private let publish: (TurnUsageReceipt) -> Void
+    private(set) var settled = false
+    private(set) var bills = [TurnStepBill]()
+    var book: TaskNotebook?
+    var budget = TaskBudget()
+    var pending = false
+    var completedReply = false
+    var tts = 0
+    private let previousSteps: Int
+
+    init(command: String, auto: Bool, book: TaskNotebook?, store: TaskNotebookStore,
+         ledger: UsageLedgerStore, publish: @escaping (TurnUsageReceipt) -> Void) {
+        self.command = command
+        self.auto = auto
+        self.book = book
+        self.store = store
+        self.ledger = ledger
+        self.publish = publish
+        previousSteps = book?.checkpoint.steps ?? 0
+        self.book?.checkpoint.status = .collecting
+        self.book?.checkpoint.id = UUID()
+    }
+
+    var receipt: TurnUsageReceipt {
+        TurnUsageReceipt(id: runID, timestamp: started, command: command, autoRouted: auto,
+                         stepBills: bills, actionSteps: budget.executedSteps, ttsCharacters: tts)
+    }
+
+    var progressCue: String {
+        budget.progressCueText(previousSteps: previousSteps, itemCount: book?.items.count ?? 0)
+    }
+
+    func addTTS(_ characters: Int) {
+        guard !settled, characters > 0 else { return }
+        tts += characters
+        ledger.record(receipt)
+    }
+
+    func bill(_ usage: ModelTokenUsage, request: Int, model: String, summary: String) {
+        guard !settled else { return }
+        let bill = TurnStepBill(stepIndex: request, actionSummary: summary, modelID: model, usage: usage)
+        if bills.last?.stepIndex == request { bills[bills.count - 1] = bill } else { bills.append(bill) }
+        ledger.record(receipt)
+    }
+
+    func describe(_ request: Int, _ summary: String) {
+        guard !settled, bills.last?.stepIndex == request else { return }
+        bills[bills.count - 1].actionSummary = summary
+    }
+
+    func steer(_ text: String) {
+        guard !settled, book != nil else { return }
+        book?.checkpoint.goal += "（补充：\(text)）"
+        persist()
+    }
+
+    func persist() {
+        guard var value = book else { return }
+        value.checkpoint.steps = previousSteps + budget.executedSteps
+        book = value
+        pending = store.save(value) == .pending
+    }
+
+    func record(_ step: ModelStep) -> TaskNotebook.Change {
+        guard !settled else { return .init() }
+        budget.executed()
+        let change = book?.commit(toolCallID: step.id, arguments: step.arguments) ?? .init()
+        if change.changed || budget.executedSteps == 1 || budget.executedSteps.isMultiple(of: 5) { persist() }
+        return change
+    }
+
+    func finish(_ status: TaskCheckpoint.Status) {
+        guard !settled else { return }
+        settled = true
+        var result = receipt
+        if var value = book {
+            value.checkpoint.status = completedReply ? .completed :
+                (budget.executedSteps >= budget.hardMaxSteps ? .limitReached : status)
+            book = value
+            if value.checkpoint.resumable || !value.items.isEmpty {
+                persist()
+                result.notebookID = value.id
+                if value.checkpoint.resumable {
+                    result.resumableCheckpointID = value.checkpoint.id
+                    let reason = value.checkpoint.status == .limitReached ? "已达 500 步上限" : "任务已暂停"
+                    result.interruption = "\(reason)，已记 \(value.items.count) 条，可继续任务。"
+                }
+            } else if store.entries.contains(where: { $0.id == value.id }) {
+                persist()
+                pending = store.delete(value.id) == .pending
+            }
+        }
+        if book == nil && status == .paused { result.interruption = "任务已中断。" }
+        if pending { result.interruption = (result.interruption ?? "") + "记录仅暂存在内存，解锁后将重试保存。" }
+        ledger.record(result)
+        publish(result)
+    }
+}
+
 /// 本地持久化用量与账单中心（保存在 Documents/xiaobai-billing.json）。
 @MainActor final class UsageLedgerStore: ObservableObject {
     static let shared = UsageLedgerStore()
@@ -388,12 +503,14 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     private var archivedModels: [String: ArchivedBucket] = [:]
 
     private let persistEnabled: Bool
+    private var needsFlush = false
+    func flushIfNeeded() { if needsFlush { trimAndSave() } }
     private let fileURL: URL
     private static let maxReceipts = 500
 
-    init(persist: Bool = true, filename: String = "xiaobai-billing.json") {
+    init(persist: Bool = true, filename: String = "xiaobai-billing.json", directory: URL = .documentsDirectory) {
         self.persistEnabled = persist
-        self.fileURL = URL.documentsDirectory.appending(path: filename)
+        self.fileURL = directory.appending(path: filename)
         if persist { load() }
     }
 
@@ -556,9 +673,15 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
             archivedSavedByCacheRMB: archivedSavedByCacheRMB,
             archivedModels: archivedModels
         )
-        if let data = try? JSONEncoder().encode(payload) {
-            try? data.write(to: fileURL, options: [.atomic, .completeFileProtection])
-        }
+        do {
+            #if os(iOS)
+            let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+            #else
+            let options: Data.WritingOptions = [.atomic]
+            #endif
+            try JSONEncoder().encode(payload).write(to: fileURL, options: options)
+            needsFlush = false
+        } catch { needsFlush = true }
     }
 
     private func load() {

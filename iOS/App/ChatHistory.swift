@@ -14,6 +14,8 @@ import Foundation
         var text: String
         var steps: [String]
         var receipt: TurnUsageReceipt?
+        var notebookID: UUID?
+        var resumableCheckpointID: UUID?
         var isDraft: Bool
         let createdAt: Date
 
@@ -43,6 +45,8 @@ import Foundation
     private var lastTurnAssistantID: UUID?
     private let fileURL: URL
     private let persistEnabled: Bool
+    private var needsFlush = false
+    func flushIfNeeded() { if needsFlush { trimAndSave() } }
     private static let maxEntries = 400
 
     init(persist: Bool = true, filename: String = "xiaobai-chat.json") {
@@ -119,27 +123,31 @@ import Foundation
 
     /// 将本轮精确 Token 与花费计费小票挂载到当前 AI 回复卡片上。
     func attachReceipt(_ receipt: TurnUsageReceipt) {
-        if let targetID = activeAssistantID ?? lastTurnAssistantID,
-           let idx = entries.lastIndex(where: { $0.id == targetID }) {
-            entries[idx].receipt = receipt
-            trimAndSave()
-            return
+        let target = activeAssistantID ?? lastTurnAssistantID
+        let idx = entries.lastIndex { $0.receipt?.id == receipt.id }
+            ?? entries.lastIndex { $0.id == target && $0.receipt == nil }
+            ?? ensureAssistantEntry()
+        entries[idx].receipt = receipt
+        entries[idx].notebookID = receipt.notebookID
+        entries[idx].resumableCheckpointID = receipt.resumableCheckpointID
+        if let interruption = receipt.interruption {
+            if entries[idx].text.isEmpty { entries[idx].text = interruption }
+            else if !entries[idx].text.contains(interruption) { entries[idx].text += "\n" + interruption }
+            entries[idx].isDraft = false
+            if activeAssistantID == entries[idx].id { activeAssistantID = nil }
         }
-        if let idx = entries.lastIndex(where: { $0.role == .assistant }) {
-            entries[idx].receipt = receipt
-            trimAndSave()
-        }
+        trimAndSave()
     }
 
     /// 本轮执行结束：如果 AI 仅做了点击/打开等操作未调用 reply，也收口保留步骤记录。
-    func finishAssistantTurn() {
+    func finishAssistantTurn(interrupted: Bool = false) {
         guard let id = activeAssistantID, let idx = entries.lastIndex(where: { $0.id == id }) else { return }
         entries[idx].isDraft = false
         if entries[idx].text.isEmpty {
             if entries[idx].steps.isEmpty {
                 entries.remove(at: idx)
             } else {
-                entries[idx].text = "已完成操作"
+                entries[idx].text = interrupted ? "任务已中断" : "已完成操作"
             }
         }
         activeAssistantID = nil
@@ -161,7 +169,7 @@ import Foundation
             entries[idx].isDraft = false
         }
         activeUserID = nil
-        finishAssistantTurn()
+        finishAssistantTurn(interrupted: true)
         trimAndSave()
     }
 
@@ -242,8 +250,14 @@ import Foundation
             copy.isDraft = false
             return copy
         }
-        if let data = try? JSONEncoder().encode(clean) {
-            try? data.write(to: fileURL, options: [.atomic, .completeFileProtection])
-        }
+        do {
+            #if os(iOS)
+            let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+            #else
+            let options: Data.WritingOptions = [.atomic]
+            #endif
+            try JSONEncoder().encode(clean).write(to: fileURL, options: options)
+            needsFlush = false
+        } catch { needsFlush = true }
     }
 }

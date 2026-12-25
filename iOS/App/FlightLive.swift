@@ -45,6 +45,7 @@ import AVFAudio
     @Published private(set) var lastAnswer:String?
     /// A step Skydive won't take without its owner.
     @Published private(set) var ask:OwnerAsk?
+    @Published private(set) var ownerWaitPrompt:String?
     @Published private(set) var activeSeconds=0
     @Published private(set) var events=0
     @Published private(set) var checking=false
@@ -153,6 +154,14 @@ import AVFAudio
         guard let ask else {return}
         choose(ask.id,yes)
         goBack()
+    }
+    func finishOwnerWait(resume:Bool){
+        guard phase == .live, ownerWaitPrompt != nil else { return }
+        ownerWaitPrompt = nil
+        askedAt = now
+        voice.stop()
+        session?.resolveOwnerWait(resume: resume)
+        if resume { goBack() }
     }
     private func choose(_ id:UUID,_ yes:Bool){
         guard phase == .live,ask?.id==id else {return}
@@ -280,6 +289,21 @@ import AVFAudio
             "medianTapMS":times.isEmpty ? 0:times[times.count/2],"updated":Int(Date().timeIntervalSince1970)]
         if let d=try? JSONSerialization.data(withJSONObject:report,options:[.sortedKeys]) {
             try? d.write(to:URL.documentsDirectory.appending(path:"flight-live.json"),options:[.atomic,.completeFileProtection])
+        }
+    }
+    private var resumeRequest: (ticket: UUID, checkpoint: UUID)?
+    func continueTask(_ checkpoint: UUID) {
+        guard brain.isDoubao, !working else { return }
+        if phase == .live {
+            if userPaused { resumeListening() }
+            if (session as? RouterCall)?.resumeNotebook(checkpoint) == true {
+                askedAt = now
+                goBack()
+            }
+        } else if phase == .idle {
+            let previous = ticket
+            start()
+            if ticket != previous { resumeRequest = (ticket, checkpoint) }
         }
     }
     func start(){
@@ -797,7 +821,6 @@ import AVFAudio
         }
         service.onTurnReceipt={ [weak self] receipt in
             guard let self,self.ticket==id else {return}
-            UsageLedgerStore.shared.record(receipt)
             self.history.attachReceipt(receipt)
         }
         service.onCue={ [weak self] words in
@@ -831,6 +854,14 @@ import AVFAudio
             guard let self,self.ask?.id==request.id || self.ask==nil else {return}
             self.ask=nil
             self.desk.withdraw()
+        }
+        service.onOwnerWait={ [weak self] prompt in
+            guard let self,self.ticket==id else {return}
+            self.ownerWaitPrompt = prompt
+            if let prompt, !prompt.isEmpty {
+                self.island.setStepNote("等你操作中 · 说“好了”继续")
+                self.island.updateReply(prompt)
+            }
         }
         service.onTrouble={ [weak self] note in
             if self?.ticket==id {self?.link?.mark("skydive-said",note:note)}
@@ -917,8 +948,13 @@ import AVFAudio
         phase = .live;status=""
         island.markConnected()
         session.changeView(revision,after:boundary)
+        TaskNotebookStore.shared.recover()
         session.arm()
-        if self.brain.isDoubao {
+        let request = resumeRequest
+        resumeRequest = nil
+        if let request, request.ticket == id, let router = session as? RouterCall {
+            _ = router.resumeNotebook(request.checkpoint)
+        } else if self.brain.isDoubao {
             // 开场播报命中内置 Vivi 2.0 预生成语音（0ms 瞬时播报，且不含唤醒词避免被回声过滤器误拦）。
             let greeting: String
             switch VoiceTriggerChoice.mode {
@@ -1085,7 +1121,7 @@ import AVFAudio
         // The monitor follows the foreground app beside this. A switch it saw
         // began a new revision, and this command belongs to the old one. Asking
         // again here cost up to 0.95 s in front of a tap on a heavy web page.
-        let deadline=origin+(command.navigation ? 4.5:1.55)
+        let deadline=origin+(command.navigation || command.usesPasteboard ? 4.5:1.55)
         guard now<deadline,open(),revision==view,service.alive else {rejected+=1;return false}
         if command.navigation {arriving=deadline}
         let sent=await driver.issue(command,app:requested,before:deadline)
@@ -1124,6 +1160,8 @@ import AVFAudio
         }
         userPaused=false;pausedAt=0;working=false;liveStep="";networkPrompt = .none
         stopOfflineCue()
+        (session as? RouterCall)?.prepareForStop()
+        resumeRequest = nil
         history.finalizeSession()
         voice.finish()
         ticket=UUID()
@@ -1140,7 +1178,7 @@ import AVFAudio
         let next=follow,test=checking,install=preparing
         follow=nil
         status=next==nil ? "":"正在重试…"
-        ask=nil;desk.withdraw();desk.withdrawControls()
+        ask=nil;ownerWaitPrompt=nil;desk.withdraw();desk.withdrawControls()
         oldDriver?.stop()
         retiredReads.merge(oldDriver?.readFailures ?? [:],uniquingKeysWith:+)
         driver=nil;tunnel=nil;capture=nil;connector=nil

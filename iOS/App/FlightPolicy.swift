@@ -14,7 +14,7 @@ enum FlightPolicy {
         guard input.valid else {return false}
         switch input {
         case .text(let text):return text.utf8.allSatisfy{ (32...126).contains($0) }
-        case .paste:return true
+        case .paste, .copy:return true
         case .open(let name):return LaunchName.valid(name)
         default:return true
         }
