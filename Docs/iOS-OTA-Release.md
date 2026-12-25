@@ -93,3 +93,4 @@ make test
    - 登录 [Apple Developer → Devices](https://developer.apple.com/account/resources/devices/list)（Team `LGDY87T9R4`）录入新机 UDID；
    - 将新 UDID 加入 `.ota-release.env` 的 `OTA_REQUIRED_UDIDS`，重新运行 `scripts/ota/publish-ota.sh` 即可（Xcode `-allowProvisioningUpdates` 会自动刷新 3 份 Ad Hoc 描述文件）。
 4. **开启开发者模式**：每台首次使用小白助手的 iPhone 需在系统「设置 → 隐私与安全性 → 开发者模式」保持开启，并完成一次本机 Wi-Fi 配对。
+5. **科学上网代理共存与户外 5G 启动**：详见 [本地通道 VPN、代理共存与蜂窝网络使用指南](VPN-And-Network-Guide.md)。
