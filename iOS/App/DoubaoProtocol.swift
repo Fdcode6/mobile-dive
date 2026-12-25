@@ -36,16 +36,59 @@ struct DoubaoTranscript: Equatable, Sendable {
     let utterances: [Utterance]
 }
 
+struct DoubaoUtteranceSpan: Equatable, Sendable {
+    struct SlotRef: Equatable, Sendable {
+        let index: Int
+        let startMilliseconds: Int?
+        let rawText: String
+    }
+
+    var slots: [SlotRef]
+    var isEmpty: Bool { slots.isEmpty }
+}
+
+struct DoubaoTrackedEvent: Equatable, Sendable {
+    let text: String
+    let isFinal: Bool
+    var isRevision: Bool = false
+    var span: DoubaoUtteranceSpan = .init(slots: [])
+    /// 来自已提前提交/刹停槽位的同槽后续残余语音（未经历云端静音断句）。
+    var isPostCommitResidual: Bool = false
+    /// 云端改写导致收尾锚点失配，或属于多槽合并中已被整体消费的前序槽位：严禁触发普通指令，仅允许检测新出现的「唤醒词+停止词」。
+    var stopOnlyResidual: Bool = false
+}
+
 /// 将 `bigmodel_async` 累积返回的 `utterances` 转换为逐句的 partial / final 文本。
-/// 采用「单调序号游标 + 起始时间戳水位」严格去重：即便云端 `enable_nonstream` 二次精修微调了历史旧句的
-/// 标点或 `end_time`，也绝对不会重放已经执行过的旧指令。
+/// 采用「单调序号游标 + 起始时间戳水位 + 跨槽提前消费边界（UtteranceSpan）」严格去重：
+/// 1) 即便云端 `enable_nonstream` 二次精修微调了历史旧句的标点或 `end_time`，也绝不重放已执行指令；
+/// 2) 当用户说出「去吧+助手称呼」在流式阶段提前提交时，原子隔离全部参与槽位并保留末尾槽位新增喊停（如“小爱同学停”）切片检测。
 struct DoubaoUtteranceTracker: Sendable {
+    enum ConsumeKind: Equatable, Sendable {
+        case commit(wakeWord: String)
+        case stop(wakeWord: String)
+    }
+
+    private struct ConsumedSlotRecord: Equatable, Sendable {
+        var index: Int
+        var startMilliseconds: Int?
+        var wakeWord: String
+        /// 多槽合并中的前序槽位，或仅执行了流式喊停的整段前缀：普通指令已整体消费，仅放行未消费的新唤醒停止词。
+        var fullyConsumedPrefix: Bool
+        /// 本槽位已累计消费的「去吧+称呼」收尾锚点个数。
+        var consumedCommitTailCount: Int
+        /// 自本槽最近一次提前提交以来，是否已触发并消费过流式紧急喊停（防止迟到的 definite/revision 二次触发刹停）。
+        var stopConsumedSinceLastCommit: Bool
+        /// 触发流式喊停时锚点后残余后缀的归一化长度（用于识别喊停之后是否又继续说了新词）。
+        var consumedStopSuffixNormLen: Int
+    }
+
     private var committedCount = 0
     private var maxCommittedEndMs = -1
     private var committedStartTimes = Set<Int>()
     private var fallbackCommitted = Set<String>()
     private var lastPartial = ""
     private var lastCommittedKey = ""
+    private var consumedSlots = [ConsumedSlotRecord]()
 
     mutating func reset() {
         committedCount = 0
@@ -54,44 +97,260 @@ struct DoubaoUtteranceTracker: Sendable {
         fallbackCommitted.removeAll()
         lastPartial = ""
         lastCommittedKey = ""
+        consumedSlots.removeAll()
     }
 
     private static func normalizedKey(_ text: String) -> String {
         text.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
+    private func findConsumedSlotIndex(index: Int, startMilliseconds: Int?) -> Int? {
+        if index == -1 {
+            return consumedSlots.firstIndex { $0.index == -1 }
+        }
+        if let startMs = startMilliseconds, startMs >= 0 {
+            if let byTime = consumedSlots.firstIndex(where: {
+                guard $0.index >= 0, let s = $0.startMilliseconds, s >= 0 else { return false }
+                return abs(s - startMs) <= 250
+            }) {
+                return byTime
+            }
+        }
+        return consumedSlots.firstIndex { rec in
+            guard rec.index == index else { return false }
+            if let s = rec.startMilliseconds, s >= 0, let incoming = startMilliseconds, incoming >= 0 {
+                return incoming <= s + 400
+            }
+            return true
+        }
+    }
+
+    /// 原子标记一次提前提交或流式紧急喊停所覆盖的全部源槽位（前序槽位整体消费，末尾槽位按收尾锚点保留后缀切片）。
+    mutating func markConsumed(_ span: DoubaoUtteranceSpan, kind: ConsumeKind) {
+        guard !span.slots.isEmpty else { return }
+        let wakeWord: String
+        let isCommit: Bool
+        switch kind {
+        case .commit(let w):
+            wakeWord = w
+            isCommit = true
+        case .stop(let w):
+            wakeWord = w
+            isCommit = false
+        }
+        let lastOffset = span.slots.count - 1
+        for (offset, slot) in span.slots.enumerated() {
+            let isLast = offset == lastOffset
+            if let existingIdx = findConsumedSlotIndex(index: slot.index, startMilliseconds: slot.startMilliseconds) {
+                var rec = consumedSlots[existingIdx]
+                rec.wakeWord = wakeWord
+                if let s = slot.startMilliseconds, rec.startMilliseconds == nil {
+                    rec.startMilliseconds = s
+                }
+                if isCommit {
+                    if !isLast {
+                        rec.fullyConsumedPrefix = true
+                    } else {
+                        rec.fullyConsumedPrefix = false
+                        rec.consumedCommitTailCount += 1
+                    }
+                    rec.stopConsumedSinceLastCommit = false
+                    rec.consumedStopSuffixNormLen = 0
+                } else {
+                    rec.stopConsumedSinceLastCommit = true
+                    if rec.consumedCommitTailCount > 0,
+                       let suffix = WakeWordMatcher.sliceAfterCommitTail(slot.rawText, wakeWord: wakeWord, occurrence: rec.consumedCommitTailCount) {
+                        rec.consumedStopSuffixNormLen = Self.normalizedKey(suffix).count
+                    } else {
+                        rec.fullyConsumedPrefix = true
+                        rec.consumedStopSuffixNormLen = Self.normalizedKey(slot.rawText).count
+                    }
+                }
+                consumedSlots[existingIdx] = rec
+            } else {
+                let tailCount = (isCommit && isLast) ? 1 : 0
+                let stopSuffixLen: Int
+                if !isCommit {
+                    stopSuffixLen = Self.normalizedKey(slot.rawText).count
+                } else {
+                    stopSuffixLen = 0
+                }
+                let rec = ConsumedSlotRecord(
+                    index: slot.index,
+                    startMilliseconds: slot.startMilliseconds,
+                    wakeWord: wakeWord,
+                    fullyConsumedPrefix: !isCommit || !isLast,
+                    consumedCommitTailCount: tailCount,
+                    stopConsumedSinceLastCommit: !isCommit,
+                    consumedStopSuffixNormLen: stopSuffixLen
+                )
+                consumedSlots.append(rec)
+                if consumedSlots.count > 16 {
+                    consumedSlots.removeFirst(consumedSlots.count - 16)
+                }
+            }
+        }
+        lastPartial = ""
+    }
+
+    /// 对命中已消费槽位的文本做后缀切片或锚点失配保护（绝不截断长度吞掉末尾新喊停）。
+    private func projectConsumedSlot(_ rawText: String, record: ConsumedSlotRecord) -> (text: String, isPostCommitResidual: Bool, stopOnlyResidual: Bool)? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let hasWakeStop = WakeWordMatcher.matchStopWithWakeWord(trimmed, wakeWord: record.wakeWord).matched
+
+        if record.fullyConsumedPrefix {
+            if hasWakeStop && !record.stopConsumedSinceLastCommit {
+                return (trimmed, true, true)
+            }
+            return nil
+        }
+
+        if record.consumedCommitTailCount > 0 {
+            if let suffix = WakeWordMatcher.sliceAfterCommitTail(trimmed, wakeWord: record.wakeWord, occurrence: record.consumedCommitTailCount) {
+                guard !suffix.isEmpty, !WakeWordMatcher.isTrivialNoise(suffix) else { return nil }
+                if record.stopConsumedSinceLastCommit {
+                    let normLen = Self.normalizedKey(suffix).count
+                    if normLen <= record.consumedStopSuffixNormLen || WakeWordMatcher.matchStopWithWakeWord(suffix, wakeWord: record.wakeWord).matched {
+                        return nil
+                    }
+                }
+                return (suffix, true, false)
+            } else {
+                // 云端改写导致原收尾锚点丢失（甚至总字数缩短）：不按旧长度截断，完整保留文本仅供紧急喊停检测，阻断普通指令重放。
+                if hasWakeStop && !record.stopConsumedSinceLastCommit {
+                    return (trimmed, true, true)
+                }
+                return nil
+            }
+        }
+
+        return nil
+    }
+
+    /// 按最新已消费槽位状态对队列中尚未被主循环消费的事件重新投影，剥除旧槽已消费前缀并完整保留新增槽位内容。
+    func projectEvent(
+        text: String,
+        isFinal: Bool,
+        isRevision: Bool,
+        span: DoubaoUtteranceSpan,
+        isPostCommitResidual: Bool,
+        stopOnlyResidual: Bool
+    ) -> DoubaoTrackedEvent? {
+        guard !span.slots.isEmpty else {
+            return DoubaoTrackedEvent(
+                text: text,
+                isFinal: isFinal,
+                isRevision: isRevision,
+                span: span,
+                isPostCommitResidual: isPostCommitResidual,
+                stopOnlyResidual: stopOnlyResidual
+            )
+        }
+        var keptTexts = [String]()
+        var keptSlots = [DoubaoUtteranceSpan.SlotRef]()
+        var allResidual = true
+        var anyStopOnly = false
+        for slot in span.slots {
+            if let recIdx = findConsumedSlotIndex(index: slot.index, startMilliseconds: slot.startMilliseconds) {
+                if let projected = projectConsumedSlot(slot.rawText, record: consumedSlots[recIdx]) {
+                    keptTexts.append(projected.text)
+                    keptSlots.append(slot)
+                    allResidual = allResidual && projected.isPostCommitResidual
+                    anyStopOnly = anyStopOnly || projected.stopOnlyResidual
+                }
+            } else {
+                let clean = slot.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    keptTexts.append(clean)
+                    keptSlots.append(slot)
+                    allResidual = false
+                }
+            }
+        }
+        guard !keptTexts.isEmpty else { return nil }
+        return DoubaoTrackedEvent(
+            text: keptTexts.joined(separator: " "),
+            isFinal: isFinal,
+            isRevision: isRevision,
+            span: DoubaoUtteranceSpan(slots: keptSlots),
+            isPostCommitResidual: allResidual,
+            stopOnlyResidual: anyStopOnly && allResidual
+        )
+    }
+
     /// 返回按顺序产生的新事件（通常 0~1 条）。
     /// 当 `enable_nonstream` 二遍大模型对刚刚定稿的最新一句做了字词级纠错（例如把同音汉字修正回英文 `Telegram`）时，
     /// 发出 `isRevision: true`，供尚未开干的本地句尾缓冲窗原地无感替换；历史旧句或纯标点微调仍严格忽略。
-    mutating func ingest(_ transcript: DoubaoTranscript) -> [(text: String, isFinal: Bool, isRevision: Bool)] {
+    mutating func ingest(_ transcript: DoubaoTranscript) -> [DoubaoTrackedEvent] {
         if transcript.utterances.isEmpty {
             let trimmed = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return [] }
+            let slotRef = DoubaoUtteranceSpan.SlotRef(index: -1, startMilliseconds: nil, rawText: trimmed)
+            let span = DoubaoUtteranceSpan(slots: [slotRef])
+            if let recIdx = findConsumedSlotIndex(index: -1, startMilliseconds: nil) {
+                let rec = consumedSlots[recIdx]
+                let projected = projectConsumedSlot(trimmed, record: rec)
+                if transcript.isDefinite || transcript.isLastPackage {
+                    lastPartial = ""
+                    lastCommittedKey = Self.normalizedKey(trimmed)
+                    fallbackCommitted.insert("fallback:\(lastCommittedKey)")
+                    consumedSlots.remove(at: recIdx)
+                    if let projected {
+                        return [DoubaoTrackedEvent(text: projected.text, isFinal: true, isRevision: false, span: span, isPostCommitResidual: projected.isPostCommitResidual, stopOnlyResidual: projected.stopOnlyResidual)]
+                    }
+                    return []
+                }
+                if let projected, projected.text != lastPartial {
+                    lastPartial = projected.text
+                    return [DoubaoTrackedEvent(text: projected.text, isFinal: false, isRevision: false, span: span, isPostCommitResidual: projected.isPostCommitResidual, stopOnlyResidual: projected.stopOnlyResidual)]
+                }
+                return []
+            }
             if transcript.isDefinite || transcript.isLastPackage {
                 let norm = Self.normalizedKey(trimmed)
                 let key = "fallback:\(norm)"
                 lastPartial = ""
                 if !norm.isEmpty && fallbackCommitted.insert(key).inserted {
                     lastCommittedKey = norm
-                    return [(trimmed, true, false)]
+                    return [DoubaoTrackedEvent(text: trimmed, isFinal: true, isRevision: false, span: span)]
                 }
                 return []
             }
             if trimmed != lastPartial {
                 lastPartial = trimmed
-                return [(trimmed, false, false)]
+                return [DoubaoTrackedEvent(text: trimmed, isFinal: false, isRevision: false, span: span)]
             }
             return []
         }
 
-        var events = [(text: String, isFinal: Bool, isRevision: Bool)]()
-        var pendingParts = [String]()
+        var events = [DoubaoTrackedEvent]()
+        var pendingParts = [(text: String, slot: DoubaoUtteranceSpan.SlotRef, isResidual: Bool)]()
         let totalUtterances = transcript.utterances.count
         for (index, utt) in transcript.utterances.enumerated() {
             let trimmed = utt.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
+            let slotRef = DoubaoUtteranceSpan.SlotRef(index: index, startMilliseconds: utt.startMilliseconds, rawText: trimmed)
+            let singleSpan = DoubaoUtteranceSpan(slots: [slotRef])
             if utt.definite {
                 if index < committedCount {
+                    if let recIdx = findConsumedSlotIndex(index: index, startMilliseconds: utt.startMilliseconds) {
+                        if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
+                            maxCommittedEndMs = endMs
+                        }
+                        lastCommittedKey = Self.normalizedKey(trimmed)
+                        if let projected = projectConsumedSlot(trimmed, record: consumedSlots[recIdx]) {
+                            events.append(DoubaoTrackedEvent(
+                                text: projected.text,
+                                isFinal: true,
+                                isRevision: false,
+                                span: singleSpan,
+                                isPostCommitResidual: projected.isPostCommitResidual,
+                                stopOnlyResidual: projected.stopOnlyResidual
+                            ))
+                        }
+                        continue
+                    }
                     // 若恰为最新刚提交的一句（后面尚无新句），且云端二遍识别实质性改了字词（而非仅改标点），发出原地精修事件。
                     if index == committedCount - 1 && index == totalUtterances - 1 {
                         let revKey = Self.normalizedKey(trimmed)
@@ -100,7 +359,7 @@ struct DoubaoUtteranceTracker: Sendable {
                             if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
                                 maxCommittedEndMs = endMs
                             }
-                            events.append((trimmed, true, true))
+                            events.append(DoubaoTrackedEvent(text: trimmed, isFinal: true, isRevision: true, span: singleSpan))
                         }
                     }
                     continue
@@ -119,20 +378,62 @@ struct DoubaoUtteranceTracker: Sendable {
                 } else if let endMs = utt.endMilliseconds, endMs > maxCommittedEndMs {
                     maxCommittedEndMs = endMs
                 }
-                events.append((trimmed, true, false))
+                if let recIdx = findConsumedSlotIndex(index: index, startMilliseconds: utt.startMilliseconds) {
+                    if let projected = projectConsumedSlot(trimmed, record: consumedSlots[recIdx]) {
+                        events.append(DoubaoTrackedEvent(
+                            text: projected.text,
+                            isFinal: true,
+                            isRevision: false,
+                            span: singleSpan,
+                            isPostCommitResidual: projected.isPostCommitResidual,
+                            stopOnlyResidual: projected.stopOnlyResidual
+                        ))
+                    }
+                    continue
+                }
+                events.append(DoubaoTrackedEvent(text: trimmed, isFinal: true, isRevision: false, span: singleSpan))
             } else {
                 // 仅收集尚未定稿的新尾部草稿，跳过落在已提交水位之前的过期非定稿片段。
                 if index < committedCount { continue }
                 if let startMs = utt.startMilliseconds, maxCommittedEndMs >= 0, startMs < maxCommittedEndMs - 150 {
                     continue
                 }
-                pendingParts.append(trimmed)
+                if let recIdx = findConsumedSlotIndex(index: index, startMilliseconds: utt.startMilliseconds) {
+                    if let projected = projectConsumedSlot(trimmed, record: consumedSlots[recIdx]) {
+                        if projected.stopOnlyResidual {
+                            if projected.text != lastPartial {
+                                lastPartial = projected.text
+                                events.append(DoubaoTrackedEvent(
+                                    text: projected.text,
+                                    isFinal: false,
+                                    isRevision: false,
+                                    span: singleSpan,
+                                    isPostCommitResidual: true,
+                                    stopOnlyResidual: true
+                                ))
+                            }
+                        } else {
+                            pendingParts.append((projected.text, slotRef, true))
+                        }
+                    }
+                    continue
+                }
+                pendingParts.append((trimmed, slotRef, false))
             }
         }
-        let partial = pendingParts.joined(separator: " ")
+        let partial = pendingParts.map(\.text).joined(separator: " ")
         if !partial.isEmpty && partial != lastPartial {
             lastPartial = partial
-            events.append((partial, false, false))
+            let mergedSpan = DoubaoUtteranceSpan(slots: pendingParts.map(\.slot))
+            let allResidual = pendingParts.allSatisfy(\.isResidual)
+            events.append(DoubaoTrackedEvent(
+                text: partial,
+                isFinal: false,
+                isRevision: false,
+                span: mergedSpan,
+                isPostCommitResidual: allResidual,
+                stopOnlyResidual: false
+            ))
         } else if partial.isEmpty && !events.isEmpty {
             lastPartial = ""
         }

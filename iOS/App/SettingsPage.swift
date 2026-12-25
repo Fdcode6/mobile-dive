@@ -269,10 +269,10 @@ private struct SettingsVoice: View {
                             .background(FlightPalette.lilacSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("唤醒词").font(.body.weight(.medium)).foregroundStyle(FlightPalette.ink)
-                            Text("执行中喊「\(activeWakeWord)停」可立刻刹停")
+                            Text("执行中喊「\(activeWakeWord)停」立停；嘈杂时句尾加「\(VoiceTriggerChoice.commitTailDisplayExample(for: activeWakeWord))」秒发")
                                 .font(.footnote)
                                 .foregroundStyle(FlightPalette.detail)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
                     }
@@ -405,6 +405,11 @@ private struct SettingsVoice: View {
                         .buttonStyle(.plain)
                     }
                 }
+                Text("嘈杂环境小技巧：平时说完自然停顿即执行；若周围嘈杂或想秒响应，说完顺口加一句「\(VoiceTriggerChoice.commitTailDisplayExample(for: activeWakeWord))」即可立即截断背景杂音开干。")
+                    .font(.caption)
+                    .foregroundStyle(FlightPalette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 12)

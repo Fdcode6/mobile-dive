@@ -82,6 +82,11 @@ import Foundation
     /// 单独喊唤醒词后 350ms 无后续字则立刻秒答，不等云端断句，大幅提升灵敏度。
     private var fastWakeTask: Task<Void, Never>?
     private var fastWakePlain = ""
+    /// 「去吧+助手称呼」流式主动收尾 180ms 稳定防抖任务与待发归一化文本。
+    private var commitTailTask: Task<Void, Never>?
+    private var commitTailPlain = ""
+    /// 嘈杂环境流式未定稿阶段「唤醒词+停止词」160ms 极速刹停任务。
+    private var partialStopTask: Task<Void, Never>?
     /// 2 秒内防止同一个唤醒词同时被快速通道和云端 final 重复触发两次播报。
     private var lastWakeAt = 0.0
     /// Speech that wasn't meant for it doesn't count.
@@ -220,6 +225,9 @@ import Foundation
         pendingSpeech?.task?.cancel(); pendingSpeech = nil
         fastWakeTask?.cancel(); fastWakeTask = nil
         fastWakePlain = ""
+        commitTailTask?.cancel(); commitTailTask = nil
+        commitTailPlain = ""
+        partialStopTask?.cancel(); partialStopTask = nil
         early?.gate.shut(); early = nil
         ears?.close(); ears = nil
         capture = nil
@@ -260,6 +268,9 @@ import Foundation
             pendingSpeech?.task?.cancel(); pendingSpeech = nil
             fastWakeTask?.cancel(); fastWakeTask = nil
             fastWakePlain = ""
+            commitTailTask?.cancel(); commitTailTask = nil
+            commitTailPlain = ""
+            partialStopTask?.cancel(); partialStopTask = nil
             early?.gate.shut(); early = nil
             ahead?.done.cancel(); ahead = nil
             quick = ""
@@ -288,6 +299,8 @@ import Foundation
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard active, !paused, !words.isEmpty, words.utf8.count <= 4000 else { return false }
         pendingSpeech?.task?.cancel(); pendingSpeech = nil
+        commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+        partialStopTask?.cancel(); partialStopTask = nil
         if waitingOwner != nil {
             switch OwnerTakeoverMatcher.classify(words, wakeWord: VoiceTriggerChoice.wakeWord) {
             case .cancel:
@@ -322,26 +335,56 @@ import Foundation
         let mode = VoiceTriggerChoice.mode
         let wakeWord = VoiceTriggerChoice.wakeWord
         let isWorking = work != nil && early == nil
-        // 每条语音包只做一次唤醒词扫描，结果透传给回声、打断与路由，零重复计算。
-        let hit = WakeWordMatcher.matchAnywhere(words, wakeWord: wakeWord)
-        if !hit.matched && echoes(words) {
+
+        // 0) 云端二遍改写导致收尾锚点丢失，或多槽合并中已消费的前序槽位残余：100% 阻断普通任务重放，仅对完整文本做紧急喊停检测。
+        if heard.stopOnlyResidual {
+            let stopHit = WakeWordMatcher.matchStopWithWakeWord(words, wakeWord: wakeWord)
+            if stopHit.matched, (isWorking || pendingSpeech != nil) {
+                if heard.final {
+                    partialStopTask?.cancel(); partialStopTask = nil
+                    executeVoiceStop(displayText: words, span: heard.span, wakeWord: wakeWord)
+                } else {
+                    schedulePartialStop(displayText: words, span: heard.span, wakeWord: wakeWord)
+                }
+            } else if !stopHit.matched {
+                partialStopTask?.cancel(); partialStopTask = nil
+            }
+            return
+        }
+
+        // 先剥离句尾唯一主动收尾口令「去吧+助手称呼」，再对剩余原文执行现有唤醒词扫描与门禁鉴权（杜绝句尾名字反向吞空指令或绕过严格唤醒）。
+        let commitTail = WakeWordMatcher.stripExplicitCommitTail(words, wakeWord: wakeWord)
+        if !commitTail.matched {
+            commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+        }
+        let bodyText = commitTail.matched ? commitTail.bodyBeforeTail : words
+        let hit = WakeWordMatcher.matchAnywhere(bodyText, wakeWord: wakeWord)
+
+        // 同槽提前提交后的未断句残余背景音：即便处于自由对话或刚打开 12s 追问窗，也强制要求显式命中唤醒词才放行，彻底屏蔽同槽旁人接话。
+        if heard.isPostCommitResidual, !hit.matched, !(commitTail.matched && pendingSpeech != nil) {
+            return
+        }
+
+        if !hit.matched && !commitTail.matched && echoes(words) {
             if heard.final { counters["echo", default: 0] += 1; early?.gate.shut(); early = nil }
             return
         }
 
         // `wait_for_owner` 原地挂起期间：免唤醒词识别明确完成短语/取消短语，忽略无关背景闲聊。
         if waitingOwner != nil {
+            let ownerWords = bodyText.isEmpty ? words : bodyText
             if !heard.final {
                 fastWakeTask?.cancel(); fastWakeTask = nil
-                if hit.matched || OwnerTakeoverMatcher.classify(words, wakeWord: wakeWord) != .ignore {
+                commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+                if hit.matched || OwnerTakeoverMatcher.classify(ownerWords, wakeWord: wakeWord) != .ignore {
                     onInterruptSpeech?()
-                    let draft = hit.matched ? hit.remainder : words
+                    let draft = hit.matched ? hit.remainder : ownerWords
                     if !draft.isEmpty { onHeard?(draft, false) }
                 }
                 return
             }
             if heard.revision { return }
-            let decision = OwnerTakeoverMatcher.classify(words, wakeWord: wakeWord)
+            let decision = OwnerTakeoverMatcher.classify(ownerWords, wakeWord: wakeWord)
             switch decision {
             case .ignore:
                 counters["ignored-owner-wait", default: 0] += 1
@@ -350,16 +393,79 @@ import Foundation
                 counters["cancelled-owner-wait", default: 0] += 1
                 onInterruptSpeech?()
                 onChime?(.stop)
-                onHeard?(words, true)
+                onHeard?(ownerWords, true)
                 waitingOwner?.outcome = .cancel
             case .resume:
                 counters["resumed-owner-wait", default: 0] += 1
                 onInterruptSpeech?()
                 onChime?(.ack)
-                onHeard?(words, true)
+                onHeard?(ownerWords, true)
                 waitingOwner?.outcome = decision
             }
             return
+        }
+
+        // 流式未定稿阶段「唤醒词+停止词」独立极速刹停（嘈杂环境云端迟迟不断句时也能在 ~160ms 立即喊停）。
+        let liveStopHit = WakeWordMatcher.matchStopWithWakeWord(bodyText, wakeWord: wakeWord)
+        if !liveStopHit.matched {
+            partialStopTask?.cancel(); partialStopTask = nil
+        } else if !heard.final, (isWorking || pendingSpeech != nil) {
+            fastWakeTask?.cancel(); fastWakeTask = nil
+            commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+            onInterruptSpeech?()
+            schedulePartialStop(displayText: bodyText, span: heard.span, wakeWord: wakeWord)
+            return
+        }
+
+        // 命中句尾「去吧+助手称呼」主动锁单：流式阶段经 180ms 尾字防抖即刻封口提交；已定稿阶段 0ms 立即封口提交。
+        if commitTail.matched && !heard.revision {
+            if let authorized = authorizeExplicitCommit(
+                bodyBeforeTail: bodyText,
+                hit: hit,
+                mode: mode,
+                wakeWord: wakeWord,
+                isWorking: isWorking
+            ) {
+                fastWakeTask?.cancel(); fastWakeTask = nil; fastWakePlain = ""
+                partialStopTask?.cancel(); partialStopTask = nil
+                onInterruptSpeech?()
+                if heard.final {
+                    commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+                    commitExplicitNow(
+                        command: authorized.command,
+                        kind: authorized.kind,
+                        span: heard.span,
+                        wakeWord: wakeWord
+                    )
+                } else {
+                    onHeard?(authorized.command, false)
+                    let key = Self.plain(authorized.command)
+                    if commitTailTask == nil || commitTailPlain != key {
+                        commitTailTask?.cancel()
+                        commitTailPlain = key
+                        let capturedSpan = heard.span
+                        let capturedCommand = authorized.command
+                        let capturedKind = authorized.kind
+                        commitTailTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(180))
+                            guard let self, !Task.isCancelled, !self.paused, self.active else { return }
+                            self.commitTailTask = nil
+                            self.commitTailPlain = ""
+                            let effectiveKind: PendingSpeech.Kind = (capturedKind == .steer && (self.work == nil || self.early != nil)) ? .start : capturedKind
+                            self.commitExplicitNow(
+                                command: capturedCommand,
+                                kind: effectiveKind,
+                                span: capturedSpan,
+                                wakeWord: wakeWord
+                            )
+                        }
+                    }
+                }
+                return
+            } else if bodyText.isEmpty {
+                // 既无待续接草稿也无前序正文的裸“去吧小爱”直接忽略，避免误当作空唤醒。
+                return
+            }
         }
 
         if !heard.final {
@@ -369,7 +475,7 @@ import Foundation
             }
             // 若当前有等待句尾续接的前半句草稿：忽略环境单字杂音或纯标点抖动（绝不误挂超长看门狗）；仅在用户确有实质后续新词增长时顺延等待。
             if var pending = pendingSpeech {
-                let tail = (hit.matched ? hit.remainder : words).trimmingCharacters(in: .whitespacesAndNewlines)
+                let tail = (hit.matched ? hit.remainder : bodyText).trimmingCharacters(in: .whitespacesAndNewlines)
                 let tailPlain = Self.plain(tail)
                 guard !tailPlain.isEmpty, !WakeWordMatcher.isTrivialNoise(tail) else { return }
                 guard tailPlain != Self.plain(pending.latestPartial) else { return }
@@ -385,7 +491,7 @@ import Foundation
                 return
             }
             // 仅在满足唤醒/追问条件且非单字杂音时打断正在播放的语音，避免外放漏音误掐播报。
-            if wakeGate.shouldInterruptSpeech(words, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit) {
+            if wakeGate.shouldInterruptSpeech(bodyText, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit) {
                 onInterruptSpeech?()
             }
             // 若用户只喊了唤醒词且停顿 350ms，立刻本地秒答，忽略云端流式标点抖动（如“小爱同学”→“小爱同学。”）。
@@ -408,7 +514,7 @@ import Foundation
             }
             let canShowDraft = mode == .freeTalk || (hit.matched && !hit.remainder.isEmpty) || (!hit.matched && !isWorking && wakeGate.isFollowUpOpen(at: now))
             if canShowDraft {
-                onHeard?(hit.matched ? hit.remainder : words, false)
+                onHeard?(hit.matched ? hit.remainder : bodyText, false)
             }
             // 豆包中文语音链路：不在用户句子尚未说完的流式草稿阶段提前切屏幕开 App，避免说话半途屏幕跳走打乱思路。
             guard setup.provider != .doubao else { return }
@@ -417,12 +523,12 @@ import Foundation
             let candidate: String?
             switch mode {
             case .freeTalk:
-                candidate = hit.matched ? hit.remainder : words
+                candidate = hit.matched ? hit.remainder : bodyText
             case .wakeFollowUp, .wakeStrict:
                 if hit.matched {
                     candidate = hit.remainder.isEmpty ? nil : hit.remainder
                 } else if wakeGate.isFollowUpOpen(at: now) {
-                    candidate = words
+                    candidate = bodyText
                 } else {
                     candidate = nil
                 }
@@ -445,7 +551,7 @@ import Foundation
         // 1) 若是云端二遍大模型（enable_nonstream）对刚刚最后一句的字词精修（如把“泰智格让我们”修正回“Telegram”），在尚未开干前原地无感替换！
         if heard.revision {
             guard var pending = pendingSpeech else { return }
-            let revised = (hit.matched ? hit.remainder : words).trimmingCharacters(in: .whitespacesAndNewlines)
+            let revised = (hit.matched ? hit.remainder : bodyText).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !revised.isEmpty else { return }
             pending.task?.cancel()
             if pending.segments.isEmpty {
@@ -472,26 +578,20 @@ import Foundation
 
         // 2) 若当前正处于句尾续接等待窗口内，直接把后半句无缝拼入前半句！
         fastWakeTask?.cancel(); fastWakeTask = nil
+        commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+        partialStopTask?.cancel(); partialStopTask = nil
         let alreadyFastWoke = !fastWakePlain.isEmpty && hit.matched && WakeWordMatcher.isWakeOnlyRemainder(hit.remainder)
         fastWakePlain = ""
         if var pending = pendingSpeech {
-            let tail = (hit.matched ? hit.remainder : words).trimmingCharacters(in: .whitespacesAndNewlines)
-            if WakeWordMatcher.classifyStop(tail) != nil || WakeWordMatcher.classifyStop(words) != nil {
+            let tail = (hit.matched ? hit.remainder : bodyText).trimmingCharacters(in: .whitespacesAndNewlines)
+            if WakeWordMatcher.classifyStop(tail) != nil || WakeWordMatcher.classifyStop(bodyText) != nil {
                 pending.task?.cancel()
                 pendingSpeech = nil
-                counters["stopped-by-voice", default: 0] += 1
-                onInterruptSpeech?()
-                prepareForStop()
-                work?.cancel(); work = nil
-                pendingSteers.removeAll()
-                early?.gate.shut(); early = nil
-                ahead?.done.cancel(); ahead = nil
-                quick = ""
-                onChime?(.stop)
-                onHeard?(WakeWordMatcher.joinUtteranceSegments(pending.committed, tail), true)
-                let stopClip = VoicePacks.pick(.stop)
-                noteSpoken(stopClip.text)
-                onAnswer?(stopClip.text)
+                executeVoiceStop(
+                    displayText: WakeWordMatcher.joinUtteranceSegments(pending.committed, tail),
+                    span: heard.span,
+                    wakeWord: wakeWord
+                )
                 return
             }
             guard !tail.isEmpty, !WakeWordMatcher.isTrivialNoise(tail) else { return }
@@ -508,7 +608,7 @@ import Foundation
             return
         }
         defer { ahead = nil }
-        let decision = wakeGate.routeFinal(words, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit)
+        let decision = wakeGate.routeFinal(bodyText, mode: mode, wakeWord: wakeWord, isWorking: isWorking, now: now, precomputedHit: hit)
         switch decision {
         case .ignore:
             counters["ignored-standby", default: 0] += 1
@@ -523,20 +623,7 @@ import Foundation
             return
 
         case .stopTask:
-            pendingSpeech?.task?.cancel(); pendingSpeech = nil
-            counters["stopped-by-voice", default: 0] += 1
-            onInterruptSpeech?()
-            prepareForStop()
-            work?.cancel(); work = nil
-            pendingSteers.removeAll()
-            early?.gate.shut(); early = nil
-            ahead?.done.cancel()
-            quick = ""
-            onChime?(.stop)
-            onHeard?(words, true)
-            let stopClip = VoicePacks.pick(.stop)
-            noteSpoken(stopClip.text)
-            onAnswer?(stopClip.text)
+            executeVoiceStop(displayText: bodyText, span: heard.span, wakeWord: wakeWord)
             return
 
         case .steerCommand(let steer):
@@ -574,6 +661,114 @@ import Foundation
             acc = acc.isEmpty ? seg : WakeWordMatcher.joinUtteranceSegments(acc, seg)
         }
         return acc
+    }
+
+    /// 对剥离「去吧+助手称呼」后的前序正文执行无副作用的唤醒门禁预审，确保绝不绕过严格唤醒或误吞回声。
+    private func authorizeExplicitCommit(
+        bodyBeforeTail: String,
+        hit: WakeWordMatcher.Match,
+        mode: VoiceTriggerChoice.Mode,
+        wakeWord: String,
+        isWorking: Bool
+    ) -> (kind: PendingSpeech.Kind, command: String)? {
+        if let pending = pendingSpeech {
+            let tail = (hit.matched ? hit.remainder : bodyBeforeTail).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty, WakeWordMatcher.classifyStop(tail) != nil { return nil }
+            let combined: String
+            if !tail.isEmpty, !WakeWordMatcher.isTrivialNoise(tail) {
+                combined = WakeWordMatcher.joinUtteranceSegments(pending.committed, tail)
+            } else {
+                combined = pending.committed
+            }
+            let cleaned = stripSpokenPrefix(combined.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard WakeWordMatcher.validCharCount(cleaned) >= 2, !echoes(cleaned) else { return nil }
+            let effectiveKind: PendingSpeech.Kind = (pending.kind == .steer && !isWorking) ? .start : pending.kind
+            return (effectiveKind, cleaned)
+        }
+
+        guard WakeWordMatcher.validCharCount(bodyBeforeTail) >= 2 else { return nil }
+        var previewGate = wakeGate
+        let decision = previewGate.routeFinal(
+            bodyBeforeTail,
+            mode: mode,
+            wakeWord: wakeWord,
+            isWorking: isWorking,
+            now: now,
+            precomputedHit: hit
+        )
+        switch decision {
+        case .startCommand(let command):
+            let cleaned = stripSpokenPrefix(command.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard WakeWordMatcher.validCharCount(cleaned) >= 2, !echoes(cleaned) else { return nil }
+            return (.start, cleaned)
+        case .steerCommand(let steer):
+            let cleaned = stripSpokenPrefix(steer.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard WakeWordMatcher.validCharCount(cleaned) >= 2, !echoes(cleaned) else { return nil }
+            return (isWorking ? .steer : .start, cleaned)
+        case .ignore, .wakeOnly, .stopTask:
+            return nil
+        }
+    }
+
+    private func commitExplicitNow(
+        command: String,
+        kind: PendingSpeech.Kind,
+        span: DoubaoUtteranceSpan,
+        wakeWord: String
+    ) {
+        pendingSpeech?.task?.cancel()
+        pendingSpeech = nil
+        fastWakeTask?.cancel()
+        fastWakeTask = nil
+        fastWakePlain = ""
+        partialStopTask?.cancel()
+        partialStopTask = nil
+        wakeGate.closeFollowUp()
+        ears?.markConsumed(span, kind: .commit(wakeWord: wakeWord))
+        let cleaned = stripSpokenPrefix(command.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard WakeWordMatcher.validCharCount(cleaned) >= 2 else {
+            onHeard?("", true)
+            return
+        }
+        if echoes(cleaned) {
+            counters["echo", default: 0] += 1
+            onHeard?("", true)
+            return
+        }
+        dispatchCommittedCommand(cleaned, kind: kind)
+    }
+
+    private func schedulePartialStop(displayText: String, span: DoubaoUtteranceSpan, wakeWord: String) {
+        guard partialStopTask == nil else { return }
+        partialStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard let self, !Task.isCancelled, !self.paused, self.active else { return }
+            self.partialStopTask = nil
+            guard (self.work != nil && self.early == nil) || self.pendingSpeech != nil else { return }
+            self.executeVoiceStop(displayText: displayText, span: span, wakeWord: wakeWord)
+        }
+    }
+
+    private func executeVoiceStop(displayText: String, span: DoubaoUtteranceSpan, wakeWord: String) {
+        pendingSpeech?.task?.cancel(); pendingSpeech = nil
+        commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+        partialStopTask?.cancel(); partialStopTask = nil
+        fastWakeTask?.cancel(); fastWakeTask = nil; fastWakePlain = ""
+        wakeGate.closeFollowUp()
+        ears?.markConsumed(span, kind: .stop(wakeWord: wakeWord))
+        counters["stopped-by-voice", default: 0] += 1
+        onInterruptSpeech?()
+        prepareForStop()
+        work?.cancel(); work = nil
+        pendingSteers.removeAll()
+        early?.gate.shut(); early = nil
+        ahead?.done.cancel(); ahead = nil
+        quick = ""
+        onChime?(.stop)
+        onHeard?(displayText, true)
+        let stopClip = VoicePacks.pick(.stop)
+        noteSpoken(stopClip.text)
+        onAnswer?(stopClip.text)
     }
 
     private func speechHold(_ text: String, kind: PendingSpeech.Kind) -> Double {
@@ -691,6 +886,8 @@ import Foundation
         guard now - lastWakeAt >= 2.0 else { return }
         lastWakeAt = now
         pendingSpeech?.task?.cancel(); pendingSpeech = nil
+        commitTailTask?.cancel(); commitTailTask = nil; commitTailPlain = ""
+        partialStopTask?.cancel(); partialStopTask = nil
         counters["wake", default: 0] += 1
         onInterruptSpeech?()
         onHeard?("", true)
@@ -2336,6 +2533,9 @@ struct EarsWords: Sendable {
     let final: Bool
     let finished: Double
     var revision: Bool = false
+    var span: DoubaoUtteranceSpan = .init(slots: [])
+    var isPostCommitResidual: Bool = false
+    var stopOnlyResidual: Bool = false
 }
 
 protocol StreamingEars: AnyObject, Sendable {
@@ -2343,7 +2543,12 @@ protocol StreamingEars: AnyObject, Sendable {
     func open() async throws
     func send(_ sound: Data)
     func next() async throws -> EarsWords?
+    func markConsumed(_ span: DoubaoUtteranceSpan, kind: DoubaoUtteranceTracker.ConsumeKind)
     func close()
+}
+
+extension StreamingEars {
+    func markConsumed(_ span: DoubaoUtteranceSpan, kind: DoubaoUtteranceTracker.ConsumeKind) {}
 }
 
 /// Streaming speech recognition via OpenRouter (ElevenLabs Scribe).
@@ -2504,11 +2709,19 @@ final class DoubaoEars: StreamingEars, @unchecked Sendable {
                 throw classify(error)
             }
             guard let transcript = try DoubaoASRProtocol.parseServerFrame(data) else { continue }
-            let events = lock.withLock { tracker.ingest(transcript) }
-            if !events.isEmpty {
-                lock.withLock {
+            lock.withLock {
+                let events = tracker.ingest(transcript)
+                if !events.isEmpty {
                     queued.append(contentsOf: events.map {
-                        EarsWords(text: $0.text, final: $0.isFinal, finished: $0.isFinal ? 1 : 0, revision: $0.isRevision)
+                        EarsWords(
+                            text: $0.text,
+                            final: $0.isFinal,
+                            finished: $0.isFinal ? 1 : 0,
+                            revision: $0.isRevision,
+                            span: $0.span,
+                            isPostCommitResidual: $0.isPostCommitResidual,
+                            stopOnlyResidual: $0.stopOnlyResidual
+                        )
                     })
                 }
             }
@@ -2517,6 +2730,32 @@ final class DoubaoEars: StreamingEars, @unchecked Sendable {
                     return buffered
                 }
                 return nil
+            }
+        }
+    }
+
+    func markConsumed(_ span: DoubaoUtteranceSpan, kind: DoubaoUtteranceTracker.ConsumeKind) {
+        guard !span.isEmpty else { return }
+        lock.withLock {
+            tracker.markConsumed(span, kind: kind)
+            queued = queued.compactMap { existing in
+                guard let projected = tracker.projectEvent(
+                    text: existing.text,
+                    isFinal: existing.final,
+                    isRevision: existing.revision,
+                    span: existing.span,
+                    isPostCommitResidual: existing.isPostCommitResidual,
+                    stopOnlyResidual: existing.stopOnlyResidual
+                ) else { return nil }
+                return EarsWords(
+                    text: projected.text,
+                    final: projected.isFinal,
+                    finished: projected.isFinal ? 1 : 0,
+                    revision: projected.isRevision,
+                    span: projected.span,
+                    isPostCommitResidual: projected.isPostCommitResidual,
+                    stopOnlyResidual: projected.stopOnlyResidual
+                )
             }
         }
     }

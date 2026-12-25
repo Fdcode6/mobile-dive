@@ -17,15 +17,25 @@ struct HelpPage: View {
     var embedded: Bool = false
     let close: () -> Void
     @Environment(\.openURL) private var openURL
+    @AppStorage(VoiceTriggerChoice.wakeWordKey) private var savedWakeWord = VoiceTriggerChoice.defaultWakeWord
+
+    private var activeWakeWord: String {
+        VoiceTriggerChoice.sanitize(savedWakeWord)
+    }
+    private var commitExample: String {
+        VoiceTriggerChoice.commitTailDisplayExample(for: activeWakeWord)
+    }
 
     var body: some View {
         FlightPage(title: "使用说明", embedded: embedded, close: close) {
             FlightSection(title: "快速开始") {
                 HelpStep(number: 1, title: "一键开启", words: "在应用内点“开始语音操控”，或直接从控制中心、机身操作按钮原地静默开启屏幕共享。")
-                HelpStep(number: 2, title: "自然说话", words: "喊唤醒词（如“小白”）后说出需求，支持中间换气停顿与中英混说，AI 会看屏自动执行。")
-                HelpStep(number: 3, title: "随时接管", words: "执行中喊“小白停”立刻刹停，喊“小白，点下面那个”可中途补充指引；长按灵动岛可暂停或结束。")
+                HelpStep(number: 2, title: "自然说话", words: "喊唤醒词（如“\(activeWakeWord)”）后说出需求，安静环境说完自动执行；若环境嘈杂或想秒响应，句尾顺口加一句“\(commitExample)”即可立刻截断杂音开干。")
+                HelpStep(number: 3, title: "随时接管", words: "执行中喊“\(activeWakeWord)停”立刻刹停，喊“\(activeWakeWord)，点下面那个”可中途补充指引；长按灵动岛可暂停或结束。")
             }
             FlightSection(title: "快捷启动与技巧") {
+                HelpTopic(title: "嘈杂环境「\(commitExample)」秒发抗干扰", icon: "waveform.badge.mic", hue: .mint,
+                    words: "平时安静环境下说完自然停顿即可自动执行，无需任何结束词。当身处餐厅、街头或旁人聊天等嘈杂环境时，说完指令顺口带一句「\(commitExample)」（即“去吧 + 你的唤醒词”），助手会立即剥离该收尾词并锁单开干，自动屏蔽后续背景人声干扰。")
                 HelpTopic(title: "控制中心原地启停（推荐）", icon: "switch.2", hue: .mint,
                     words: "下拉系统控制中心 → 点左上角“+” → 添加控制 → 搜“小白助手”。以后在任意 App 里下拉点一下就能原地开启或挂断，不切走当前画面。")
                 HelpTopic(title: "操作按钮 / 轻点背面 / Siri", icon: "command", hue: .sky,

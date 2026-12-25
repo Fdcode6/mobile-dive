@@ -115,11 +115,13 @@ enum VoiceTriggerChoice {
         "贾维斯",
     ]
 
-    /// 常见 ASR 误识别专属纠错别名表（针对高频内置唤醒词做定向兜底）。
+    /// 常见 ASR 误识别专属纠错别名表（针对高频内置唤醒词及收尾短称呼做定向兜底）。
     static let presetCorrections: [String: [String]] = [
         "小白": ["晓白", "小百", "肖白", "萧白", "小柏", "小白助手"],
         "小白助手": ["晓白助手", "小百助手", "小白猪手", "小白主手", "肖白助手"],
+        "小白同学": ["晓白同学", "小百同学", "小白童鞋", "肖白同学"],
         "小爱同学": ["小艾同学", "肖爱同学", "晓爱同学", "小爱童鞋", "小爱同鞋", "校爱同学", "小爱通学", "有爱同学", "小爱同雪", "小哎同学", "小安同学", "晓安同学", "小矮同学", "小爱同", "小艾同", "有爱浇水"],
+        "小爱": ["小艾", "肖爱", "晓爱", "校爱"],
         "你好小白": ["你好晓白", "你好小百", "你好肖白", "您好小白"],
         "贾维斯": ["甲维斯", "假维斯", "嘉维斯", "加维斯", "佳维斯", "jarvis"],
     ]
@@ -164,6 +166,40 @@ enum VoiceTriggerChoice {
         return String(cleaned.prefix(12))
     }
 
+    /// 当前唤醒词允许用于「去吧 + 助手称呼」收尾锁单的精确称呼集合（按字数从长到短排列，绝不机械截断自定义词）。
+    static func commitTargetNames(for customWakeWord: String? = nil) -> [String] {
+        let active = sanitize(customWakeWord ?? wakeWord)
+        var raw = [active]
+        switch active {
+        case "小爱同学":
+            raw.append("小爱")
+        case "小白":
+            raw.append(contentsOf: ["小白助手", "小白同学"])
+        case "小白助手":
+            raw.append(contentsOf: ["小白", "小白同学"])
+        case "你好小白":
+            raw.append(contentsOf: ["小白", "小白助手", "小白同学"])
+        default:
+            if !active.allSatisfy(\.isASCII), !active.hasSuffix("同学"), !active.hasSuffix("助手") {
+                raw.append("\(active)同学")
+            }
+        }
+        var seen = Set<String>()
+        return raw
+            .filter { seen.insert($0).inserted }
+            .sorted { $0.count > $1.count }
+    }
+
+    /// 供设置页与使用说明动态展示的最顺口收尾示例（如「去吧小爱」或「去吧小白」）。
+    static func commitTailDisplayExample(for customWakeWord: String? = nil) -> String {
+        let active = sanitize(customWakeWord ?? wakeWord)
+        switch active {
+        case "小爱同学": return "去吧小爱"
+        case "小白助手", "你好小白": return "去吧小白"
+        default: return "去吧\(active)"
+        }
+    }
+
     /// 组装发给火山豆包 ASR 2.0 `corpus.context.hotwords` 的高优热词列表。
     static func hotwords(for customWakeWord: String? = nil) -> [String] {
         let active = sanitize(customWakeWord ?? wakeWord)
@@ -172,6 +208,9 @@ enum VoiceTriggerChoice {
             list.append("小白助手")
         }
         list.append(contentsOf: ["\(active)停", "\(active)暂停", "停下", "暂停", "取消"])
+        for target in commitTargetNames(for: active) {
+            list.append("去吧\(target)")
+        }
         var seen = Set<String>()
         return list.filter { seen.insert($0).inserted }
     }
@@ -182,6 +221,12 @@ enum WakeWordMatcher {
     struct Match: Equatable, Sendable {
         let matched: Bool
         let remainder: String
+    }
+
+    struct CommitTailMatch: Equatable, Sendable {
+        let matched: Bool
+        /// 剥离句尾「去吧+<助手称呼>」后的前序原文（保留前序唤醒词供后续门禁统一鉴权）。
+        let bodyBeforeTail: String
     }
 
     private struct CompiledCandidate {
@@ -417,6 +462,36 @@ enum WakeWordMatcher {
         return (false, false)
     }
 
+    /// 识别并剥离句尾唯一主动收尾口令「去吧 + 助手称呼」（仅匹配句末，后面紧跟任何字母或汉字均不触发，防止误伤正文）。
+    static func stripExplicitCommitTail(_ utterance: String, wakeWord: String) -> CommitTailMatch {
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return CommitTailMatch(matched: false, bodyBeforeTail: "") }
+        let prepared = PreparedUtterance(trimmed)
+        let ranges = findCommitTailRanges(in: prepared, wakeWord: wakeWord)
+        guard let last = ranges.last else {
+            return CommitTailMatch(matched: false, bodyBeforeTail: trimmed)
+        }
+        // 句末收尾词之后不得再有任何有效汉字、字母或数字（只允许句号/问号/叹号等尾标点与空白）。
+        if (last.endCharIndex..<prepared.chars.count).contains(where: { prepared.isValid[$0] }) {
+            return CommitTailMatch(matched: false, bodyBeforeTail: trimmed)
+        }
+        let body = trimTrailingPunctuation(String(prepared.chars[..<last.startCharIndex]))
+        return CommitTailMatch(matched: true, bodyBeforeTail: body)
+    }
+
+    /// 在同一未断句流式语音槽内定位第 `occurrence`（从 1 开始）个「去吧 + 助手称呼」锚点，并返回其后的新增文本；若云端改写导致锚点丢失则返回 `nil`。
+    static func sliceAfterCommitTail(_ utterance: String, wakeWord: String, occurrence: Int = 1) -> String? {
+        guard occurrence >= 1 else { return utterance }
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let prepared = PreparedUtterance(trimmed)
+        let ranges = findCommitTailRanges(in: prepared, wakeWord: wakeWord)
+        guard ranges.count >= occurrence else { return nil }
+        let anchorEnd = ranges[occurrence - 1].endCharIndex
+        let rawSuffix = String(prepared.chars[anchorEnd...])
+        return trimLeadingPunctuation(rawSuffix).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     enum StopKind: Equatable, Sendable { case stop, pause }
 
     static func classifyStop(_ raw: String) -> StopKind? {
@@ -489,12 +564,12 @@ enum WakeWordMatcher {
     private static func matchASCIICandidate(_ c: CompiledCandidate, in u: PreparedUtterance, at start: Int) -> Int? {
         let len = c.chars.count
         guard start + len <= u.chars.count else { return nil }
-        if start > 0 && u.chars[start - 1].isLetter { return nil }
+        if start > 0 && u.chars[start - 1].isASCII && u.chars[start - 1].isLetter { return nil }
         for i in 0..<len {
             if u.lowerChars[start + i] != c.lowerChars[i] { return nil }
         }
         let end = start + len
-        if end < u.chars.count && u.chars[end].isLetter { return nil }
+        if end < u.chars.count && u.chars[end].isASCII && u.chars[end].isLetter { return nil }
         return end
     }
 
@@ -577,6 +652,65 @@ enum WakeWordMatcher {
             s.removeFirst()
         }
         return s
+    }
+
+    private static func trimTrailingPunctuation(_ text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trailingPunct: Set<Character> = ["，", ",", "。", ".", "！", "!", "？", "?", "；", ";", "：", ":", "、", "…", "~", "～"]
+        while let last = s.last, last.isWhitespace || trailingPunct.contains(last) {
+            s.removeLast()
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 扫描文本内所有「去吧 + 助手称呼」片段的起止字符下标（兼容豆包标点在“去吧”与名字之间插入单个逗号或空格）。
+    private static func findCommitTailRanges(
+        in u: PreparedUtterance,
+        wakeWord: String
+    ) -> [(startCharIndex: Int, endCharIndex: Int)] {
+        let count = u.chars.count
+        guard count >= 4 else { return [] }
+        let targetSets = VoiceTriggerChoice.commitTargetNames(for: wakeWord).map { compiledWakeSet(for: $0) }
+        let allowedMidSeparators: Set<Character> = [" ", "\t", "，", ",", "、"]
+        var results = [(startCharIndex: Int, endCharIndex: Int)]()
+        var i = 0
+        while i + 1 < count {
+            guard u.chars[i] == "去" && u.chars[i + 1] == "吧" else {
+                i += 1
+                continue
+            }
+            var nameStart = i + 2
+            var skipped = 0
+            while nameStart < count && !u.isValid[nameStart] && skipped < 2 && allowedMidSeparators.contains(u.chars[nameStart]) {
+                nameStart += 1
+                skipped += 1
+            }
+            guard nameStart < count && u.isValid[nameStart] else {
+                i += 1
+                continue
+            }
+            var matchedEnd: Int? = nil
+            for set in targetSets {
+                if let endIdx = matchCandidate(set.primary, in: u, at: nameStart) {
+                    matchedEnd = endIdx
+                    break
+                }
+                for alias in set.aliases {
+                    if let endIdx = matchAliasFast(alias, in: u, at: nameStart) {
+                        matchedEnd = endIdx
+                        break
+                    }
+                }
+                if matchedEnd != nil { break }
+            }
+            if let endIdx = matchedEnd {
+                results.append((startCharIndex: i, endCharIndex: endIdx))
+                i = max(i + 2, endIdx)
+            } else {
+                i += 1
+            }
+        }
+        return results
     }
 
     private static func normalizeShortCommand(_ raw: String) -> String {

@@ -1769,6 +1769,221 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(CallControl.Snapshot(phase: .starting, time: snapNow.addingTimeInterval(-41)).value(at: snapNow) == .idle)
         precondition(CallControl.Snapshot(phase: .live, time: snapNow.addingTimeInterval(-91)).value(at: snapNow) == .idle)
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff and deterministic KV cache")
+        // 38. Explicit noisy-environment commit tail ("去吧+<助手称呼>") & DoubaoUtteranceTracker multi-slot span isolation
+        // (1) Strip commit tail BEFORE wake gate so trailing name never swallows command into .wakeOnly
+        let tail1 = WakeWordMatcher.stripExplicitCommitTail("小白，打开微信，去吧小白。", wakeWord: "小白")
+        precondition(tail1.matched && tail1.bodyBeforeTail == "小白，打开微信", "strips 去吧小白 cleanly: \(tail1)")
+        var commitGate = WakeWordGate()
+        precondition(
+            commitGate.routeFinal(tail1.bodyBeforeTail, mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 10)
+                == .startCommand("打开微信"),
+            "stripped body passes strict wake authorization without falling into .wakeOnly"
+        )
+        let tailShort = WakeWordMatcher.stripExplicitCommitTail("小爱同学，看下黄帅昨天的消息，去吧，小爱！", wakeWord: "小爱同学")
+        precondition(tailShort.matched && tailShort.bodyBeforeTail == "小爱同学，看下黄帅昨天的消息", "supports 去吧小爱 short name and mid-comma")
+        let tailHonorific = WakeWordMatcher.stripExplicitCommitTail("小白，查一下天气，去吧小白同学", wakeWord: "小白")
+        precondition(tailHonorific.matched && tailHonorific.bodyBeforeTail == "小白，查一下天气", "supports 去吧小白同学 honorific")
+        let tailASCII = WakeWordMatcher.stripExplicitCommitTail("Jarvis, open Safari, 去吧Jarvis", wakeWord: "Jarvis")
+        precondition(tailASCII.matched && tailASCII.bodyBeforeTail == "Jarvis, open Safari", "supports CJK+ASCII 去吧Jarvis boundary")
+
+        // (2) Zero collision with dictated WeChat content & non-terminal matches & unsafe 2-char truncation
+        let dictateGo = WakeWordMatcher.stripExplicitCommitTail("小爱同学，给张三发微信说明天一起去吧", wakeWord: "小爱同学")
+        precondition(!dictateGo.matched && dictateGo.bodyBeforeTail == "小爱同学，给张三发微信说明天一起去吧", "bare '去吧' in dictation never triggers commit")
+        let dictatePlusCommit = WakeWordMatcher.stripExplicitCommitTail("小爱同学，给张三发微信说明天一起去吧，去吧小爱", wakeWord: "小爱同学")
+        precondition(dictatePlusCommit.matched && dictatePlusCommit.bodyBeforeTail == "小爱同学，给张三发微信说明天一起去吧", "preserves dictation '明天一起去吧' while stripping only trailing 去吧小爱")
+        let rabbitName = WakeWordMatcher.stripExplicitCommitTail("小白，给去吧小白兔发消息", wakeWord: "小白")
+        precondition(!rabbitName.matched, "trailing characters after name ('去吧小白兔') never match")
+        let badHelloChop = WakeWordMatcher.stripExplicitCommitTail("你好小白，打开设置，去吧你好", wakeWord: "你好小白")
+        precondition(!badHelloChop.matched, "never mechanically chops '你好小白' into '去吧你好'")
+        let goodHelloShort = WakeWordMatcher.stripExplicitCommitTail("你好小白，打开设置，去吧小白", wakeWord: "你好小白")
+        precondition(goodHelloShort.matched && goodHelloShort.bodyBeforeTail == "你好小白，打开设置", "'你好小白' maps cleanly to '去吧小白'")
+
+        // (3) Bystander saying "打开微信，去吧小白" in strict standby MUST NOT bypass wake authorization
+        let bystanderTail = WakeWordMatcher.stripExplicitCommitTail("打开微信，去吧小白", wakeWord: "小白")
+        precondition(bystanderTail.matched && bystanderTail.bodyBeforeTail == "打开微信")
+        precondition(
+            commitGate.routeFinal(bystanderTail.bodyBeforeTail, mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 30) == .ignore,
+            "commit tail without leading wake word or open follow-up window is strictly ignored"
+        )
+
+        // (4, 5, 6) Single-slot early commit: suppresses delayed final/revision & bystander chatter, slices mid-slot "小爱同学停" once without double-firing
+        var noisyTracker = DoubaoUtteranceTracker()
+        let p0 = noisyTracker.ingest(DoubaoTranscript(
+            text: "小爱同学，打开微信，去吧小爱",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 1,
+            utterances: [.init(text: "小爱同学，打开微信，去吧小爱", definite: false, startMilliseconds: 1000, endMilliseconds: 2400)]
+        ))
+        precondition(p0.count == 1 && !p0[0].isFinal && !p0[0].isPostCommitResidual)
+        noisyTracker.markConsumed(p0[0].span, kind: .commit(wakeWord: "小爱同学"))
+
+        // Bystander chatter in the same open slot -> sliced to residual "老板再来两瓶啤酒" with isPostCommitResidual = true
+        let pChatter = noisyTracker.ingest(DoubaoTranscript(
+            text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 2,
+            utterances: [.init(text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒", definite: false, startMilliseconds: 1000, endMilliseconds: 4100)]
+        ))
+        precondition(
+            pChatter.count == 1
+                && pChatter[0].text == "老板再来两瓶啤酒"
+                && pChatter[0].isPostCommitResidual
+                && !pChatter[0].stopOnlyResidual
+                && !WakeWordMatcher.matchAnywhere(pChatter[0].text, wakeWord: "小爱同学").matched,
+            "post-commit bystander chatter is isolated as residual and lacks wake authorization"
+        )
+
+        // Emergency stop 5s later in the SAME still-open slot -> sliced cleanly, triggers stop, and subsequent definite/revision will not double-fire
+        let pStop = noisyTracker.ingest(DoubaoTranscript(
+            text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 3,
+            utterances: [.init(text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停", definite: false, startMilliseconds: 1000, endMilliseconds: 5600)]
+        ))
+        precondition(
+            pStop.count == 1
+                && pStop[0].isPostCommitResidual
+                && WakeWordMatcher.matchStopWithWakeWord(pStop[0].text, wakeWord: "小爱同学").matched,
+            "mid-slot emergency stop survives post-commit slicing: \(pStop)"
+        )
+        noisyTracker.markConsumed(pStop[0].span, kind: .stop(wakeWord: "小爱同学"))
+
+        let delayedFinal = noisyTracker.ingest(DoubaoTranscript(
+            text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 4,
+            utterances: [.init(text: "小爱同学，打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停。", definite: true, startMilliseconds: 1000, endMilliseconds: 5800)]
+        ))
+        precondition(delayedFinal.isEmpty, "delayed final of already-committed & stopped slot emits zero duplicate events")
+
+        let delayedRevision = noisyTracker.ingest(DoubaoTranscript(
+            text: "小爱同学，帮我打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 5,
+            utterances: [.init(text: "小爱同学，帮我打开微信，去吧小爱。老板再来两瓶啤酒，小爱同学停。", definite: true, startMilliseconds: 1000, endMilliseconds: 5850)]
+        ))
+        precondition(delayedRevision.isEmpty, "2nd-pass revision on consumed slot never replays old command or stop")
+
+        // (7) Quiet multi-clause speaking without commit tail remains 100% intact
+        precondition(
+            WakeWordMatcher.joinUtteranceSegments("帮我打开计算器。", "输入 1+2") == "帮我打开计算器，输入 1+2",
+            "normal multi-clause continuation without commit tail remains unchanged"
+        )
+
+        // (8) Cloud rescoring shrinkage that loses commit-tail anchor ("小白帮我打开微信去吧小白" 12 chars -> "小白打开微信小白停" 9 chars) never truncates stop!
+        var shrinkTracker = DoubaoUtteranceTracker()
+        let sp0 = shrinkTracker.ingest(DoubaoTranscript(
+            text: "小白帮我打开微信去吧小白",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 1,
+            utterances: [.init(text: "小白帮我打开微信去吧小白", definite: false, startMilliseconds: 500, endMilliseconds: 2000)]
+        ))
+        shrinkTracker.markConsumed(sp0[0].span, kind: .commit(wakeWord: "小白"))
+        // Rescored shorter WITHOUT stop -> completely suppressed
+        let spNoStop = shrinkTracker.ingest(DoubaoTranscript(
+            text: "小白打开微信",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 2,
+            utterances: [.init(text: "小白打开微信", definite: false, startMilliseconds: 500, endMilliseconds: 2100)]
+        ))
+        precondition(spNoStop.isEmpty, "unaligned shortened rescoring without stop never replays command")
+        // Rescored shorter WITH stop (9 chars < 12 chars!) -> emits stopOnlyResidual with full text so matchStopWithWakeWord catches "小白停"
+        let spWithStop = shrinkTracker.ingest(DoubaoTranscript(
+            text: "小白打开微信小白停",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 3,
+            utterances: [.init(text: "小白打开微信小白停", definite: false, startMilliseconds: 500, endMilliseconds: 2600)]
+        ))
+        precondition(
+            spWithStop.count == 1
+                && spWithStop[0].stopOnlyResidual
+                && WakeWordMatcher.matchStopWithWakeWord(spWithStop[0].text, wakeWord: "小白").matched,
+            "shortened unaligned rescoring preserves emergency stop without length truncation"
+        )
+        shrinkTracker.markConsumed(spWithStop[0].span, kind: .stop(wakeWord: "小白"))
+        let spFinal = shrinkTracker.ingest(DoubaoTranscript(
+            text: "小白打开微信，小白停。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 4,
+            utterances: [.init(text: "小白打开微信，小白停。", definite: true, startMilliseconds: 500, endMilliseconds: 2700)]
+        ))
+        precondition(spFinal.isEmpty, "consumed stop on unaligned slot never double-fires on final")
+
+        // (9) Multi-slot merged partial (slot 0: "小白，打开微信", slot 1: "去吧小白") + queued event projection preserving newer slot 2
+        var multiTracker = DoubaoUtteranceTracker()
+        let mp = multiTracker.ingest(DoubaoTranscript(
+            text: "小白，打开微信 去吧小白",
+            isDefinite: false,
+            isLastPackage: false,
+            responseSequence: 1,
+            utterances: [
+                .init(text: "小白，打开微信", definite: false, startMilliseconds: 1000, endMilliseconds: 1900),
+                .init(text: "去吧小白", definite: false, startMilliseconds: 2050, endMilliseconds: 2600),
+            ]
+        ))
+        precondition(mp.count == 1 && mp[0].span.slots.count == 2)
+        multiTracker.markConsumed(mp[0].span, kind: .commit(wakeWord: "小白"))
+
+        // Verify queued mixed-slot projection drops consumed [slot0, slot1] while preserving genuinely newer slot 2
+        let mixedSpan = DoubaoUtteranceSpan(slots: mp[0].span.slots + [
+            .init(index: 2, startMilliseconds: 3100, rawText: "小白停"),
+        ])
+        let projectedQueueItem = multiTracker.projectEvent(
+            text: "小白，打开微信 去吧小白 小白停",
+            isFinal: false,
+            isRevision: false,
+            span: mixedSpan,
+            isPostCommitResidual: false,
+            stopOnlyResidual: false
+        )
+        precondition(
+            projectedQueueItem?.text == "小白停" && projectedQueueItem?.span.slots.count == 1 && projectedQueueItem?.isPostCommitResidual == false,
+            "mixed queued event retains genuinely new slot 2 while stripping consumed slots 0 & 1"
+        )
+
+        // Slot 0 finalizing independently MUST NOT replay "小白，打开微信"
+        let slot0Final = multiTracker.ingest(DoubaoTranscript(
+            text: "小白，打开微信。去吧小白",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 2,
+            utterances: [
+                .init(text: "小白，打开微信。", definite: true, startMilliseconds: 1000, endMilliseconds: 1950),
+                .init(text: "去吧小白", definite: false, startMilliseconds: 2050, endMilliseconds: 2600),
+            ]
+        ))
+        precondition(slot0Final.isEmpty, "independent finalization of prefix slot 0 never replays command")
+
+        let slot1Final = multiTracker.ingest(DoubaoTranscript(
+            text: "小白，打开微信。去吧小白。",
+            isDefinite: true,
+            isLastPackage: false,
+            responseSequence: 3,
+            utterances: [
+                .init(text: "小白，打开微信。", definite: true, startMilliseconds: 1000, endMilliseconds: 1950),
+                .init(text: "去吧小白。", definite: true, startMilliseconds: 2050, endMilliseconds: 2650),
+            ]
+        ))
+        precondition(slot1Final.isEmpty, "independent finalization of tail slot 1 never replays")
+
+        let commitHotwords = VoiceTriggerChoice.hotwords(for: "小爱同学")
+        precondition(
+            commitHotwords.contains("去吧小爱")
+                && commitHotwords.contains("去吧小爱同学")
+                && VoiceTriggerChoice.commitTailDisplayExample(for: "小爱同学") == "去吧小爱"
+                && VoiceTriggerChoice.commitTailDisplayExample(for: "小白") == "去吧小白",
+            "ASR hotwords and UI display example reflect 去吧+唤醒词 cleanly"
+        )
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail and deterministic KV cache")
     }
 }
