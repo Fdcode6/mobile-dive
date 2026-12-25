@@ -18,6 +18,10 @@ struct OperationGuard: Sendable {
         /// 是否需要临时抬升当前模型的思考档位（none -> low）。
         var triggeredBoost: Bool = false
         var newViewport = false
+        /// 本步滚动后是否处于本轮同列表已浏览过的区间或历史视口内。
+        var revisitedViewport = false
+        /// 当前同列表连续重叠无漏行覆盖的总步数跨度（scrollContiguous 为 true 时 > 0）。
+        var contiguousScrollSpan: Int = 0
     }
 
     /// 连续操作无效果的提醒/叫停阶梯。
@@ -41,9 +45,10 @@ struct OperationGuard: Sendable {
     static let bounceWarnCount = 2
     static let bounceStopCount = 3
 
-    /// 同一列表/分栏内连续方向折返滚动（up↔down 或 left↔right）且无数据进展的提醒/叫停次数。
-    static let scrollReversalWarn = 2
-    static let scrollReversalStop = 3
+    /// 同一列表/分栏内连续方向折返滚动（up↔down 或 left↔right）且无点击/记录进展的提醒与截停阶梯：
+    /// 第 1 次掉头当场提示若已覆盖两端直接汇报（同时允许继续单向回滑点控件，点击即清零）；空手第 2 次掉头直接截停收口。
+    static let scrollReversalWarn = 1
+    static let scrollReversalStop = 2
 
     /// 同一坐标邻域（<=4.8% 屏幕跨度）且落点局部像素无变化时的提醒/叫停次数（专治背景有动效但手指一直戳同一死区）。
     static let sameSpotTapWarn = 2
@@ -80,6 +85,10 @@ struct OperationGuard: Sendable {
     private(set) var oscillatingScrolls = 0
     private(set) var scrollReversals = 0
     private var lastScroll: (axis: ScrollAxis, positive: Bool, crossCoord: Double)? = nil
+    private(set) var scrollCursor = 0
+    private(set) var scrollMinCursor = 0
+    private(set) var scrollMaxCursor = 0
+    private(set) var scrollContiguous = true
     private(set) var sameSpotStaticTaps = 0
     private var lastStaticTapPoint: CGPoint? = nil
     private var multiTapChainCount = 0
@@ -128,6 +137,10 @@ struct OperationGuard: Sendable {
             boostLatched = false
             scrollReversals = 0
             lastScroll = nil
+            scrollCursor = 0
+            scrollMinCursor = 0
+            scrollMaxCursor = 0
+            scrollContiguous = true
             oscillatingScrolls = 0
             sameSpotStaticTaps = 0
             lastStaticTapPoint = nil
@@ -270,6 +283,8 @@ struct OperationGuard: Sendable {
 
         let beforeID = currentStateID
         let scrolling = actionName == "scroll"
+        var justReversedScroll = false
+        var geometryRevisited = false
         if toolSucceeded {
             if scrolling {
                 if !confirmedRecord, let sample = Self.resolveScrollSample(dragLine: dragLine, actionBucket: actionBucket) {
@@ -278,22 +293,43 @@ struct OperationGuard: Sendable {
                        abs(prev.crossCoord - sample.crossCoord) <= 0.25 {
                         if prev.positive != sample.positive {
                             scrollReversals += 1
-                            // 首次反向折返（刚发现滑过边界往回核实）即静默唤醒轻度思考，不发警告干扰正常微调
-                            if scrollReversals == 1 {
-                                triggerBoost()
-                            }
+                            justReversedScroll = true
+                            triggerBoost()
                         }
                     } else {
                         scrollReversals = 0
+                        scrollCursor = 0
+                        scrollMinCursor = 0
+                        scrollMaxCursor = 0
+                        scrollContiguous = true
                     }
-                    lastScroll = sample
+                    if !sample.contiguous {
+                        scrollContiguous = false
+                    }
+                    let delta = (sample.contiguous ? 1 : 2) * (sample.positive ? 1 : -1)
+                    let nextCursor = scrollCursor + delta
+                    let insideCovered = scrollContiguous && nextCursor >= scrollMinCursor && nextCursor <= scrollMaxCursor
+                    scrollCursor = nextCursor
+                    scrollMinCursor = min(scrollMinCursor, nextCursor)
+                    scrollMaxCursor = max(scrollMaxCursor, nextCursor)
+                    if insideCovered {
+                        geometryRevisited = true
+                    }
+                    if scrollContiguous {
+                        report.contiguousScrollSpan = scrollMaxCursor - scrollMinCursor
+                    }
+                    lastScroll = (sample.axis, sample.positive, sample.crossCoord)
                 }
             } else {
                 scrollReversals = 0
                 lastScroll = nil
+                scrollCursor = 0
+                scrollMinCursor = 0
+                scrollMaxCursor = 0
+                scrollContiguous = true
             }
         }
-        let reversalLoop = scrolling && scrollReversals >= Self.scrollReversalWarn
+        let hardReversalStop = scrolling && scrollReversals >= Self.scrollReversalStop
         let substantial = beforeID.map { ScreenPatch.substantialScrollChange(uniqueStates[$0], afterOutline) } ?? false
         if toolSucceeded, !scrolling || substantial {
             let known = recentViewports.firstIndex {
@@ -301,9 +337,12 @@ struct OperationGuard: Sendable {
             }
             if let known { recentViewports.remove(at: known) }
             recentViewports.append(afterOutline)
-            if recentViewports.count > 8 { recentViewports.removeFirst() }
-            report.newViewport = (known == nil) && !reversalLoop && !repeatedDeadSpotTap
-            if scrolling && !reversalLoop {
+            if recentViewports.count > 20 { recentViewports.removeFirst() }
+            if scrolling && (known != nil || geometryRevisited) {
+                report.revisitedViewport = true
+            }
+            report.newViewport = (known == nil) && !geometryRevisited && !hardReversalStop && !repeatedDeadSpotTap
+            if scrolling && !hardReversalStop {
                 if report.newViewport {
                     viewportEpoch += 1
                     oscillatingScrolls = 0
@@ -322,18 +361,26 @@ struct OperationGuard: Sendable {
                 }
             }
         }
-        if toolSucceeded, reversalLoop {
-            triggerBoost()
+        if toolSucceeded, scrolling, scrollReversals >= Self.scrollReversalWarn {
             if scrollReversals >= Self.scrollReversalStop {
+                triggerBoost()
                 shouldCloseout = true
                 closeoutReason = "在同一列表区间反复往返滚动未找到目标"
                 report.shouldCloseout = true
                 report.closeoutReason = closeoutReason
                 return report
-            } else {
-                report.warnings.append(
-                    "已在同一列表连续 \(scrollReversals) 次往返折返滚动。在有序列表或分段流中，若已从目标区间的一侧边界连续浏览到另一侧边界且中间未出现目标分段或条目，说明该范围内没有任何记录，可直接调用 reply 如实告知；若仍需查找其他内容，建议改用搜索框或换其他入口。"
-                )
+            } else if justReversedScroll || report.revisitedViewport {
+                if justReversedScroll {
+                    triggerBoost()
+                }
+                if report.warnings.isEmpty {
+                    let spanNote = report.contiguousScrollSpan > 0
+                        ? "（此前连续 \(report.contiguousScrollSpan) 步滑动相邻画面均有重叠、中间无漏行）"
+                        : ""
+                    report.warnings.append(
+                        "当前正在回看刚才已浏览过的列表区间\(spanNote)：若此前已浏览到目标范围的另一端且未出现你要找的标题或条目，说明该范围内确实没有，请直接调用 reply 如实告知；若目标控件已在画面中请直接点击。"
+                    )
+                }
             }
         }
         let afterID: Int
@@ -374,7 +421,7 @@ struct OperationGuard: Sendable {
         // when the detail template is visually identical across rows.
         let previous = excursion
         excursion = nil
-        var exempt = scrolling && substantial && !reversalLoop
+        var exempt = scrolling && substantial && !hardReversalStop
         if let previous, beforeID == previous.detail, afterID == previous.parent {
             exempt = previous.fresh
         } else if actionName == "tap", actionBucket != "taps:chain", toolSucceeded, let point = tapPoint, let beforeID, beforeID != afterID {
@@ -473,6 +520,10 @@ struct OperationGuard: Sendable {
         oscillatingScrolls = 0
         scrollReversals = 0
         lastScroll = nil
+        scrollCursor = 0
+        scrollMinCursor = 0
+        scrollMaxCursor = 0
+        scrollContiguous = true
         sameSpotStaticTaps = 0
         lastStaticTapPoint = nil
         multiTapChainCount = 0
@@ -583,21 +634,21 @@ struct OperationGuard: Sendable {
     private static func resolveScrollSample(
         dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)?,
         actionBucket: String?
-    ) -> (axis: ScrollAxis, positive: Bool, crossCoord: Double)? {
+    ) -> (axis: ScrollAxis, positive: Bool, crossCoord: Double, contiguous: Bool)? {
         if let line = dragLine {
             let dx = line.x2 - line.x1
             let dy = line.y2 - line.y1
             if abs(dy) >= abs(dx) {
-                return (.vertical, dy >= 0, (line.x1 + line.x2) * 0.5)
+                return (.vertical, dy >= 0, (line.x1 + line.x2) * 0.5, abs(dy) <= 0.70)
             } else {
-                return (.horizontal, dx >= 0, (line.y1 + line.y2) * 0.5)
+                return (.horizontal, dx >= 0, (line.y1 + line.y2) * 0.5, abs(dx) <= 0.70)
             }
         }
         guard let bucket = actionBucket else { return nil }
-        if bucket.contains(":up") { return (.vertical, false, 0.5) }
-        if bucket.contains(":down") { return (.vertical, true, 0.5) }
-        if bucket.contains(":left") { return (.horizontal, false, 0.5) }
-        if bucket.contains(":right") { return (.horizontal, true, 0.5) }
+        if bucket.contains(":up") { return (.vertical, false, 0.5, true) }
+        if bucket.contains(":down") { return (.vertical, true, 0.5, true) }
+        if bucket.contains(":left") { return (.horizontal, false, 0.5, true) }
+        if bucket.contains(":right") { return (.horizontal, true, 0.5, true) }
         return nil
     }
 

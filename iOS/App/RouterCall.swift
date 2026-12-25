@@ -1414,6 +1414,41 @@ import Foundation
             lastUnchanged = moved > 0 && !netScreenChanged
             lastBouncedBack = bouncedBack
 
+            // 先执行守卫画面指纹查重与状态判定，再生成如实的工具返回文字（杜绝滑回已看过的旧区域却谎报“滚动到新区域”）
+            var stepReport: OperationGuard.StepReport? = nil
+            var budgetExtended = false
+            if outcomes.contains(where: \.ownerCompleted) {
+                guardState.resetStuckForSteer()
+                pendingWarnings = []
+                pendingMissedTap = nil
+                pendingMissedTarget = nil
+                lastUnchanged = false
+                lastBouncedBack = false
+                _ = run.budget.assess(materialProgress: true)
+            } else if let primary {
+                let report = guardState.recordStep(
+                    actionName: primary.step.name,
+                    actionBucket: primary.actionBucket,
+                    tapPoint: primary.tapPoint,
+                    tapSiteStatic: tapSiteStatic,
+                    dragLine: primary.dragLine,
+                    typedText: primary.typedText,
+                    confirmedRecord: confirmedRecord,
+                    toolSucceeded: primary.ok,
+                    screenChanged: netScreenChanged,
+                    afterOutline: afterOutline
+                )
+                stepReport = report
+                pendingWarnings = report.warnings
+                pendingMissedTap = report.missedTap
+                pendingMissedTarget = report.missedTap != nil ? primary.tapTarget : nil
+                budgetExtended = run.budget.assess(materialProgress: confirmedRecord || report.newViewport)
+            } else {
+                pendingWarnings = []
+                pendingMissedTap = nil
+                pendingMissedTarget = nil
+            }
+
             var group: [[String: Any]] = [["role": "assistant", "content": said, "tool_calls": steps.map(\.toolCall)]]
 
             var primaryLogStepID: UUID? = nil
@@ -1426,7 +1461,15 @@ import Foundation
                     } else if isScreenStep {
                         let screenStatus: String
                         if majorChanged {
-                            screenStatus = "页面已切换或滚动到新区域。"
+                            if outcome.step.name == "scroll", stepReport?.revisitedViewport == true {
+                                let span = stepReport?.contiguousScrollSpan ?? 0
+                                let spanNote = span > 0 ? "；此前连续 \(span) 步滑动相邻画面均有重叠、中间无漏行" : ""
+                                screenStatus = "当前已退回刚才浏览过的列表区间（未进入新内容区\(spanNote)）。"
+                            } else if outcome.step.name == "scroll", let span = stepReport?.contiguousScrollSpan, span > 0 {
+                                screenStatus = "已稳步滑至新区域（与上一屏保留重叠衔接，本段连续 \(span) 步区间内无漏行）。"
+                            } else {
+                                screenStatus = "页面已切换或滚动到新区域。"
+                            }
                         } else if netScreenChanged {
                             screenStatus = "当前页面局部内容已更新。"
                         } else if bouncedBack {
@@ -1464,7 +1507,18 @@ import Foundation
                 group.append(["role": "tool", "tool_call_id": outcome.step.id, "content": toolFeedback])
                 if chinese, outcome.ok, (isScreenStep || outcome.step.name == "wait") {
                     let summaryDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
-                    let tag = isScreenStep ? (netScreenChanged ? "已生效" : "无变化") : "已等待"
+                    let tag: String
+                    if isScreenStep {
+                        if !netScreenChanged {
+                            tag = "无变化"
+                        } else if outcome.step.name == "scroll", stepReport?.revisitedViewport == true {
+                            tag = "回到已看区域"
+                        } else {
+                            tag = "已生效"
+                        }
+                    } else {
+                        tag = "已等待"
+                    }
                     completedActions.append(
                         PhoneMove.formatTrailEntry(
                             stepIndex: loggedStepCount,
@@ -1476,7 +1530,10 @@ import Foundation
                 }
             }
 
-            // 仅在同页面局部操作、滑动或删除清理对比时生成 512px（精确 1/3 等比）上一帧参考图；刚打开新应用或跨页大跳转时不附带旧页面废图，兼顾省流与单图坐标聚焦
+            if let report = stepReport, let stepID = primaryLogStepID, let logRunID, !report.warnings.isEmpty {
+                ExecutionLogStore.shared.updateStepFeedback(runID: logRunID, stepID: stepID, screenChanged: netScreenChanged, warnings: report.warnings)
+            }
+
             let milestone: String
             if chinese {
                 let firstStepIndex = max(1, loggedStepCount - outcomes.count + 1)
@@ -1496,61 +1553,28 @@ import Foundation
                 }.joined(separator: "+")
             }
             window.append(InteractionUnit(messages: group, milestone: milestone))
-            // 固定保留最近 4 步产生实际画面变化的历史 512px 小图（先进先出，零切页猜测，任务结束自动释放）
+
+            if let report = stepReport, report.shouldCloseout {
+                closeoutReason = report.closeoutReason
+                break
+            }
+            if chinese, budgetExtended {
+                announceProgressCue(run.progressCue, run: run)
+            }
+
+            // 固定保留最近 4 步产生实际画面变化的 768px（精确 1/2 等比，quality=0.72）清晰历史图，确保长段落首尾同框且小灰字清晰可读
             if chinese, moved > 0, netScreenChanged, let primary, primary.ok {
                 let summary = primary.actionDetail.isEmpty ? primary.step.name : primary.actionDetail
                 let summaryShort = summary.count > 22 ? String(summary.prefix(21)) + "…" : summary
                 let capturedStep = loggedStepCount
                 if let thumb = await Task.detached(priority: .utility, operation: {
-                    ScreenPatch.photo(beforeImage, tall: 512, quality: 0.50)
+                    ScreenPatch.photo(beforeImage, tall: 768, quality: 0.72)
                 }).value {
                     previousVisuals = PhoneMove.appendHistoryThumbnail(
                         previousVisuals,
                         item: PreviousVisual(stepIndex: capturedStep, thumbnailJPEG: thumb.data, actionSummary: summaryShort)
                     )
                 }
-            }
-
-            // 守卫判定：结合前后画面轮廓与执行结果，生成下一步纠偏建议 / 红圈 / 升档决策
-            if outcomes.contains(where: \.ownerCompleted) {
-                guardState.resetStuckForSteer()
-                pendingWarnings = []
-                pendingMissedTap = nil
-                pendingMissedTarget = nil
-                lastUnchanged = false
-                lastBouncedBack = false
-                _ = run.budget.assess(materialProgress: true)
-            } else if let primary {
-                let report = guardState.recordStep(
-                    actionName: primary.step.name,
-                    actionBucket: primary.actionBucket,
-                    tapPoint: primary.tapPoint,
-                    tapSiteStatic: tapSiteStatic,
-                    dragLine: primary.dragLine,
-                    typedText: primary.typedText,
-                    confirmedRecord: confirmedRecord,
-                    toolSucceeded: primary.ok,
-                    screenChanged: netScreenChanged,
-                    afterOutline: afterOutline
-                )
-                if let stepID = primaryLogStepID, let logRunID, !report.warnings.isEmpty {
-                    ExecutionLogStore.shared.updateStepFeedback(runID: logRunID, stepID: stepID, screenChanged: netScreenChanged, warnings: report.warnings)
-                }
-                pendingWarnings = report.warnings
-                pendingMissedTap = report.missedTap
-                pendingMissedTarget = report.missedTap != nil ? primary.tapTarget : nil
-                let extended = run.budget.assess(materialProgress: confirmedRecord || report.newViewport)
-                if report.shouldCloseout {
-                    closeoutReason = report.closeoutReason
-                    break
-                }
-                if chinese, extended {
-                    announceProgressCue(run.progressCue, run: run)
-                }
-            } else {
-                pendingWarnings = []
-                pendingMissedTap = nil
-                pendingMissedTarget = nil
             }
         }
 
@@ -2170,7 +2194,7 @@ import Foundation
         let content: [[String: Any]]
         if chinese, !previousVisuals.isEmpty {
             var parts: [[String: Any]] = [
-                ["type": "text", "text": "【最近 \(previousVisuals.count) 步历史小图】（按时间从早到晚排列，仅供连贯参考，勿在小图上取坐标）："],
+                ["type": "text", "text": "【最近 \(previousVisuals.count) 步历史画面】（按时间从早到晚排列，均为清晰实拍记录，可直接读取其中文字与状态；操作坐标请取自最下方当前最新屏幕）："],
             ]
             for prev in previousVisuals {
                 parts.append(["type": "text", "text": "· 第\(prev.stepIndex)步「\(prev.actionSummary)」执行前："])

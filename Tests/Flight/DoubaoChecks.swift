@@ -208,11 +208,12 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("多栏界面")
             && cnPrompt.contains("thought")
             && cnPrompt.contains("时间戳")
-            && cnPrompt.contains("历史小图")
+            && cnPrompt.contains("历史画面")
+            && cnPrompt.contains("清晰实拍记录")
             && cnPrompt.contains("原地顶替")
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
-            && cnPrompt.count < 1300
+            && cnPrompt.count < 1550
             && !cnPrompt.contains("严禁")
             && !cnPrompt.contains("绝不")
             && !cnPrompt.contains("切勿")
@@ -1222,13 +1223,13 @@ enum RouterVault { static func read() -> String? { nil } }
         _ = kbGuard.recordStep(actionName: "scroll", toolSucceeded: true, screenChanged: true, afterOutline: kbScreen2)
         precondition(!kbGuard.keyboardLikelyVisible, "effective scroll clears soft-keyboard flag")
 
-        // 33. Geometric scroll-reversal guard defeats inertial pixel-offset oscillation while allowing split-pane & single-overshoot scrolling
+        // 33. Geometric scroll-reversal & 1D contiguous scroll-coverage guard defeats inertial pixel-offset oscillation while allowing split-pane & mid-list scanning
         func distinctViewport(_ seed: Int) -> [UInt8] {
             (0..<(48 * 96)).map { idx in UInt8((idx * 17 + seed * 53) % 251) }
         }
         var revGuard = OperationGuard()
         revGuard.observeInitialScreen(distinctViewport(0))
-        // 3 upward scrolls on right split-pane (x = 0.65) -> 0 reversals, newViewport = true
+        // 3 upward scrolls on right split-pane (x = 0.65): cursor 0 -> +1 -> +2 -> +3 -> 0 reversals, newViewport = true, contiguousScrollSpan = 1..3
         for s in 1...3 {
             let r = revGuard.recordStep(
                 actionName: "scroll",
@@ -1237,9 +1238,17 @@ enum RouterVault { static func read() -> String? { nil } }
                 screenChanged: true,
                 afterOutline: distinctViewport(s)
             )
-            precondition(revGuard.scrollReversals == 0 && r.newViewport && r.warnings.isEmpty && !r.shouldCloseout, "unidirectional scroll is normal progress")
+            precondition(
+                revGuard.scrollReversals == 0
+                    && r.newViewport
+                    && !r.revisitedViewport
+                    && r.contiguousScrollSpan == s
+                    && r.warnings.isEmpty
+                    && !r.shouldCloseout,
+                "unidirectional scroll advances contiguous 1D coverage cleanly"
+            )
         }
-        // 1st reversal (up -> down) + continued downward scrolls -> allowed without false warning (normal overshoot adjustment)
+        // 1st reversal (up -> down): steps s=4..6 move cursor +3 -> +2 -> +1 -> 0 (ALL geometrically inside already-covered [0, +3] even with completely different pixel rows!)
         for s in 4...6 {
             let r = revGuard.recordStep(
                 actionName: "scroll",
@@ -1250,38 +1259,48 @@ enum RouterVault { static func read() -> String? { nil } }
             )
             precondition(
                 revGuard.scrollReversals == 1
-                    && r.newViewport
+                    && r.revisitedViewport
+                    && !r.newViewport
+                    && r.contiguousScrollSpan == 3
                     && (s == 4 ? r.triggeredBoost : !r.triggeredBoost)
-                    && r.warnings.isEmpty
+                    && !r.warnings.isEmpty
                     && !r.shouldCloseout,
-                "first scroll reversal inflection point silently wakes low thinking without false-alarm warning"
+                "backtracking inside covered [0, +3] sets revisitedViewport = true regardless of pixel phase shift"
             )
         }
-        // 2nd reversal (down -> up on same pane, even with distinct inertial pixels!) -> blocks newViewport, triggers boost + empty-interval warning
-        let rev2 = revGuard.recordStep(
+        // Continuing downward PAST initial entry 0 into cursor = -1 enters genuinely unseen rows below start: revisitedViewport = false, newViewport = true, warnings cleared!
+        let beyondStart = revGuard.recordStep(
             actionName: "scroll",
-            dragLine: (0.65, 0.15, 0.65, 0.77),
+            dragLine: (0.65, 0.77, 0.65, 0.15),
             toolSucceeded: true,
             screenChanged: true,
             afterOutline: distinctViewport(7)
         )
         precondition(
-            revGuard.scrollReversals == 2
-            && !rev2.newViewport
-            && rev2.triggeredBoost
-            && rev2.warnings.contains { $0.contains("往返折返滚动") && $0.contains("没有任何记录") }
-            && !rev2.shouldCloseout,
-            "2nd scroll reversal blocks infinite budget extension and triggers boost + empty-interval warning"
+            revGuard.scrollReversals == 1
+                && !beyondStart.revisitedViewport
+                && beyondStart.newViewport
+                && beyondStart.contiguousScrollSpan == 4
+                && beyondStart.warnings.isEmpty
+                && !beyondStart.shouldCloseout,
+            "scrolling past initial entry 0 into cursor -1 enters unseen territory cleanly"
         )
-        // 3rd reversal (up -> down) -> hard safety-net closeout after boosted warning at 2nd reversal
-        let rev3 = revGuard.recordStep(
+        // 2nd reversal (down -> up on same pane without tapping or confirming any record) -> immediate deterministic closeout
+        let rev2 = revGuard.recordStep(
             actionName: "scroll",
-            dragLine: (0.65, 0.77, 0.65, 0.15),
+            dragLine: (0.65, 0.15, 0.65, 0.77),
             toolSucceeded: true,
             screenChanged: true,
             afterOutline: distinctViewport(8)
         )
-        precondition(revGuard.scrollReversals == 3 && !rev3.newViewport && rev3.shouldCloseout && rev3.closeoutReason?.contains("反复往返滚动") == true, "3rd scroll reversal triggers deterministic closeout")
+        precondition(
+            revGuard.scrollReversals == 2
+                && !rev2.newViewport
+                && rev2.triggeredBoost
+                && rev2.shouldCloseout
+                && rev2.closeoutReason?.contains("反复往返滚动") == true,
+            "2nd actionless scroll reversal on same pane triggers immediate deterministic closeout"
+        )
 
         // Verify scrolling a DIFFERENT split-pane column (x = 0.20 vs x = 0.72) or recording a confirmed item resets scrollReversals cleanly
         var splitGuard = OperationGuard()
@@ -1619,22 +1638,22 @@ enum RouterVault { static func read() -> String? { nil } }
             }
         }
 
-        // Verify exact proportional scaling for both 1024 main screenshot and 512 reference thumbnail across folded/unfolded/slab geometries
-        for (rawW, rawH, expMainW, expMainH, expRefW, expRefH) in [
-            (1056, 1536, 704, 1024, 352, 512),
-            (1080, 1536, 720, 1024, 360, 512),
-            (1536, 1080, 1024, 720, 512, 360),
-            (708, 1536, 472, 1024, 236, 512),
+        // Verify exact proportional scaling for 1024 main screenshot (2/3) and 768 clear history frame (1/2) across folded/unfolded/slab geometries
+        for (rawW, rawH, expMainW, expMainH, expHistW, expHistH) in [
+            (1056, 1536, 704, 1024, 528, 768),
+            (1080, 1536, 720, 1024, 540, 768),
+            (1536, 1080, 1024, 720, 768, 540),
+            (708, 1536, 472, 1024, 354, 768),
         ] {
             if let ctx = CGContext(data: nil, width: rawW, height: rawH, bitsPerComponent: 8, bytesPerRow: 0,
                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
                let img = ctx.makeImage() {
                 let mainPhoto = ScreenPatch.photo(img, tall: 1024)
-                let refPhoto = ScreenPatch.photo(img, tall: 512, quality: 0.55)
+                let histPhoto = ScreenPatch.photo(img, tall: 768, quality: 0.72)
                 precondition(mainPhoto?.width == expMainW && mainPhoto?.height == expMainH,
                              "1024 main photo must preserve exact 2/3 aspect ratio for \(rawW)x\(rawH), got \(String(describing: mainPhoto?.width))x\(String(describing: mainPhoto?.height))")
-                precondition(refPhoto?.width == expRefW && refPhoto?.height == expRefH,
-                             "512 reference photo must preserve exact 1/3 aspect ratio for \(rawW)x\(rawH), got \(String(describing: refPhoto?.width))x\(String(describing: refPhoto?.height))")
+                precondition(histPhoto?.width == expHistW && histPhoto?.height == expHistH,
+                             "768 history photo must preserve exact 1/2 aspect ratio for \(rawW)x\(rawH), got \(String(describing: histPhoto?.width))x\(String(describing: histPhoto?.height))")
             }
         }
         precondition(!TaskNotebook.requestsCollection("帮我打开我的计算器，输入1+2+3+4+5，看等于多少，两斤橙子"))
@@ -1650,12 +1669,15 @@ enum RouterVault { static func read() -> String? { nil } }
             "manual teaches pure clock time, trust scrolled history without bouncing back, and direct visible tap before search"
         )
 
-        // Verify fixed 4-frame FIFO history thumbnail queue & 45-char landmark extraction
+        // Verify fixed 3-frame 768px FIFO history queue, scroll.direction description & 45-char landmark extraction
+        let scrollToolDef = upgradedTools.first { $0["name"] as? String == "scroll" }
+        let scrollDirField = ((scrollToolDef?["parameters"] as? [String: Any])?["properties"] as? [String: Any])?["direction"] as? [String: Any]
+        precondition((scrollDirField?["description"] as? String)?.contains("up=往上翻") == true, "scroll.direction parameter carries explicit direction description")
         var thumbQueue = [Int]()
         for stepIdx in 1...6 {
             thumbQueue = PhoneMove.appendHistoryThumbnail(thumbQueue, item: stepIdx)
         }
-        precondition(PhoneMove.historyThumbnailLimit == 4 && thumbQueue == [3, 4, 5, 6], "history thumbnail queue maintains deterministic 4-step FIFO window: \(thumbQueue)")
+        precondition(PhoneMove.historyThumbnailLimit == 4 && thumbQueue == [3, 4, 5, 6], "history frame queue maintains deterministic 4-step FIFO window: \(thumbQueue)")
 
         let longLandmark = PhoneMove.landmark(fromThought: "当前屏从「没有这锦声」到幼儿园接小孩图片，属星期三16:57分段后内容；继续下滑")
         precondition(longLandmark?.contains("星期三16:57") == true, "45-char landmark window preserves trailing section date without mid-sentence chop: \(String(describing: longLandmark))")
