@@ -65,6 +65,7 @@ targets:
         NSLocalNetworkUsageDescription: Pair this iPhone for on-device control while you share your screen with Skydive.
         NSCameraUsageDescription: "The WebRTC library supports camera video. Mobile Dive shares only your screen and microphone during a session and does not request camera access."
         NSMicrophoneUsageDescription: Your voice and the entire shared screen go to OpenAI during your Skydive session.
+        NSPhotoLibraryUsageDescription: 仅在你的指令涉及照片、截图或相册时，在本机读取最新照片的时间与画面特征以辅助准确选图，不会后台扫描或私自上传相册。
         UIBackgroundModes: [audio, screen-capture]
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true

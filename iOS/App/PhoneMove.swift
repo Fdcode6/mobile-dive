@@ -530,11 +530,12 @@ enum PhoneMove: Equatable {
 
             1. 看清画面与落点：
                - 避开黑色灵动岛以及写着「暂停 / 结束共享」的录屏状态条。多栏界面先看主内容区是否已有目标；点击或滚动某一栏时传入该栏区域的 `(x, y)`。
-               - 页面内点击、长按、横滑卡片，一律落在该控件或卡片的**视觉正中心**（贴在屏幕上下边缘的条目先 `scroll` 滑到中部再点）。下拉通知中心（左上 `x≈220, y=0→920`）或控制中心（右上 `x≈900, y=0→780`）从**屏幕 0 极边**起手。
+               - 页面内点击、长按、横滑卡片，一律落在该控件或卡片的**视觉正中心**（贴在屏幕上下边缘的条目先 `scroll` 滑到中部再点；选图九宫格若缩略图角落有勾选圆圈，点**圆圈正中心**勾选，点图中心是预览；无圆圈则直接点缩略图中心；退出全屏看图/视频预览请轻点画面中心或向下拉）。下拉通知中心（左上 `x≈220, y=0→920`）或控制中心（右上 `x≈900, y=0→780`）从**屏幕 0 极边**起手。
                - 输入文字先点输入框，再调 `type_text`（弹出「允许粘贴」点允许），看到字上屏后再按确认或 `press(return)`；软键盘挡住下半屏时传 `y=300` 滑动可收起键盘。同屏连按多个键（如计算器、拨号）用 `tap` 的 `then` 一次按序发完，按前看清当前画面实际有几列几行及每个键真实的中心位置。
 
             2. 干脆判断，不来回重翻：
-               - 留意条目上的时间戳、置顶、广告等标签；找特定对象时，当前画面能看到就直接点，看不到且列表较长就优先用页面内的搜索框。
+               - 留意条目上的时间戳、置顶、广告等标签（气泡或缩略图上已能看清目标文字或金额时直接使用，无需再点开大图）；找特定对象时，当前画面能看到就直接点，看不到且列表较长就优先用页面内的搜索框。
+               - 选图九宫格分两种顺序：系统「照片/精选集」浮层停在顶部（左上最新），底部带「预览/原图/发送」的相册及系统图库默认停在最底（最底行最右最新）；若有本机相册参照，直接核对画面特征确认哪端最新。
                - 列表里的日期或分组标题管着它下面直到下一个标题之前的全部内容（只标纯时刻如 `09:32` 代表今天；没单独标日期的连续内容都归属它上方的日期标题）。
                - 默认 `scroll(half)` 相邻两屏自带约 1/3 画面重叠、中间绝无漏行，相信你前面已经滑过和看过的画面与轨迹记录，不要因为旧画面滚出屏幕了就倒回去重看：只要顺着列表从目标位置的一头连续翻到了另一头（比如从今天翻到了更早的星期三）中间都没出现目标标题，说明那一段确实没有内容，当场调用 `reply` 如实告诉机主即可。
                - `thought` 用一句大白话实话实说“本屏看到了什么标题或首尾内容、下一步干什么”（没滑到上方标题前别提前猜它属哪一天）。目标达成（如列表删除后下一条原地顶替上来、原条目已消失，或结果已显示）立即调 `reply`；点偏没反应时参考红圈微调或换入口。
@@ -617,7 +618,7 @@ enum PhoneMove: Equatable {
             tool("open_url", chinese ? "一步直接打开指定网址（https/http）、系统快捷指令（shortcuts://）、地图（maps://）或邮件（mailto:）链接。" : "Open an https/http URL, shortcuts://, maps://, or mailto: link directly in one step.",
                  ["url": words(chinese ? "目标链接（如 https://... 或 shortcuts://run-shortcut?name=...）" : "the URL to open")],
                  needs: ["url"], withThought: true),
-            tool("press", chinese ? "触发系统按键：back 返回上一页，return 回车确认，delete 退格，search 打开聚焦搜索，app_switcher 多任务切换，volume_up/volume_down 调节音量，home 回主屏幕（机主明确要求时使用），lock 息屏锁屏（仅在机主明确要求锁屏时使用）。" : "Press a button. back goes to the previous page. search opens Spotlight. home and lock leave the screen, so only when the owner asks.",
+            tool("press", chinese ? "触发系统动作：back 为左边缘向右横滑返回（仅用于普通推入页面；全屏看图/视频预览中右滑会翻到上一张图，退出全屏预览请改用 tap 轻点画面中心或用 drag 向下拉，弹窗请点左上角关闭/返回按钮），return 回车确认，delete 退格，search 打开聚焦搜索，app_switcher 多任务切换，volume_up/volume_down 调节音量，home 回主屏幕（机主明确要求时使用），lock 息屏锁屏（仅在机主明确要求锁屏时使用）。" : "Press a button. back goes to the previous page. search opens Spotlight. home and lock leave the screen, so only when the owner asks.",
                  ["button": choice(["home", "back", "search", "app_switcher", "volume_up", "volume_down", "return", "delete", "lock"]), "times": number("for delete/volume: how many presses")],
                  needs: ["button"], withThought: true),
             tool("drag", dragDesc,

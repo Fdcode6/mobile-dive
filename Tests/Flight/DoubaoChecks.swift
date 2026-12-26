@@ -211,9 +211,13 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("历史画面")
             && cnPrompt.contains("清晰实拍记录")
             && cnPrompt.contains("原地顶替")
+            && cnPrompt.contains("圆圈正中心")
+            && cnPrompt.contains("选图九宫格分两种顺序")
+            && cnPrompt.contains("退出全屏看图/视频预览")
+            && cnPrompt.contains("无需再点开大图")
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
-            && cnPrompt.count < 1550
+            && cnPrompt.count < 1750
             && !cnPrompt.contains("严禁")
             && !cnPrompt.contains("绝不")
             && !cnPrompt.contains("切勿")
@@ -1984,6 +1988,122 @@ enum RouterVault { static func read() -> String? { nil } }
             "ASR hotwords and UI display example reflect 去吧+唤醒词 cleanly"
         )
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail and deterministic KV cache")
+        // 48. On-demand PhotoLibraryContext: intent gating (zero false positives on 地图/图书馆/图标/两张电影票), visual tone, prominent thumbnail OCR & dual-order summary
+        precondition(
+            PhotoLibraryContext.requestsPhotoContext("帮我打开微信，给策略大师发我最新的那两张截图。")
+                && PhotoLibraryContext.prefersScreenshots("帮我打开微信，给策略大师发我最新的那两张截图。")
+                && PhotoLibraryContext.requestsPhotoContext("最新的图片是在最底下呀，你重新选两张呀")
+                && !PhotoLibraryContext.prefersScreenshots("最新的图片是在最底下呀，你重新选两张呀")
+                && PhotoLibraryContext.requestsPhotoContext("把刚拍的两张图发到家庭群")
+                && PhotoLibraryContext.requestsPhotoContext("打开相册删掉最后一张截屏")
+                && PhotoLibraryContext.requestsPhotoContext("Upload latest photo to form"),
+            "photo/screenshot commands trigger PhotoLibraryContext"
+        )
+        precondition(
+            !PhotoLibraryContext.requestsPhotoContext("打开高德地图导航去深圳北站")
+                && !PhotoLibraryContext.requestsPhotoContext("去市图书馆借两本书")
+                && !PhotoLibraryContext.requestsPhotoContext("点桌面上的微信图标")
+                && !PhotoLibraryContext.requestsPhotoContext("打开美团买两张电影票")
+                && !PhotoLibraryContext.requestsPhotoContext("打开微信看看策略大师昨天发了什么消息")
+                && !PhotoLibraryContext.requestsPhotoContext("打开计算器算一下 123+456"),
+            "non-photo commands containing 图/两张 never trigger PhotoLibraryContext"
+        )
+
+        if let cs = CGColorSpace(name: CGColorSpace.sRGB) {
+            func solidThumb(r: CGFloat, g: CGFloat, b: CGFloat) -> CGImage {
+                let ctx = CGContext(data: nil, width: 180, height: 360, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: 180, height: 360))
+                return ctx.makeImage()!
+            }
+            precondition(PhotoLibraryContext.visualTone(of: solidThumb(r: 0.97, g: 0.97, b: 0.98)) == "浅白底", "white screenshot classified as 浅白底")
+            precondition(PhotoLibraryContext.visualTone(of: solidThumb(r: 0.08, g: 0.09, b: 0.11)) == "深黑底", "dark desktop classified as 深黑底")
+            precondition(PhotoLibraryContext.visualTone(of: solidThumb(r: 0.88, g: 0.56, b: 0.18)) == "暖色调", "warm food photo classified as 暖色调")
+
+            if let billCtx = CGContext(data: nil, width: 360, height: 780, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+                billCtx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+                billCtx.fill(CGRect(x: 0, y: 0, width: 360, height: 780))
+                let tinyFont = CTFontCreateWithName("PingFangSC-Regular" as CFString, 16, nil)
+                let bigFont = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 52, nil)
+                let midFont = CTFontCreateWithName("PingFangSC-Medium" as CFString, 30, nil)
+                func drawThumbText(_ s: String, font: CTFont, topY: Double) {
+                    let attr = [
+                        kCTFontAttributeName: font,
+                        kCTForegroundColorAttributeName: CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+                    ] as CFDictionary
+                    let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, s as CFString, attr)!)
+                    let bounds = CTLineGetBoundsWithOptions(line, [])
+                    billCtx.textPosition = CGPoint(x: 180.0 - bounds.width / 2.0, y: CGFloat(1.0 - topY) * 780.0 - bounds.height / 2.0)
+                    CTLineDraw(line, billCtx)
+                }
+                drawThumbText("13:26 5G", font: tinyFont, topY: 0.03)
+                drawThumbText("-129.49", font: bigFont, topY: 0.28)
+                drawThumbText("交易成功", font: midFont, topY: 0.38)
+                if let billImg = billCtx.makeImage() {
+                    let snippet = ScreenOCR.thumbnailSnippet(in: billImg) ?? ""
+                    precondition(
+                        snippet.contains("129.49") && !snippet.contains("5G"),
+                        "thumbnailSnippet prioritizes prominent headline over top status bar noise: \(snippet)"
+                    )
+                }
+            }
+        }
+
+        let refNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let sampleEntries: [PhotoLibraryContext.Entry] = [
+            .init(rank: 1, createdAt: refNow.addingTimeInterval(-45), isScreenshot: false, width: 4032, height: 3024, tone: "暖色调", textSnippet: nil),
+            .init(rank: 2, createdAt: refNow.addingTimeInterval(-120), isScreenshot: true, width: 1179, height: 2556, tone: "浅白底", textSnippet: "Purchase Records"),
+            .init(rank: 3, createdAt: refNow.addingTimeInterval(-180), isScreenshot: true, width: 1179, height: 2556, tone: "浅白底", textSnippet: "-129.49 / 交易成功"),
+        ]
+        let formattedHint = PhotoLibraryContext.formatSummary(
+            entries: sampleEntries,
+            isLimited: true,
+            preferScreenshots: true,
+            now: refNow
+        ) ?? ""
+        precondition(
+            formattedHint.contains("第1新")
+                && formattedHint.contains("[照片·横图·暖色调]")
+                && formattedHint.contains("[截屏·竖图·浅白底] 画面文字：「Purchase Records」")
+                && formattedHint.contains("最新的截屏依次是「第2新、第3新」")
+                && formattedHint.contains("受限照片权限"),
+            "formatSummary renders ranks, media subtypes, aspect/tone, OCR snippets, screenshot reminder, and limited notice: \(formattedHint)"
+        )
+
+        // 49. press(back) physical swipe description + OperationGuard gallery-carousel back-swipe detector (warns on unseen carousel states, silent on real stack pop)
+        let latestCnTools = PhoneMove.tools(pixels: false, chains: true, chinese: true)
+        let pressToolDesc = (latestCnTools.first { ($0["name"] as? String) == "press" })?["description"] as? String ?? ""
+        precondition(
+            pressToolDesc.contains("左边缘向右横滑") && pressToolDesc.contains("全屏看图/视频预览中右滑会翻到上一张图"),
+            "chinese press tool teaches physical swipe nature of back and full-screen preview exit"
+        )
+        var galleryGuard = OperationGuard()
+        let chatOutline = [UInt8](repeating: 30, count: 64)
+        let pic1Outline = [UInt8](repeating: 90, count: 64)
+        let pic2Outline = [UInt8](repeating: 150, count: 64)
+        let pic3Outline = [UInt8](repeating: 210, count: 64)
+        galleryGuard.observeInitialScreen(chatOutline)
+        _ = galleryGuard.recordStep(actionName: "tap", actionBucket: "tap:1x1", tapPoint: CGPoint(x: 0.27, y: 0.48), toolSucceeded: true, screenChanged: true, afterOutline: pic1Outline)
+        let back1 = galleryGuard.recordStep(actionName: "press", actionBucket: "press:back", toolSucceeded: true, screenChanged: true, afterOutline: pic2Outline)
+        precondition(back1.warnings.isEmpty && galleryGuard.consecutiveUnseenBacks == 1, "1st unseen press:back does not false-warn")
+        let back2 = galleryGuard.recordStep(actionName: "press", actionBucket: "press:back", toolSucceeded: true, screenChanged: true, afterOutline: pic3Outline)
+        precondition(
+            galleryGuard.consecutiveUnseenBacks == 2
+                && back2.warnings.contains(where: { $0.contains("全屏图片/视频预览") }),
+            "2nd consecutive unseen press:back detects gallery carousel traversal: \(back2.warnings)"
+        )
+        // Normal stack pop (Page0 -> Page1 -> Page2 -> press:back -> Page1 -> press:back -> Page0) must emit ZERO gallery warnings
+        var stackGuard = OperationGuard()
+        stackGuard.observeInitialScreen(chatOutline)
+        _ = stackGuard.recordStep(actionName: "tap", actionBucket: "tap:1x1", tapPoint: CGPoint(x: 0.5, y: 0.3), toolSucceeded: true, screenChanged: true, afterOutline: pic1Outline)
+        _ = stackGuard.recordStep(actionName: "tap", actionBucket: "tap:1x2", tapPoint: CGPoint(x: 0.5, y: 0.6), toolSucceeded: true, screenChanged: true, afterOutline: pic2Outline)
+        let pop1 = stackGuard.recordStep(actionName: "press", actionBucket: "press:back", toolSucceeded: true, screenChanged: true, afterOutline: pic1Outline)
+        let pop2 = stackGuard.recordStep(actionName: "press", actionBucket: "press:back", toolSucceeded: true, screenChanged: true, afterOutline: chatOutline)
+        precondition(
+            stackGuard.consecutiveUnseenBacks == 0 && pop1.warnings.isEmpty && pop2.warnings.isEmpty,
+            "real navigation stack pops to visited states never trigger gallery warning"
+        )
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail, PhotoLibraryContext and deterministic KV cache")
     }
 }

@@ -113,6 +113,7 @@ import AVFAudio
     func use(_ next:Brain){
         guard phase == .idle,!signingIn,next != brain else {return}
         Brain.chosen=next;brain=next;signedIn=connected;lastAnswer=nil;dismissError()
+        if brain.isDoubao { PhotoLibraryContext.requestAuthorizationInForegroundIfNeeded() }
     }
     private func dial()->any PhoneCall {
         if brain.isDoubao { return RouterCall(setup:.doubaoSaved) }
@@ -146,6 +147,7 @@ import AVFAudio
         controls.syncIfOutOfDate()
         guard phase == .idle,!signingIn else {return}
         account.restoreIfNeeded();signedIn=connected
+        if brain.isDoubao { PhotoLibraryContext.requestAuthorizationInForegroundIfNeeded() }
         if let fault,fault.awaitsReturn,!(fault == .panelOpen && tries>2) {again(fault)}
     }
     /// The phone locked. iOS closes its controls and the screen with it.

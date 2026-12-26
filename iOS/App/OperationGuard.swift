@@ -92,6 +92,7 @@ struct OperationGuard: Sendable {
     private(set) var sameSpotStaticTaps = 0
     private var lastStaticTapPoint: CGPoint? = nil
     private var multiTapChainCount = 0
+    private(set) var consecutiveUnseenBacks = 0
     private var recentViewports = [[UInt8]]()
     private var explored = [String: Int]()
     private var excursion: (parent: Int, detail: Int, fresh: Bool)?
@@ -274,6 +275,7 @@ struct OperationGuard: Sendable {
                     "连续 \(unchangedCount) 次操作后画面无变化。\(extra)"
                 )
             }
+            consecutiveUnseenBacks = 0
             return report
         }
 
@@ -416,6 +418,17 @@ struct OperationGuard: Sendable {
         if let beforeID, beforeID != afterID {
             keyboardLikelyVisible = false
         }
+        if toolSucceeded, actionBucket == "press:back", beforeID != afterID, !isRevisit {
+            consecutiveUnseenBacks += 1
+            if consecutiveUnseenBacks >= 2 {
+                triggerBoost()
+                report.warnings.append(
+                    "连续 \(consecutiveUnseenBacks) 次 press(back)（左边缘右滑）均滑向了此前未见过的新画面而非退回原页面：若当前处于全屏图片/视频预览或横向画廊，右滑只会翻看上一张内容，请改用 tap 轻点画面正中心 (500, 500)、向下拉动，或点左上角关闭图标退出预览。"
+                )
+            }
+        } else if Self.screenActionNames.contains(actionName) {
+            consecutiveUnseenBacks = 0
+        }
 
         // Treat a new row and its immediate return as one exploration, even
         // when the detail template is visually identical across rows.
@@ -527,6 +540,7 @@ struct OperationGuard: Sendable {
         sameSpotStaticTaps = 0
         lastStaticTapPoint = nil
         multiTapChainCount = 0
+        consecutiveUnseenBacks = 0
         excursion = nil
         explored.removeAll()
         shouldCloseout = false

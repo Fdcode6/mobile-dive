@@ -1187,6 +1187,7 @@ import Foundation
             return
         }
 
+        var photoHintInjected = false
         let requestText: String
         if chinese {
             var blocks = [String]()
@@ -1196,6 +1197,10 @@ import Foundation
             }
             if needsAccountingHint {
                 blocks.append("需要采集或统计数据时，用 records 逐条记入当前画面新条目（最后一批可随 reply 一并提交），用 progress_note 记录当前列表位置以便续跑，已确认与待核对金额以本地汇总为准。")
+            }
+            if let photoHint = await PhotoLibraryContext.contextualHint(forCommand: words) {
+                blocks.append(photoHint)
+                photoHintInjected = true
             }
             let preopenLine = preopenedApp.map { "\n（系统提示：在机主说话时已预先打开 \($0)。）" } ?? ""
             let appHintLine = AppNameMatcher.contextualHint(forCommand: words, index: apps).map { "\n\($0)" } ?? ""
@@ -1296,7 +1301,12 @@ import Foundation
                 let joined = steers.joined(separator: "；")
                 if let logRunID { ExecutionLogStore.shared.appendSteer(runID: logRunID, text: joined) }
                 keep()
-                window.steer(["role": "user", "content": chinese ? "【用户中途补充指令】\(joined)" : "User follow-up while working: \(joined)"])
+                var steerPhotoLine = ""
+                if chinese, !photoHintInjected, let photoHint = await PhotoLibraryContext.contextualHint(forCommand: joined) {
+                    steerPhotoLine = "\n\n" + photoHint
+                    photoHintInjected = true
+                }
+                window.steer(["role": "user", "content": chinese ? "【用户中途补充指令】\(joined)\(steerPhotoLine)" : "User follow-up while working: \(joined)"])
                 activeGoal = run.book?.checkpoint.goal ?? "\(activeGoal)（补充：\(joined)）"
                 if chinese, run.book == nil, TaskNotebook.requestsCollection(joined) {
                     var dynamicBook = TaskNotebook(goal: activeGoal)

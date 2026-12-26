@@ -775,6 +775,69 @@ enum ScreenOCR {
         return ranges
     }
 
+    /// 提取相册缩略图上最醒目的大字特征（供选图九宫格视觉对齐使用）。
+    /// 仅使用 ANE / CPU，自动跳过顶部极窄状态栏碎字，按字号高度优先保留缩略图肉眼可见的标题或数字。
+    static func thumbnailSnippet(
+        in rawImage: CGImage,
+        maxSegments: Int = 3,
+        maxChars: Int = 28
+    ) -> String? {
+        guard maxSegments > 0, maxChars > 0, rawImage.width >= 16, rawImage.height >= 16 else { return nil }
+        let workImage = downscaledIfNeeded(rawImage, maxSide: 420)
+        let request = VNRecognizeTextRequest()
+        configureBackgroundSafe(request, asciiOnly: false, languageCorrection: false)
+        request.minimumTextHeight = 0.030
+
+        let handler = VNImageRequestHandler(cgImage: workImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let observations = request.results, !observations.isEmpty else { return nil }
+
+        let isPortrait = rawImage.height > rawImage.width
+        struct Candidate {
+            let text: String
+            let score: Double
+            let inTopStatusBar: Bool
+        }
+        var candidates = [Candidate]()
+        for obs in observations {
+            guard let top = obs.topCandidates(1).first, top.confidence >= 0.35 else { continue }
+            let raw = top.string
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            guard !raw.isEmpty else { continue }
+            let meaningful = containsCJK(raw) || raw.filter({ $0.isLetter || $0.isNumber }).count >= 2
+            guard meaningful else { continue }
+            let box = obs.boundingBox
+            let inStatus = isPortrait && box.midY > 0.93 && box.height < 0.045
+            let prominence = Double(box.height) * (0.82 + 0.18 * Double(box.midY))
+            candidates.append(Candidate(text: raw, score: prominence, inTopStatusBar: inStatus))
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let nonStatus = candidates.filter { !$0.inTopStatusBar }
+        let pool = (nonStatus.isEmpty ? candidates : nonStatus).sorted { $0.score > $1.score }
+
+        var chosen = [String]()
+        var seenKeys = Set<String>()
+        var usedChars = 0
+        for item in pool {
+            if chosen.count >= maxSegments { break }
+            let trimmed = item.text.count > 12 ? String(item.text.prefix(12)) : item.text
+            let key = canonicalMatchKey(trimmed)
+            guard !key.isEmpty, !seenKeys.contains(key) else { continue }
+            let nextCost = trimmed.count + (chosen.isEmpty ? 0 : 3)
+            if !chosen.isEmpty && usedChars + nextCost > maxChars { continue }
+            seenKeys.insert(key)
+            chosen.append(trimmed)
+            usedChars += nextCost
+        }
+        return chosen.isEmpty ? nil : chosen.joined(separator: " / ")
+    }
+
     private static func downscaledIfNeeded(_ image: CGImage, maxSide: Int) -> CGImage {
         let longest = max(image.width, image.height)
         guard longest > maxSide, maxSide > 0 else { return image }
