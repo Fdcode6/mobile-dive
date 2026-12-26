@@ -150,7 +150,11 @@ final class FlightDriver:@unchecked Sendable {
         stop()
         await run(on:labels) {}
         await run(on:looks) { [self] in
-            if let context {flight_context_free(context);self.context=nil}
+            if let context {
+                if let d=link.device {flight_context_close(context,d,450)}
+                flight_context_free(context)
+                self.context=nil
+            }
         }
         await serial { [self] in link.close()}
     }
@@ -159,7 +163,10 @@ final class FlightDriver:@unchecked Sendable {
     private var failures=[String:Int]()
     var readFailures:[String:Int] {statsLock.withLock{failures}}
     private func resetReader() {
-        if let context {flight_context_free(context)}
+        if let context {
+            if let d=link.device {flight_context_close(context,d,250)}
+            flight_context_free(context)
+        }
         context=flight_context_new()
     }
     private func read(_ timeout:UInt32)->FlightScene? {

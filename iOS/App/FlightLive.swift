@@ -484,12 +484,15 @@ import AVFAudio
     /// opens again on Wi-Fi or offline, and a link made then keeps working after
     /// cellular returns. The owner changes the setting, never Mobile Dive.
     private func leaveCellular(_ id:UUID,path:FlightPath) async throws {
+        let hadWiFi = (path.kind == .wifi)
         path.mark("waiting-off")
         restoreData=true
         networkPrompt = .turnOnAirplane
-        status="纯蜂窝网络需短暂切换：请下拉控制中心打开「飞行模式」并滑回本页，约 2 秒自动连上。"
+        status = hadWiFi
+            ? "当前蜂窝网络限制了本机通道：请下拉控制中心打开「飞行模式」并滑回本页，约 2 秒自动连上。"
+            : "纯蜂窝网络需短暂切换：请下拉控制中心打开「飞行模式」并滑回本页，约 2 秒自动连上。"
         cueOffline("请下拉打开飞行模式")
-        try await waitPath(id,path:path,online:false)
+        try await waitPath(id,path:path,online:false,requireCellularOff:hadWiFi)
         restoreData=path.kind != .wifi
         networkPrompt = .none
         status="正在建立本机控制连接…"
@@ -643,15 +646,22 @@ import AVFAudio
         path.mark("front-differs")
     }
 
-    private func waitPath(_ id:UUID,path:FlightPath,online:Bool) async throws {
+    private func waitPath(_ id:UUID,path:FlightPath,online:Bool,requireCellularOff:Bool=false) async throws {
         let deadline=now+60
         var gate=StartGate()
         while now<deadline {
             try check(id)
             // A shared VPN can keep the path up in Airplane Mode. What matters
-            // is that cellular isn't the network.
-            let changed=online ? path.kind == .wifi || path.kind == .cellular :
-                                  path.kind != .cellular && path.kind != .unknown
+            // is that cellular isn't the network (and in mixed Wi-Fi + cellular
+            // fallback, that the cellular radio itself was turned off).
+            let changed:Bool
+            if online {
+                changed = path.kind == .wifi || path.kind == .cellular || path.hasCellular
+            } else if requireCellularOff {
+                changed = !path.hasCellular && path.kind != .unknown
+            } else {
+                changed = path.kind != .cellular && path.kind != .unknown
+            }
             if gate.sample(active:changed && app.applicationState == .active,at:now){return}
             try await Task.sleep(for:.milliseconds(120))
         }
@@ -889,7 +899,7 @@ import AVFAudio
         guard ticket==id,session===service else {return}
         // A long call may drop now and then. Only drops in a row count.
         if now-lineUp>60 {rejoins=0}
-        guard phase == .live,rejoins<Self.pauses.count,service.mayRejoin,let capture,capture.latestFrame != nil,now-capture.lastAudioAt<3 else {
+        guard phase == .live,rejoins<Self.pauses.count,service.mayRejoin,let capture,capture.hasFrame,now-capture.lastAudioAt<3 else {
             finish(reason,code:code);return
         }
         let pause=Self.pauses[rejoins]
@@ -986,7 +996,7 @@ import AVFAudio
     }
     private func mediaReady(_ id:UUID)->Bool {
         guard ticket==id,phase == .live,app.applicationState == .background,app.isProtectedDataAvailable,
-              let capture,capture.latestFrame != nil,now-capture.lastAudioAt<2 else {return false}
+              let capture,capture.hasFrame,now-capture.lastAudioAt<2 else {return false}
         return true
     }
     private func adopt(_ front:FlightScene,since start:Double,force:Bool=false) {
@@ -1006,9 +1016,12 @@ import AVFAudio
     }
     private func supervise(_ id:UUID) {
         monitor=Task { [weak self] in
+            var lastGeometry:UInt64=0
+            var idleFoldSkip=false
             while !Task.isCancelled {
+                let busy=self.map { $0.working || $0.pending || $0.now < $0.arriving || $0.recovery.attempt > 0 } ?? false
                 // Beside the inputs, never in front of them.
-                do {try await Task.sleep(for:.milliseconds(250))}catch{return}
+                do {try await Task.sleep(for:.milliseconds(busy ? 250 : 800))}catch{return}
                 guard let self,self.ticket==id,self.phase == .live,let driver=self.driver else {return}
                 let previous=self.lastContext
                 let wasPaused=self.recovery.paused
@@ -1027,8 +1040,15 @@ import AVFAudio
                 case .replaceDriver:front=await self.replaceDriver(id,old:driver)
                 }
                 guard self.ticket==id else {continue}
-                await self.followFold(id,driver:driver)
-                guard self.ticket==id else {continue}
+                let geom=self.capture?.geometrySerial ?? 0
+                let activeNow=self.working || self.pending || self.now < self.arriving || self.recovery.attempt > 0
+                let shouldCheckFold = geom != lastGeometry || activeNow || !idleFoldSkip
+                idleFoldSkip = !activeNow && geom == lastGeometry ? !idleFoldSkip : false
+                if shouldCheckFold {
+                    lastGeometry=geom
+                    await self.followFold(id,driver:driver)
+                    guard self.ticket==id else {continue}
+                }
                 if let front,front.valid {
                     let resumed=self.recovery.paused
                     if resumed {

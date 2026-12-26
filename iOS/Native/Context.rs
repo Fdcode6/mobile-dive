@@ -46,7 +46,10 @@ async fn read(state:&mut State,budget:Duration)->Status<String> {
         match ax.frontmost_app_within(budget).await {
             Ok(front)=>{state.ax=Some(ax);break front}
             Err(_) if reused && ax.is_closed()=>{}
-            Err(_)=>return Err("foreground"),
+            Err(_)=>{
+                ax.close_within(Duration::from_millis(150)).await;
+                return Err("foreground");
+            }
         }
     };
     let pid=front.pid;
@@ -78,6 +81,23 @@ unsafe fn fetch(ctx:*mut FlightContext,dev:*mut RRDevice,timeout_ms:u32)->*mut c
 }
 #[no_mangle]
 pub extern "C" fn flight_context_new()->*mut FlightContext {Box::into_raw(Box::new(FlightContext(Mutex::default())))}
+/// Notifies iOS `axAuditDaemon` (`clientNeedsAccessibility: false`) before the
+/// paired device or local tunnel is torn down, preventing system-wide UI tree
+/// hooks from lingering after Stop.
+/// # Safety
+/// `ctx` and `dev` are live handles for the same paired session, or null.
+#[no_mangle]
+pub unsafe extern "C" fn flight_context_close(ctx:*mut FlightContext,dev:*mut RRDevice,timeout_ms:u32){
+    let (Some(ctx),Some(device))=(unsafe{ctx.as_ref()},unsafe{dev.as_ref()}) else {return};
+    let budget=Duration::from_millis(u64::from(timeout_ms.clamp(1,1000)));
+    let _=with_room(||{
+        let ax=ctx.0.lock().unwrap_or_else(|e|e.into_inner()).ax.take();
+        if let Some(ax)=ax.filter(|s|!s.is_closed()) {
+            device.runtime.block_on(ax.close_within(budget));
+        }
+        Ok(())
+    });
+}
 /// # Safety
 /// Single owner, called only once, before disposing of the paired device.
 #[no_mangle]

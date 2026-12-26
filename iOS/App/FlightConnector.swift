@@ -54,7 +54,7 @@ import Foundation
         // A Control Center launch may use the existing route and known ports.
         // Network changes, port searches and tunnel restarts require the app.
         if !allowRecovery && attempt.opening != .ready {
-            finding.cellularOnly=attempt.opening.wrongDoor && path.kind == .cellular
+            finding.cellularOnly=attempt.opening.wrongDoor && (path.kind == .cellular || path.hasCellular)
             throw fault()
         }
         if attempt.opening.wrongDoor,path.kind == .cellular {
@@ -69,6 +69,21 @@ import Foundation
         if attempt.opening.wrongDoor {
             guard path.kind != .cellular else {finding.cellularOnly=true;throw fault()}
             attempt=try await search(pairing) ?? attempt
+            // 混合网络兜底：当 Wi-Fi（如车载 CarPlay / 弱热点 / 代理掩盖网卡）与 4G/5G 同时在线，
+            // 先正常走完 Wi-Fi 探测与全端口扫描；若全端口均被拒绝且蜂窝仍在激活，说明 iOS 因蜂窝限制锁死了
+            // `remotepairingd`，此时自动转入 2 秒飞行模式握手引导而非误报 MD-31。
+            if attempt.opening.wrongDoor, !finding.answeredForAll, path.hasCellular {
+                guard let leave=host.leaveCellular else {finding.cellularOnly=true;throw fault()}
+                try await leave()
+                attempt=try await again(pairing,after:850)
+                if attempt.opening.wrongDoor {attempt=try await again(pairing,after:1000)}
+                if attempt.opening.wrongDoor, path.kind != .cellular, !path.hasCellular {
+                    attempt=try await search(pairing) ?? attempt
+                } else if attempt.opening.wrongDoor, path.kind == .cellular || path.hasCellular {
+                    finding.cellularOnly=true
+                    throw fault()
+                }
+            }
         }
         for delay in [1200,3000] where attempt.opening.stalled {
             // The phone was recognized, then went quiet. A new route clears a

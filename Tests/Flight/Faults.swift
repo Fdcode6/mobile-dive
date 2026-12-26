@@ -30,7 +30,8 @@ import Foundation
 }
 @MainActor final class FlightPath {
     enum Kind {case wifi,cellular,offline,other,unknown}
-    var kind=Kind.wifi, stages=[String](), facts=[String:String]()
+    var kind=Kind.wifi, extraCellular=false, stages=[String](), facts=[String:String]()
+    var hasCellular:Bool { kind == .cellular || extraCellular }
     func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){stages.append(stage)}
     func fact(_ name:String,_ value:String){facts[name]=value}
 }
@@ -40,11 +41,12 @@ import Foundation
     static func check(_ ok:Bool,_ name:String){precondition(ok,name);count+=1}
 
     struct Trial {var fault:FlightFault?;var opens:[UInt16];var path:FlightPath;var routes:[RecoveryTunnel];var said:[String]}
-    static func connect(adverts:[FlightPort.Advert]=[],denied:Bool=false,kind:FlightPath.Kind = .wifi,sweep:FlightDriver.Sweep=FlightDriver.Sweep(),
+    static func connect(adverts:[FlightPort.Advert]=[],denied:Bool=false,kind:FlightPath.Kind = .wifi,extraCellular:Bool=false,
+                        sweep:FlightDriver.Sweep=FlightDriver.Sweep(),
                         leave:((FlightPath)->Void)?=nil,plan:@escaping (UInt16,Int)->(FlightStage,FlightCause)) async -> Trial {
         for key in ["flight.port","flight.port.boot"] {UserDefaults.standard.removeObject(forKey:key)}
         FlightDriver.plan=plan;FlightDriver.opens=[];FlightDriver.skipped=nil;FlightDriver.sweep=sweep;RecoveryTunnel.made=[]
-        let path=FlightPath();path.kind=kind
+        let path=FlightPath();path.kind=kind;path.extraCellular=extraCellular
         var said=[String](),renewed=0
         let link=FlightConnector(route:RecoveryTunnel(),driver:FlightDriver(),path:path,host:.init(
             check:{},waitActive:{_ in},say:{said.append($0)},leaveCellular:leave.map{change in {change(path)}},
@@ -191,5 +193,16 @@ import Foundation
         check(t.fault==nil && t.opens.count==3,"works once cellular is off")
         t=await connect(kind:.cellular,leave:{_ in}){_,_ in (.dial,.refused)}
         check(t.fault?.code==30 && FlightDriver.skipped==nil,"never searches on cellular")
+
+        // Mixed Wi-Fi (e.g. CarPlay / weak hotspot / VPN) + active 4G cellular:
+        // real Wi-Fi still connects immediately without bothering the owner,
+        // while all-ports-refused falls back to the 2s Airplane Mode handshake instead of MD-31.
+        var askedMixedLeave=false
+        t=await connect(kind:.wifi,extraCellular:true,leave:{_ in askedMixedLeave=true}){_,_ in (.done,.none)}
+        check(t.fault==nil && !askedMixedLeave && t.opens==[49152],"working Wi-Fi with active cellular connects directly")
+        t=await connect(kind:.wifi,extraCellular:true,leave:{$0.kind = .offline;$0.extraCellular=false}){_,n in n<3 ? (.dial,.refused):(.done,.none)}
+        check(t.fault==nil && t.opens.count==3,"mixed Wi-Fi + cellular recovers after Airplane Mode toggle")
+        t=await connect(kind:.wifi,extraCellular:true){_,_ in (.dial,.refused)}
+        check(t.fault?.code==30,"mixed Wi-Fi + cellular without leave handler reports MD-30 instead of MD-31")
     }
 }

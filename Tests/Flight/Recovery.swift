@@ -4,6 +4,8 @@ enum State { case live, background, ready }
 struct FakeApp {var applicationState=State.background;var isProtectedDataAvailable=true}
 struct Capture {
     var latestFrame:Int?=1;var lastAudioAt=0.0
+    var hasFrame:Bool { latestFrame != nil }
+    var geometrySerial:UInt64=0
     var pose:ScreenPose?
     mutating func follow(_ next:ScreenPose){pose=next}
 }
@@ -41,7 +43,7 @@ class Feed {
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
     var retiredReads=[String:Int](),link:Report?=Report()
     var lastApp:String?,outside:Int32=0,stranger:Int32?,stuck=false,switches=0
-    var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
+    var monitor:Task<Void,Never>?, working=false, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     var ask:Int?,voice=Voice(),controls=Controls(),level:Float=0,askedAt=0.0,renewedAt=0.0
     var userPaused=false,pausedAt=0.0

@@ -35,6 +35,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private let audio = CaptureAudio()
     private let fail: (String?, String?) -> Void
     private let lock = NSLock()
+    private let renderLock = NSLock()
     private var sink: ((Data) -> Void)?
     private var current: CGImage?
     private var videoAt = 0.0
@@ -53,14 +54,17 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         var marked = 0
         var content = [CGRect]()
     }
-    // Only accessed on videoQueue. A trailing render preserves the last
-    // visual change in a burst even if the display goes completely idle.
-    private var pending: (CVPixelBuffer, TimeInterval, Shape)?
-    /// The newest frame, kept on a phone that folds. The fold may be noticed
-    /// after it arrived, and a still screen sends no other.
-    private var newest: (CVPixelBuffer, Shape)?
-    private var scheduled = false
-    private var nextRender = 0.0
+    private struct Geometry: Equatable {
+        var width = 0
+        var height = 0
+        var marked = 0
+        var primaryRect = CGRect.zero
+    }
+    private var rawFrame: (pixels: CVPixelBuffer, shape: Shape, serial: UInt64)?
+    private var frameSerial: UInt64 = 0
+    private var renderedSerial: UInt64 = 0
+    private var lastGeometry = Geometry()
+    private var currentGeometrySerial: UInt64 = 0
     private let renderer = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     private let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
@@ -74,14 +78,19 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var pose: ScreenPose? { lock.withLock { shown } }
     /// The phone was folded, opened or turned. Read the newest frame again.
     func follow(_ pose: ScreenPose) {
-        lock.withLock {
+        let shouldRender = lock.withLock { () -> Bool in
             shown = pose
             awaitingPose = false
+            guard var raw = rawFrame else { return false }
+            frameSerial &+= 1
+            raw.serial = frameSerial
+            rawFrame = raw
+            renderedSerial = 0
+            return true
         }
+        guard shouldRender else { return }
         videoQueue.async { [self] in
-            guard let (pixels, shape) = newest else { return }
-            pending = (pixels, now, shape)
-            render()
+            _ = materializeLatest(notifyChange: true)
         }
     }
 
@@ -90,20 +99,22 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         lock.withLock {
             shown = pose
             awaitingPose = false
+            if pose.folds, var raw = rawFrame {
+                frameSerial &+= 1
+                raw.serial = frameSerial
+                rawFrame = raw
+                renderedSerial = 0
+            }
         }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             videoQueue.async { [self] in
                 defer { done.resume() }
                 guard live else { return }
                 if pose.folds {
-                    if let (pixels, shape) = newest {
-                        pending = (pixels, now, shape)
-                        render()
-                    }
-                } else if let (pixels, shape) = newest {
-                    newest = nil
-                    guard CVPixelBufferGetHeight(pixels) > CVPixelBufferGetWidth(pixels),
-                          shape.marked == 0 else {
+                    _ = materializeLatest(notifyChange: true)
+                } else if let raw = lock.withLock({ rawFrame }) {
+                    guard CVPixelBufferGetHeight(raw.pixels) > CVPixelBufferGetWidth(raw.pixels),
+                          raw.shape.marked == 0 else {
                         finish("请将 iPhone 竖直握持后再试。")
                         return
                     }
@@ -112,7 +123,18 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
-    var latestFrame: CGImage? { lock.withLock { current } }
+    var hasFrame: Bool { lock.withLock { sink != nil && (current != nil || rawFrame != nil) } }
+    var geometrySerial: UInt64 { lock.withLock { currentGeometrySerial } }
+    var latestFrame: CGImage? {
+        if let cached = lock.withLock({ () -> CGImage? in
+            guard sink != nil else { return nil }
+            if renderedSerial > 0, renderedSerial == frameSerial, let current { return current }
+            return nil
+        }) {
+            return cached
+        }
+        return materializeLatest(notifyChange: false)
+    }
     var lastFrameAt: Double { lock.withLock { videoAt } }
     var lastAudioAt: Double { lock.withLock { audioAt } }
     var level: Float { lock.withLock { peak } }
@@ -153,7 +175,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             changed = nil
             firstTracks?.finish()
             firstTracks = nil
+            rawFrame = nil
             current = nil
+            renderedSerial = 0
             videoAt = 0
             audioAt = 0
             peak = 0
@@ -209,9 +233,12 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             case .idle: return
             case .stopped: finish(nil); return
             case .blank, .suspended:
-                pending = nil
-                newest = nil
-                lock.withLock { current = nil; videoAt = 0 }
+                lock.withLock {
+                    rawFrame = nil
+                    current = nil
+                    renderedSerial = 0
+                    videoAt = 0
+                }
                 return
             default: break
             }
@@ -222,7 +249,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         var shape = Shape()
         if folding || waiting {
             shape = Self.shape(info, orientation: orientation)
-            newest = (pixels, shape)
         } else {
             guard CVPixelBufferGetHeight(pixels) > CVPixelBufferGetWidth(pixels),
                   orientation == nil || orientation == CGImagePropertyOrientation.up.rawValue else {
@@ -230,14 +256,29 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 return
             }
         }
+        let geom = Geometry(
+            width: CVPixelBufferGetWidth(pixels),
+            height: CVPixelBufferGetHeight(pixels),
+            marked: shape.marked,
+            primaryRect: shape.content.first ?? .zero
+        )
         let t = now
-        pending = (pixels, t, shape)
-        guard !scheduled else { return }
-        if t >= nextRender {
-            render()
+        let (needsInitialRender, notify) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
+            guard sink != nil else { return (false, nil) }
+            frameSerial &+= 1
+            rawFrame = (pixels: pixels, shape: shape, serial: frameSerial)
+            videoAt = t
+            if geom != lastGeometry {
+                lastGeometry = geom
+                currentGeometrySerial &+= 1
+            }
+            let initial = (renderedSerial == 0)
+            return (initial, initial ? nil : changed)
+        }
+        if needsInitialRender {
+            _ = materializeLatest(notifyChange: true)
         } else {
-            scheduled = true
-            videoQueue.asyncAfter(deadline: .now() + (nextRender - t)) { [weak self] in self?.render() }
+            notify?()
         }
     }
 
@@ -288,35 +329,47 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     private func described(_ text: String) { lock.withLock { detail = text } }
 
-    private func render() {
-        scheduled = false
-        guard let (pixels, when, shape) = pending, live else { pending = nil; return }
-        pending = nil
-        nextRender = now + 1.0 / 24
-        // A software CIContext works after a switch to another app, where the
-        // system may revoke GPU access. The stream normally scales at source.
-        let image = CIImage(cvPixelBuffer: pixels)
-        let scaled: CIImage
-        if let pose, pose.folds {
-            scaled = screen(image, shape, pose: pose)
-        } else {
-            let maxSide = max(image.extent.width, image.extent.height)
-            let ratio = maxSide > 0 ? min(1, 1536 / maxSide) : 1
-            scaled = image.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
+    /// 按需惰性软渲染：仅在首帧握手、折叠屏姿态切换或 AI 实际读取 `latestFrame` 抓图时执行一次 CPU `CIContext` 转换，
+    /// 避免待命或用户手动滑屏期间每秒 24 次空转软解全屏画面。
+    private func materializeLatest(notifyChange: Bool) -> CGImage? {
+        renderLock.withLock {
+            let snapshot = lock.withLock { () -> (CVPixelBuffer, Shape, UInt64, ScreenPose?)? in
+                guard sink != nil else { return nil }
+                if renderedSerial > 0, renderedSerial == frameSerial, current != nil { return nil }
+                guard let raw = rawFrame else { return nil }
+                return (raw.pixels, raw.shape, raw.serial, shown)
+            }
+            guard let (pixels, shape, serial, pose) = snapshot else {
+                return lock.withLock { sink != nil ? current : nil }
+            }
+            // A software CIContext works after a switch to another app, where the
+            // system may revoke GPU access. The stream normally scales at source.
+            let image = CIImage(cvPixelBuffer: pixels)
+            let scaled: CIImage
+            if let pose, pose.folds {
+                scaled = screen(image, shape, pose: pose)
+            } else {
+                let maxSide = max(image.extent.width, image.extent.height)
+                let ratio = maxSide > 0 ? min(1, 1536 / maxSide) : 1
+                scaled = image.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
+            }
+            guard let output = renderer.createCGImage(scaled, from: scaled.extent.integral,
+                                                       format: .RGBA8, colorSpace: space) else {
+                finish("Couldn’t read the screen. Stop sharing and try again.")
+                return nil
+            }
+            let change = lock.withLock { () -> (@Sendable () -> Void)? in
+                guard sink != nil else { return nil }
+                if serial >= renderedSerial {
+                    current = output
+                    renderedSerial = serial
+                }
+                if audioAt > 0 { firstTracks?.yield(()) }
+                return notifyChange ? changed : nil
+            }
+            change?()
+            return lock.withLock { sink != nil ? current : nil }
         }
-        guard let output = renderer.createCGImage(scaled, from: scaled.extent.integral,
-                                                   format: .RGBA8, colorSpace: space) else {
-            finish("Couldn’t read the screen. Stop sharing and try again.")
-            return
-        }
-        let change = lock.withLock { () -> (@Sendable () -> Void)? in
-            guard sink != nil else { return nil }
-            current = output
-            videoAt = when
-            if audioAt > 0 { firstTracks?.yield(()) }
-            return changed
-        }
-        change?()
     }
 }
 
@@ -331,6 +384,8 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var onPicker: (() -> Void)?
     var onReady: (() -> Void)?
     var onEnd: ((String?) -> Void)?
+    var hasFrame: Bool { media?.hasFrame ?? false }
+    var geometrySerial: UInt64 { media?.geometrySerial ?? 0 }
     var latestFrame: CGImage? { media?.latestFrame }
     var lastFrameAt: TimeInterval { media?.lastFrameAt ?? 0 }
     var lastAudioAt: TimeInterval { media?.lastAudioAt ?? 0 }
@@ -561,7 +616,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                     // During an app switch iOS may suspend the display briefly.
                     // The sink drops its old frame immediately. Allow recovery
                     // without relying on new frames while the display is idle.
-                    if stage == .live && latestFrame == nil {
+                    if stage == .live && !hasFrame {
                         if unavailableSince == nil { unavailableSince = now }
                     } else {
                         unavailableSince = nil
@@ -682,6 +737,8 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     func startApprovedCapture() async {}
     var onReady: (() -> Void)?
     var onEnd: ((String?) -> Void)?
+    let hasFrame = false
+    let geometrySerial: UInt64 = 0
     let latestFrame: CGImage? = nil
     let lastFrameAt: TimeInterval = 0
     let lastAudioAt: TimeInterval = 0

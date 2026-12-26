@@ -43,6 +43,7 @@ enum FlightPort {
 @MainActor class FlightPath {
     enum Kind {case wifi,cellular,offline,other,unknown}
     var kind:Kind = [.changing,.stillBlocked,.lostAfterRestore,.cellularCheck].contains(scenario) ? .cellular : .wifi
+    var hasCellular:Bool { kind == .cellular }
     var stages:[String]=[]
     func fact(_ name:String,_ value:String){}
     func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){

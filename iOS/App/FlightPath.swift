@@ -8,9 +8,12 @@ import OSLog
     enum Kind:String {case wifi, cellular, other, offline, unknown}
     private static let log=Logger(subsystem:"Mobile Dive",category:"setup")
     // With a VPN on, the default path can hide the interface underneath it.
+    private typealias OnlineState = (any:Bool,wifi:Bool,cell:Bool,primaryWiFi:Bool,primaryCell:Bool)
     private let monitor=NWPathMonitor(),wifi=NWPathMonitor(requiredInterfaceType:.wifi),cell=NWPathMonitor(requiredInterfaceType:.cellular)
-    private var online=(any:false,wifi:false,cell:false)
+    private var online:OnlineState=(any:false,wifi:false,cell:false,primaryWiFi:false,primaryCell:false)
     private(set) var kind:Kind = .unknown
+    /// 蜂窝数据网卡当前是否处于激活态（即使同时连着车载 CarPlay / 行车记录仪 / 弱 Wi-Fi 或开着代理 VPN 也能感知）。
+    var hasCellular:Bool { online.cell || online.primaryCell }
     private let start:Double
     private var rows=[Step]()
     private var done=false
@@ -24,17 +27,34 @@ import OSLog
     }
     init(start:Double=ProcessInfo.processInfo.systemUptime){
         self.start=start
-        watch(monitor){$0.any=$1};watch(wifi){$0.wifi=$1};watch(cell){$0.cell=$1}
+        watch(monitor){ state, path in
+            let up = path.status == .satisfied
+            state.any = up
+            state.primaryWiFi = up && path.usesInterfaceType(.wifi)
+            state.primaryCell = up && path.usesInterfaceType(.cellular)
+        }
+        watch(wifi){ state, path in state.wifi = (path.status == .satisfied) }
+        watch(cell){ state, path in state.cell = (path.status == .satisfied) }
     }
-    private func watch(_ source:NWPathMonitor,_ apply:@escaping @MainActor (inout (any:Bool,wifi:Bool,cell:Bool),Bool)->Void){
+    private func watch(_ source:NWPathMonitor,_ apply:@escaping @MainActor (inout OnlineState,NWPath)->Void){
         source.pathUpdateHandler={ [weak self] path in
-            let up=path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self,!self.done else {return}
-                apply(&self.online,up)
+                apply(&self.online,path)
                 // Let the three first answers arrive before naming the network.
                 try? await Task.sleep(for:.milliseconds(self.kind == .unknown ? 40:0))
-                let next:Kind=self.online.wifi ? .wifi : self.online.cell ? .cellular : self.online.any ? .other : .offline
+                let next:Kind
+                if self.online.primaryCell && !self.online.primaryWiFi {
+                    next = .cellular
+                } else if self.online.wifi {
+                    next = .wifi
+                } else if self.online.cell {
+                    next = .cellular
+                } else if self.online.any {
+                    next = .other
+                } else {
+                    next = .offline
+                }
                 guard !self.done,self.kind != next else {return}
                 self.kind=next
                 self.mark("path")

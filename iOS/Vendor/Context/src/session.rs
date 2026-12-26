@@ -1174,17 +1174,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Session<S> {
     /// deadline never stall for a full second when tearing down a slow session.
     pub async fn close_within(&self, budget: Duration) {
         // half a request may be on the stream: nothing more is written, the connection just goes
-        if self.abandoned.load(Ordering::SeqCst) || budget.is_zero() {
+        if self.abandoned.load(Ordering::SeqCst) || budget.is_zero() || *self.closed.borrow() {
             self.reader.abort();
             return;
         }
+        let capped = budget.min(Duration::from_secs(1));
+        let deadline = tokio::time::Instant::now() + capped;
         let no = archive::encode_scalar(Value::Boolean(false));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let msg = dtx::invocation(id, "clientNeedsAccessibility:", vec![no], false);
-        let _ = tokio::time::timeout(budget.min(Duration::from_secs(1)), async {
-            send(&mut *self.writer.lock().await, &msg).await
-        })
-        .await;
+        let mut closed = self.closed.clone();
+        let wrote = matches!(
+            tokio::time::timeout_at(deadline, async {
+                let mut w = self.writer.lock().await;
+                send(&mut *w, &msg).await?;
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut *w).await;
+                Ok::<(), AxError>(())
+            })
+            .await,
+            Ok(Ok(()))
+        );
+        if wrote {
+            let ack_wait = deadline.min(tokio::time::Instant::now() + Duration::from_millis(120));
+            let _ = tokio::time::timeout_at(ack_wait, closed.wait_for(|&c| c)).await;
+        }
         self.reader.abort();
     }
 }
@@ -1586,6 +1599,34 @@ mod tests {
         let t2 = Instant::now();
         s.close_within(Duration::ZERO).await;
         assert!(t2.elapsed() < Duration::from_millis(100), "close_within(ZERO) stalled: {:?}", t2.elapsed());
+    }
+
+    #[tokio::test]
+    async fn close_within_sends_client_needs_accessibility_false() {
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let seen_disable = Arc::new(AtomicBool::new(false));
+        let seen_clone = seen_disable.clone();
+        let peer = tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(theirs);
+            while let Ok(f) = dtx::read_frame(&mut r).await {
+                match f.selector().as_deref() {
+                    Some("deviceAPIVersion") => {
+                        let _ = send(&mut w, &dtx::reply(&f, Some(Value::Integer(7u64.into())))).await;
+                    }
+                    Some("clientNeedsAccessibility:") => {
+                        if let Some(Obj::Bool(false)) = f.first_arg() {
+                            seen_clone.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let s = Session::connect(ours, Duration::from_secs(2)).await.unwrap();
+        s.close_within(Duration::from_millis(400)).await;
+        peer.await.unwrap();
+        assert!(seen_disable.load(Ordering::SeqCst), "expected clientNeedsAccessibility: false before close");
     }
 
     /// Encodes a synthetic `AXPTranslatorResponse` carrying a single `AXPTranslationObject` as `resultData`.

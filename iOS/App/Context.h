@@ -12,6 +12,7 @@ typedef struct RRDevice RRDevice;
 // meanwhile. Return buffers use rr_string_free.
 // Only process identity is returned, never screen contents.
 FlightContext *flight_context_new(void);
+void flight_context_close(FlightContext *, RRDevice *, uint32_t timeout_ms);
 void flight_context_free(FlightContext *);
 char *flight_context_read(FlightContext *, RRDevice *, uint32_t timeout_ms);
 

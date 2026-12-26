@@ -169,8 +169,12 @@ import Foundation
                     active = true
                     pump = Task { [weak self] in
                         while !Task.isCancelled {
-                            try? await Task.sleep(for: .milliseconds(20))
-                            await self?.follow()
+                            let activeWork = self?.work != nil || (self?.seen.isEmpty ?? false)
+                            try? await Task.sleep(for: .milliseconds(activeWork ? 75 : 240))
+                            guard let self, !self.closed, !self.paused else { continue }
+                            if self.work != nil || self.seen.isEmpty {
+                                await self.follow()
+                            }
                         }
                     }
                     try await onConnected?()
@@ -1320,14 +1324,17 @@ import Foundation
                 pendingMissedTarget = nil
                 restarts = 0
             }
+            if turn == 0 {
+                await follow()
+            }
             // After one start-over the screen has to rest, or a long animation
             // would cost a request for every frame.
             if turn > 0 || now - changedAt < 0.16 {
                 await settle(
                     since: changedAt - 0.001,
                     least: 0,
-                    most: restarts > 0 ? 1.3 : 0.45,
-                    rest: restarts > 0 ? 0.24 : (chinese ? 0.16 : 0.10)
+                    most: restarts > 0 ? 0.95 : 0.40,
+                    rest: restarts > 0 ? 0.20 : (chinese ? 0.15 : 0.10)
                 )
             }
             await follow()
@@ -1572,7 +1579,7 @@ import Foundation
                 onStep?(outcomes.allSatisfy(\.ok) ? .success : .failed)
                 let postRelease = max(moved, finishedMoveAt)
                 if chinese {
-                    await settle(since: postRelease, began: moved, least: jumped ? 0.45 : 0.24, most: jumped ? 2.4 : 1.5, rest: jumped ? 0.26 : 0.22)
+                    await settle(since: postRelease, began: moved, least: jumped ? 0.38 : 0.20, most: jumped ? 1.6 : 0.85, rest: jumped ? 0.22 : 0.18)
                 } else {
                     await settle(since: postRelease, began: moved, least: jumped ? 0.3 : 0.12, most: jumped ? 2.2 : 1.2)
                 }
@@ -2011,7 +2018,7 @@ import Foundation
                 let interruptedReason: String?
                 if sameSpotTappedEarlier {
                     // 同一连点批次内已按过的按键（如多次按 + 或连按 00）会因自身按压反色高亮产生灰度差，仅校验前台页面未切走即可。
-                    interruptedReason = (shown == nil || capture?.latestFrame == nil)
+                    interruptedReason = (shown == nil || capture?.hasFrame != true)
                         ? "There is no picture of the screen yet."
                         : (shown?.view != view ? "Another app or page came to the front. Look at the new screen." : nil)
                 } else {

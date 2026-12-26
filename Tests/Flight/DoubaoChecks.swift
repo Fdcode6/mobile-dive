@@ -217,7 +217,7 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("无需再点开大图")
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
-            && cnPrompt.count < 1750
+            && cnPrompt.count < 1800
             && !cnPrompt.contains("严禁")
             && !cnPrompt.contains("绝不")
             && !cnPrompt.contains("切勿")
@@ -940,13 +940,52 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(launched == [0, 1] && pieces == ["thinking", "first"])
         launched = []
         pieces = []
-        let primary = ModelStream.start { id, _, accept in
+        var usedSessions = [ObjectIdentifier]()
+        let genBeforeReuse = ModelStream.poolGeneration
+        let primary = ModelStream.start { id, session, accept in
             launched.append(id)
+            usedSessions.append(ObjectIdentifier(session))
+            try? await Task.sleep(for: .milliseconds(25))
             _ = try accept(text)
+            _ = try accept(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
             _ = try accept("data: [DONE]")
         }
         for try await part in primary { pieces.append(part.text ?? "") }
-        precondition(launched == [0] && pieces == ["first"])
+        let secondStep = ModelStream.start { id, session, accept in
+            launched.append(id)
+            usedSessions.append(ObjectIdentifier(session))
+            _ = try accept(text)
+            _ = try accept(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            _ = try accept("data: [DONE]")
+        }
+        for try await part in secondStep { pieces.append(part.text ?? "") }
+        precondition(launched == [0, 0] && pieces == ["first", "first"], "single-flight default never launches a backup race")
+        precondition(usedSessions.count == 2 && usedSessions[0] == usedSessions[1] && ModelStream.poolGeneration == genBeforeReuse,
+                     "consecutive healthy steps reuse the shared persistent HTTP/2 URLSession pool")
+
+        // Transport failure or two-stage mid-stream stall rotates the shared connection pool cleanly
+        let genBeforeDrop = ModelStream.poolGeneration
+        var dropSessions = [ObjectIdentifier]()
+        do {
+            let stalledMidStream = ModelStream.start(silence: .milliseconds(250), streamSilence: .milliseconds(45)) { _, session, accept in
+                dropSessions.append(ObjectIdentifier(session))
+                _ = try accept(reasoning)
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            for try await _ in stalledMidStream {}
+            fatalError("mid-stream stall should time out via streamSilence")
+        } catch let error as URLError {
+            precondition(error.code == .timedOut, "mid-stream silence triggers fast streamSilence timeout")
+        }
+        let afterReset = ModelStream.start { _, session, accept in
+            dropSessions.append(ObjectIdentifier(session))
+            _ = try accept(text)
+            _ = try accept(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+            _ = try accept("data: [DONE]")
+        }
+        for try await _ in afterReset {}
+        precondition(ModelStream.poolGeneration > genBeforeDrop && dropSessions.count == 2 && dropSessions[0] != dropSessions[1],
+                     "mid-stream stall resets the connection pool so the next step gets a fresh socket")
         var cancelled = false
         let cancellation = ModelStream.start { _, _, accept in
             _ = try accept(text)

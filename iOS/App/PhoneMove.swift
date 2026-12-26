@@ -525,7 +525,7 @@ enum PhoneMove: Equatable {
             let coord = pixels ? "图片实际宽高像素" : "0~1000 归一化坐标"
             return """
             你是「小白助手」，通过语音帮机主操作这台已解锁的 iPhone，全程调用工具执行动作或汇报结果。
-            直接从当前界面开始做；切换应用用 `open_app`，打开网址或快捷指令链接用 `open_url`，机主明确让回桌面才用 `press(home)`。合理补全常规步骤，做完立即调用 `reply` 汇报。
+            直接从当前界面开始做；切换其他应用用 `open_app`（已在目标应用内时无需重调 `open_app`），打开网址或快捷指令链接用 `open_url`，机主明确让回桌面才用 `press(home)`。合理补全常规步骤，做完立即调用 `reply` 汇报。
             所有点击与滑动坐标以【当前最新屏幕】左上角为原点（\(coord)）；附带的最近 4 步历史画面已是清晰实拍记录，可直接从中读取前几屏的文字与状态。
 
             1. 看清画面与落点：
@@ -538,7 +538,7 @@ enum PhoneMove: Equatable {
                - 选图九宫格分两种顺序：系统「照片/精选集」浮层停在顶部（左上最新），底部带「预览/原图/发送」的相册及系统图库默认停在最底（最底行最右最新）；若有本机相册参照，直接核对画面特征确认哪端最新。
                - 列表里的日期或分组标题管着它下面直到下一个标题之前的全部内容（只标纯时刻如 `09:32` 代表今天；没单独标日期的连续内容都归属它上方的日期标题）。
                - 默认 `scroll(half)` 相邻两屏自带约 1/3 画面重叠、中间绝无漏行，相信你前面已经滑过和看过的画面与轨迹记录，不要因为旧画面滚出屏幕了就倒回去重看：只要顺着列表从目标位置的一头连续翻到了另一头（比如从今天翻到了更早的星期三）中间都没出现目标标题，说明那一段确实没有内容，当场调用 `reply` 如实告诉机主即可。
-               - `thought` 用一句大白话实话实说“本屏看到了什么标题或首尾内容、下一步干什么”（没滑到上方标题前别提前猜它属哪一天）。目标达成（如列表删除后下一条原地顶替上来、原条目已消失，或结果已显示）立即调 `reply`；点偏没反应时参考红圈微调或换入口。
+               - `thought` 用一句大白话实话实说“本屏看到了什么标题或首尾内容、下一步干什么”（没滑到上方标题前别提前猜它属哪一天）。目标达成（如列表删除后下一条原地顶替上来、原条目已消失，或结果已显示）立即调 `reply`；点偏没反应时参考红圈微调，`press(back)` 无变化时直接点画面上的返回或关闭按钮（不用再用 `drag` 滑左边缘）。
 
             3. 沟通、接管与安全：
                - `reply` 用一两句自然中文直接说结果；机主问“某天发了什么 / 有什么内容”只是日常提问口吻，不代表一定存在——查询类指令确认目标范围内确实没有对应条目时，“没有”本身就是最终答案，确认后直接调 `reply` 如实说明，不用来回重复核对。
@@ -618,7 +618,7 @@ enum PhoneMove: Equatable {
             tool("open_url", chinese ? "一步直接打开指定网址（https/http）、系统快捷指令（shortcuts://）、地图（maps://）或邮件（mailto:）链接。" : "Open an https/http URL, shortcuts://, maps://, or mailto: link directly in one step.",
                  ["url": words(chinese ? "目标链接（如 https://... 或 shortcuts://run-shortcut?name=...）" : "the URL to open")],
                  needs: ["url"], withThought: true),
-            tool("press", chinese ? "触发系统动作：back 为左边缘向右横滑返回（仅用于普通推入页面；全屏看图/视频预览中右滑会翻到上一张图，退出全屏预览请改用 tap 轻点画面中心或用 drag 向下拉，弹窗请点左上角关闭/返回按钮），return 回车确认，delete 退格，search 打开聚焦搜索，app_switcher 多任务切换，volume_up/volume_down 调节音量，home 回主屏幕（机主明确要求时使用），lock 息屏锁屏（仅在机主明确要求锁屏时使用）。" : "Press a button. back goes to the previous page. search opens Spotlight. home and lock leave the screen, so only when the owner asks.",
+            tool("press", chinese ? "触发系统动作：back 为左边缘向右横滑返回（仅用于普通推入页面；若 back 后画面无变化说明当前页不支持边缘返回，请直接 tap 画面上的返回箭头或关闭按钮，不要再用 drag 重复左边缘右滑；全屏看图/视频预览中右滑会翻到上一张图，退出全屏预览请改用 tap 轻点画面中心或用 drag 向下拉），return 回车确认，delete 退格，search 打开聚焦搜索，app_switcher 多任务切换，volume_up/volume_down 调节音量，home 回主屏幕（机主明确要求时使用），lock 息屏锁屏（仅在机主明确要求锁屏时使用）。" : "Press a button. back goes to the previous page. search opens Spotlight. home and lock leave the screen, so only when the owner asks.",
                  ["button": choice(["home", "back", "search", "app_switcher", "volume_up", "volume_down", "return", "delete", "lock"]), "times": number("for delete/volume: how many presses")],
                  needs: ["button"], withThought: true),
             tool("drag", dragDesc,

@@ -85,8 +85,9 @@ struct ModelTokenUsage: Codable, Equatable, Sendable {
     private let cost: (Double) -> Void
     private let usage: (ModelTokenUsage) -> Void
     private let moved: () -> Bool
+    private let allowBackup: Bool
     private let feed: Stream.Continuation
-    private var sessions = [Int: URLSession]()
+    private var activeSlots = Set<Int>()
     private var readers = [Int: Task<Void, Never>]()
     private var backupTimer: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
@@ -97,34 +98,74 @@ struct ModelTokenUsage: Codable, Equatable, Sendable {
     private var emittedAction = false
     private var receivedFinish = false
 
-    private init(feed: Stream.Continuation, cost: @escaping (Double) -> Void,
+    private static var sharedSession: URLSession = makeSharedSession()
+    private(set) static var poolGeneration = 0
+
+    private static func makeSharedSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 60
+        config.httpMaximumConnectionsPerHost = 4
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
+
+    /// 遇到网络切换（如 Wi-Fi 切 4G）、连接断流或无响应超时时刷新共享 HTTP/2 连接池，避免后续重试卡在半开旧连接上。
+    static func resetConnectionPool() {
+        poolGeneration &+= 1
+        let stale = sharedSession
+        sharedSession = makeSharedSession()
+        stale.invalidateAndCancel()
+    }
+
+    private static func isTransientTransportFailure(_ error: Error) -> Bool {
+        guard let url = error as? URLError else { return false }
+        return [
+            .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable,
+        ].contains(url.code)
+    }
+
+    private init(feed: Stream.Continuation, allowBackup: Bool,
+                 cost: @escaping (Double) -> Void,
                  usage: @escaping (ModelTokenUsage) -> Void,
                  moved: @escaping () -> Bool, read: @escaping Reader) {
         self.feed = feed
+        self.allowBackup = allowBackup
         self.cost = cost
         self.usage = usage
         self.moved = moved
         self.read = read
     }
 
-    static func start(backupDelay: Duration = .milliseconds(2800), silence: Duration = .milliseconds(6500),
+    /// 默认采用单路持久连接池传输（`backupDelay = nil`，不并发双发抢占上行带宽或重复计费），
+    /// 首包等待上限 `silence = 10s`（兼容多图上传与模型思考），流式吐字中途断流上限 `streamSilence = 4.5s`。
+    static func start(backupDelay: Duration? = nil,
+                      silence: Duration = .milliseconds(10_000),
+                      streamSilence: Duration = .milliseconds(4_500),
                       cost: @escaping (Double) -> Void = { _ in },
                       usage: @escaping (ModelTokenUsage) -> Void = { _ in },
                       moved: @escaping () -> Bool = { false },
                       read: @escaping Reader) -> Stream {
         let (stream, feed) = Stream.makeStream()
-        let race = ModelStream(feed: feed, cost: cost, usage: usage, moved: moved, read: read)
+        let race = ModelStream(feed: feed, allowBackup: backupDelay != nil, cost: cost, usage: usage, moved: moved, read: read)
         feed.onTermination = { [weak race] _ in Task { @MainActor in race?.stop() } }
         race.launch(0)
-        race.backupTimer = Task {
-            do { try await Task.sleep(for: backupDelay) } catch { return }
-            race.backup()
+        if let backupDelay {
+            race.backupTimer = Task {
+                do { try await Task.sleep(for: backupDelay) } catch { return }
+                race.backup()
+            }
         }
+        let midStreamLimit = min(silence, streamSilence)
         race.watchdog = Task {
             while !Task.isCancelled {
                 if !race.emittedAction, race.moved() { race.finish(Moved()); return }
-                if ContinuousClock.now - race.lastModelEventAt >= silence {
-                    race.finish(URLError(.timedOut)); return
+                let limit = race.winnerID == nil ? silence : midStreamLimit
+                if ContinuousClock.now - race.lastModelEventAt >= limit {
+                    Self.resetConnectionPool()
+                    race.finish(URLError(.timedOut))
+                    return
                 }
                 try? await Task.sleep(for: .milliseconds(45))
             }
@@ -133,39 +174,42 @@ struct ModelTokenUsage: Codable, Equatable, Sendable {
     }
 
     private func backup() {
-        guard !finished, winnerID == nil, !backupLaunched else { return }
+        guard allowBackup, !finished, winnerID == nil, !backupLaunched else { return }
         backupLaunched = true
         backupTimer?.cancel()
         launch(1)
     }
 
     private func launch(_ id: Int) {
-        let session = URLSession(configuration: .ephemeral)
-        sessions[id] = session
+        let session = Self.sharedSession
+        activeSlots.insert(id)
         readers[id] = Task {
             do {
                 try Task.checkCancellation()
                 try await read(id, session) { line in try self.receive(line, from: id) }
-                guard !finished, sessions[id] != nil else { return }
+                guard !finished, activeSlots.contains(id) else { return }
                 if winnerID == id {
+                    if !receivedFinish { Self.resetConnectionPool() }
                     finish(receivedFinish ? nil : URLError(.networkConnectionLost))
                 } else {
                     // Empty [DONE] and heartbeat-only EOF cannot beat a live peer.
                     cancel(id)
-                    if id == 0 && !backupLaunched { backup() }
-                    if backupLaunched && sessions.isEmpty { finish(URLError(.badServerResponse)) }
+                    if allowBackup, id == 0, !backupLaunched { backup() }
+                    if activeSlots.isEmpty { finish(URLError(.badServerResponse)) }
                 }
             } catch {
-                guard !finished, sessions[id] != nil else { return }
+                guard !finished, activeSlots.contains(id) else { return }
+                let wasCancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
                 cancel(id)
+                if !wasCancelled, Self.isTransientTransportFailure(error) {
+                    Self.resetConnectionPool()
+                }
                 if winnerID == id || (error as? HTTPError)?.fatal == true {
                     finish(error)
-                } else if id == 0, let url = error as? URLError,
-                          [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
-                           .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable].contains(url.code) {
+                } else if allowBackup, id == 0, Self.isTransientTransportFailure(error) {
                     backup()
-                    if sessions.isEmpty { finish(error) }
-                } else if sessions.isEmpty {
+                    if activeSlots.isEmpty { finish(error) }
+                } else if activeSlots.isEmpty {
                     finish(error)
                 }
             }
@@ -173,7 +217,7 @@ struct ModelTokenUsage: Codable, Equatable, Sendable {
     }
 
     private func receive(_ line: String, from id: Int) throws -> Bool {
-        guard !finished, sessions[id] != nil, winnerID == nil || winnerID == id else { return false }
+        guard !finished, activeSlots.contains(id), winnerID == nil || winnerID == id else { return false }
         guard line.hasPrefix("data:") else { return true }
         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
         if payload == "[DONE]" {
@@ -215,8 +259,8 @@ struct ModelTokenUsage: Codable, Equatable, Sendable {
     }
 
     private func cancel(_ id: Int) {
+        activeSlots.remove(id)
         readers.removeValue(forKey: id)?.cancel()
-        sessions.removeValue(forKey: id)?.invalidateAndCancel()
     }
 
     private func finish(_ error: Error?) {
