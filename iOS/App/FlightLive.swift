@@ -67,6 +67,8 @@ import AVFAudio
     private var askedAt=0.0, renewedAt=0.0
     /// Since when this call has been up. Never, while it is dialled again.
     private var lineUp=0.0
+    /// When Mobile Dive itself was last open in front.
+    private var inFront=0.0
     private var stuck=false
     private let microphone=MicRoute()
     /// The app Skydive opened last, while it is still the one in front.
@@ -877,21 +879,24 @@ import AVFAudio
             return try await self.deliver(action,id:id)
         }
     }
+    /// Seconds before each try. The first is at once, so a short drop goes unnoticed.
+    private static let pauses=[0.0,1,2,4,8]
     /// The owner is still sharing, so a call that dropped is dialled again on
     /// the same screen and microphone. Nothing that was planned is repeated.
     private func dropped(_ id:UUID,_ service:any PhoneCall,_ reason:FlightFault?,code:String){
         guard ticket==id,session===service else {return}
         // A long call may drop now and then. Only drops in a row count.
         if now-lineUp>60 {rejoins=0}
-        guard phase == .live,rejoins<3,service.mayRejoin,let capture,capture.latestFrame != nil,now-capture.lastAudioAt<3 else {
+        guard phase == .live,rejoins<Self.pauses.count,service.mayRejoin,let capture,capture.latestFrame != nil,now-capture.lastAudioAt<3 else {
             finish(reason,code:code);return
         }
+        let pause=Self.pauses[rejoins]
         rejoins+=1
         askedAt=max(askedAt,service.busyAt)
         lineUp = .infinity
         link?.mark("rejoin",note:code)
         ask=nil;desk.withdraw()
-        let next=dial(), wait=rejoins
+        let next=dial()
         next.resume(after:service)
         service.close()
         session=next
@@ -909,7 +914,7 @@ import AVFAudio
         let earlier=lastAnswer
         call=Task {
             do {
-                try await Task.sleep(for:.milliseconds(500*wait*wait))
+                try await Task.sleep(for:.seconds(pause))
                 try self.check(id)
                 try await next.connect(account:self.account,capture:capture,earlier:earlier ?? "")
             } catch is CancellationError {}
@@ -949,7 +954,7 @@ import AVFAudio
         guard capture.latestFrame != nil,now-capture.lastAudioAt<1.6 else {throw FlightFault.noMedia}
         recovery.restored();recoveryCount=0
         userPaused=false;pausedAt=0
-        pid=top;outside=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
+        pid=top;outside=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now;inFront=0
         askedAt=now;renewedAt=now
         phase = .live;status=""
         island.markConnected()
@@ -1098,7 +1103,9 @@ import AVFAudio
         activeSeconds=Int(now-started)
         if forgotten() {finish(nil,code:"quiet");return}
         if let capture,now-capture.lastAudioAt>MicWatch.limit+2 {finish(.noMedia,code:"audio-stopped");return}
-        if now-lineUp>8 && app.applicationState != .active && (frames==0 || session?.voice.deliveredFrames==0) {
+        if !userPaused,session?.voice.deliveredFrames==0 {session?.arm()}
+        if app.applicationState == .active {inFront=now}
+        if now-max(lineUp,inFront)>8 && (frames==0 || session?.voice.deliveredFrames==0) {
             finish(.noMedia,code:"no-media");return
         }
         if now-lastAudit>3 {audit(userPaused ? "paused":"live");lastAudit=now}
