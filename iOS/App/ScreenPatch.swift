@@ -81,10 +81,41 @@ enum ScreenPatch {
         return cells
     }
 
+    /// 统计 48×96 轮廓网格中变化像素的总格数以及跨越的列数与行数（纯位运算，零堆分配）。
+    static func changeDistribution(_ old: [UInt8], _ new: [UInt8], delta: Int = 14) -> (cells: Int, cols: Int, rows: Int) {
+        guard !old.isEmpty, old.count == new.count else { return (0, 0, 0) }
+        let gridCols = 48
+        var cells = 0
+        var colMask: UInt64 = 0
+        var rowLo: UInt64 = 0
+        var rowHi: UInt64 = 0
+        for idx in 0..<old.count where abs(Int(old[idx]) - Int(new[idx])) > delta {
+            cells += 1
+            let col = idx % gridCols
+            let row = idx / gridCols
+            colMask |= (1 &<< UInt64(col))
+            if row < 64 {
+                rowLo |= (1 &<< UInt64(row))
+            } else if row < 128 {
+                rowHi |= (1 &<< UInt64(row - 64))
+            }
+        }
+        return (cells, colMask.nonzeroBitCount, rowLo.nonzeroBitCount + rowHi.nonzeroBitCount)
+    }
+
     /// 过滤光标闪烁、角标呼吸与编码噪点：需至少 8 个网格单元（约 0.17% 画面）发生 >14 灰度变化才算画面变动。
     static func differs(_ old: [UInt8], _ new: [UInt8]) -> Bool {
         guard old.count == new.count else { return true }
         return countChangedCells(old, new, delta: 14) >= 8
+    }
+
+    /// 用于 `settle` 画面静止检测的二维分布变化判定：要求变化像素同时跨越至少 6 列 × 7 行（或大面积条幅 >= 48 格），
+    /// 彻底忽略局部小 GIF 动图、加载小转圈或直播角标闪烁，避免无谓拖慢抓图等待。
+    static func motionDiffers(_ old: [UInt8], _ new: [UInt8]) -> Bool {
+        guard old.count == new.count else { return true }
+        let dist = changeDistribution(old, new, delta: 16)
+        if dist.cells >= 48 { return true }
+        return dist.cells >= 16 && dist.cols >= 6 && dist.rows >= 7
     }
 
     /// 综合全局结构变化与点击落点周围局部像素变化，像人眼一样判断上一步操作是否真正生效。
@@ -194,6 +225,155 @@ enum ScreenPatch {
         let dot: CGFloat = 3.5
         context.setFillColor(red: 1, green: 0.16, blue: 0.16, alpha: 0.96)
         context.fillEllipse(in: CGRect(x: cx - dot, y: cy - dot, width: dot * 2, height: dot * 2))
+        context.restoreGState()
+    }
+
+    struct ZoomCropResult: Equatable, Sendable {
+        let data: Data
+        let width: Int
+        let height: Int
+        let minXPermille: Int
+        let maxXPermille: Int
+        let minYPermille: Int
+        let maxYPermille: Int
+        var midXPermille: Int { (minXPermille + maxXPermille) / 2 }
+        var midYPermille: Int { (minYPermille + maxYPermille) / 2 }
+    }
+
+    static func zoomFraction(for sizeName: String) -> Double {
+        switch sizeName.lowercased() {
+        case "small": return 0.22
+        case "large": return 0.48
+        default: return 0.34
+        }
+    }
+
+    /// 在归一化屏幕坐标系（左上角 0...1）中计算不越界的放大视窗矩形。
+    static func planZoomRect(centerX: Double, centerY: Double, fraction: Double) -> CGRect {
+        let span = min(max(fraction, 0.14), 0.65)
+        let cx = min(max(centerX, 0), 1)
+        let cy = min(max(centerY, 0), 1)
+        let x0 = min(max(cx - span * 0.5, 0), 1.0 - span)
+        let y0 = min(max(cy - span * 0.5, 0), 1.0 - span)
+        return CGRect(x: x0, y: y0, width: span, height: span)
+    }
+
+    /// 从整幅画面 `CGImage` 中裁剪归一化局部视窗并编码高清特写（兼容离线仿真测试及无 `CVPixelBuffer` 场景）。
+    static func zoomCrop(
+        _ fullImage: CGImage,
+        centerX: Double,
+        centerY: Double,
+        fraction: Double = 0.34,
+        missedTap: CGPoint? = nil,
+        maxSide: Int = 680,
+        quality: Double = 0.86
+    ) -> ZoomCropResult? {
+        guard fullImage.width >= 16, fullImage.height >= 16 else { return nil }
+        let normRect = planZoomRect(centerX: centerX, centerY: centerY, fraction: fraction)
+        let fw = Double(fullImage.width), fh = Double(fullImage.height)
+        let pixelRect = CGRect(
+            x: normRect.minX * fw,
+            y: normRect.minY * fh,
+            width: max(16, normRect.width * fw),
+            height: max(16, normRect.height * fh)
+        ).integral.intersection(CGRect(x: 0, y: 0, width: fw, height: fh))
+        guard pixelRect.width >= 8, pixelRect.height >= 8,
+              let cropped = fullImage.cropping(to: pixelRect) else { return nil }
+        let actualNorm = CGRect(
+            x: pixelRect.minX / fw,
+            y: pixelRect.minY / fh,
+            width: pixelRect.width / fw,
+            height: pixelRect.height / fh
+        )
+        return encodeZoomRegion(cropped, normalizedRect: actualNorm, missedTap: missedTap, maxSide: maxSide, quality: quality)
+    }
+
+    /// 将已裁出的原生高清区域图像渲染辅助中线刻度与可选点偏红圈，输出高清晰度 JPEG 特写。
+    static func encodeZoomRegion(
+        _ regionImage: CGImage,
+        normalizedRect: CGRect,
+        missedTap: CGPoint? = nil,
+        maxSide: Int = 680,
+        quality: Double = 0.86
+    ) -> ZoomCropResult? {
+        guard regionImage.width >= 8, regionImage.height >= 8,
+              normalizedRect.width > 0.01, normalizedRect.height > 0.01 else { return nil }
+        let rawMax = max(regionImage.width, regionImage.height)
+        // 小源图最高放大 2.5 倍（不超过 maxSide），2K 原生高清源图保持清晰细节并封顶于 maxSide。
+        let scale: Double
+        if rawMax < 360 {
+            scale = min(2.5, Double(maxSide) / Double(rawMax))
+        } else {
+            scale = min(1.0, Double(maxSide) / Double(rawMax))
+        }
+        let width = max(16, Int((Double(regionImage.width) * scale).rounded()))
+        let height = max(16, Int((Double(regionImage.height) * scale).rounded()))
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(regionImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // 绘制半透明中心十字刻度与四边 1/4、1/2、3/4 刻度短线，帮助模型直接对齐全局坐标。
+        drawZoomRuler(in: context, width: CGFloat(width), height: CGFloat(height))
+
+        if let missedTap {
+            let localX = (missedTap.x - normalizedRect.minX) / normalizedRect.width
+            let localY = (missedTap.y - normalizedRect.minY) / normalizedRect.height
+            if (-0.05...1.05).contains(localX), (-0.05...1.05).contains(localY) {
+                drawTapMarker(
+                    in: context,
+                    width: CGFloat(width),
+                    height: CGFloat(height),
+                    at: CGPoint(x: min(max(localX, 0), 1), y: min(max(localY, 0), 1))
+                )
+            }
+        }
+
+        guard let outImage = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let target = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(target, outImage, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(target) else { return nil }
+        return ZoomCropResult(
+            data: data as Data,
+            width: width,
+            height: height,
+            minXPermille: Int((normalizedRect.minX * 1000).rounded()),
+            maxXPermille: Int((normalizedRect.maxX * 1000).rounded()),
+            minYPermille: Int((normalizedRect.minY * 1000).rounded()),
+            maxYPermille: Int((normalizedRect.maxY * 1000).rounded())
+        )
+    }
+
+    private static func drawZoomRuler(in context: CGContext, width: CGFloat, height: CGFloat) {
+        context.saveGState()
+        context.setShouldAntialias(true)
+        context.setStrokeColor(red: 0.12, green: 0.55, blue: 1.0, alpha: 0.24)
+        context.setLineWidth(1.2)
+        context.move(to: CGPoint(x: width * 0.5, y: 0))
+        context.addLine(to: CGPoint(x: width * 0.5, y: height))
+        context.move(to: CGPoint(x: 0, y: height * 0.5))
+        context.addLine(to: CGPoint(x: width, y: height * 0.5))
+        context.strokePath()
+
+        let tick: CGFloat = max(6, min(width, height) * 0.028)
+        context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.85)
+        context.setLineWidth(2.4)
+        for frac: CGFloat in [0.25, 0.5, 0.75] {
+            let x = width * frac, y = height * frac
+            context.move(to: CGPoint(x: x, y: 0)); context.addLine(to: CGPoint(x: x, y: tick))
+            context.move(to: CGPoint(x: x, y: height - tick)); context.addLine(to: CGPoint(x: x, y: height))
+            context.move(to: CGPoint(x: 0, y: y)); context.addLine(to: CGPoint(x: tick, y: y))
+            context.move(to: CGPoint(x: width - tick, y: y)); context.addLine(to: CGPoint(x: width, y: y))
+        }
+        context.strokePath()
         context.restoreGState()
     }
 }

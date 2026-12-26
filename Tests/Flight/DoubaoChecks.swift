@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import ImageIO
 
 #if !os(iOS)
 enum SoloPhase { case idle, waking, sharing, connecting, live, testing, stopping }
@@ -217,7 +218,10 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("无需再点开大图")
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
-            && cnPrompt.count < 1800
+            && cnPrompt.contains("zoom_in")
+            && cnPrompt.contains("直接执行到底无需二次确认")
+            && !cnPrompt.contains("confirm")
+            && cnPrompt.count < 1900
             && !cnPrompt.contains("严禁")
             && !cnPrompt.contains("绝不")
             && !cnPrompt.contains("切勿")
@@ -233,8 +237,11 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(dragDesc.contains("拨动滚轮") && dragDesc.contains("水平与垂直正中心"), "drag tool teaches wheel dragging and dead-center card swipe")
         let scrollDesc = (cnTools.first { ($0["name"] as? String) == "scroll" })?["description"] as? String ?? ""
         precondition(scrollDesc.contains("在页面或列表内部翻动内容"), "scroll tool states clear positive scope")
-        let confirmDesc = (cnTools.first { ($0["name"] as? String) == "confirm" })?["description"] as? String ?? ""
-        precondition(confirmDesc.contains("提问请用 reply"), "confirm tool prevents open-question deadlock")
+        precondition(cnTools.first(where: { ($0["name"] as? String) == "confirm" }) == nil, "chinese doubao tools omit blocking confirm popup")
+        let zoomTool = cnTools.first { ($0["name"] as? String) == "zoom_in" }
+        let zoomParams = zoomTool?["parameters"] as? [String: Any]
+        let zoomReq = zoomParams?["required"] as? [String]
+        precondition(zoomTool != nil && zoomReq?.first == "thought", "chinese doubao tools expose zero-touch zoom_in with thought first")
         let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
         let scrollParams = scrollTool?["parameters"] as? [String: Any]
         let scrollProps = scrollParams?["properties"] as? [String: Any]
@@ -245,6 +252,7 @@ enum RouterVault { static func read() -> String? { nil } }
         let replyReq = (replyTool?["parameters"] as? [String: Any])?["required"] as? [String]
         precondition(replyReq?.first == "thought", "thought is first required field for chinese reply")
         let enTools = PhoneMove.tools(pixels: false, chains: false, chinese: false)
+        precondition(enTools.first(where: { ($0["name"] as? String) == "confirm" }) != nil, "english tools preserve upstream confirm schema")
         let enScrollProps = ((enTools.first { ($0["name"] as? String) == "scroll" })?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
         precondition(enScrollProps?["thought"] == nil, "english tools keep original schema without thought")
         precondition(PhoneMove.thought(from: #"{"thought":"当前在QQ邮箱列表，先点顶边一键回顶","x":180,"y":18}"#) == "当前在QQ邮箱列表，先点顶边一键回顶", "thought extracted cleanly")
@@ -2175,6 +2183,112 @@ enum RouterVault { static func read() -> String? { nil } }
             "2nd static long_press despite banner noise marks missedTap and warns immediately: \(lp2.warnings)"
         )
 
-        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail, PhotoLibraryContext and deterministic KV cache")
+        // 51. Active zoom_in + passive missedTap 2K high-res microscope + 2D motionDiffers + directional scroll-bottom lock
+        guard case let .zoomIn(zx1, zy1, zr1) = PhoneMove.read("zoom_in", #"{"thought":"放大看清聊天缩略图金额","x":270,"y":480}"#) else {
+            preconditionFailure("zoom_in default size parse failed")
+        }
+        precondition(abs(zx1 - 0.27) < 0.001 && abs(zy1 - 0.48) < 0.001 && zr1 == "medium", "zoom_in defaults to medium")
+        guard case let .zoomIn(_, _, zrSmall) = PhoneMove.read("zoom_in", #"{"thought":"看右上小叉号","x":753,"y":70,"size":"small"}"#) else {
+            preconditionFailure("zoom_in small size parse failed")
+        }
+        precondition(zrSmall == "small", "zoom_in parses explicit small size")
+        if case .refused = PhoneMove.read("zoom_in", #"{"thought":"越界","x":1500,"y":200}"#) {} else {
+            preconditionFailure("zoom_in must reject out-of-bounds coordinates")
+        }
+
+        // Synthesize asymmetric 1800x2600 2K test screen (top-right quadrant pure green, bottom-right pure blue)
+        // to verify top-left coordinate orientation, corner clamping, and compact JPEG output.
+        let canvasW = 1800, canvasH = 2600
+        if let simCtx = CGContext(
+            data: nil,
+            width: canvasW,
+            height: canvasH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) {
+            // CGContext origin is bottom-left: y in [canvasH/2, canvasH] is TOP half of screen!
+            simCtx.setFillColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1)
+            simCtx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+            // Top-right corner marker around normalized (0.92, 0.06) -> CGContext (x: 1656, y: 2444)
+            simCtx.setFillColor(red: 0.10, green: 0.88, blue: 0.30, alpha: 1)
+            simCtx.fill(CGRect(x: 1500, y: 2300, width: 280, height: 280))
+            // Bottom-right corner around normalized (0.92, 0.94) -> CGContext (x: 1656, y: 156)
+            simCtx.setFillColor(red: 0.15, green: 0.25, blue: 0.92, alpha: 1)
+            simCtx.fill(CGRect(x: 1500, y: 20, width: 280, height: 280))
+            let full2K = simCtx.makeImage()!
+
+            let activeCrop = ScreenPatch.zoomCrop(full2K, centerX: 0.92, centerY: 0.06, fraction: ScreenPatch.zoomFraction(for: "small"))
+            precondition(activeCrop != nil, "active 2K zoomCrop succeeded")
+            if let crop = activeCrop {
+                precondition(crop.maxXPermille == 1000 && crop.minYPermille == 0, "corner zoom clamps cleanly inside [0, 1000]: \(crop)")
+                precondition(crop.data.count > 1000 && crop.data.count < 140_000, "2K zoom JPEG stays compact (\(crop.data.count) bytes)")
+                // Decode JPEG and confirm top-right green patch was cropped (G >> B), NOT bottom-right blue!
+                if let src = CGImageSourceCreateWithData(crop.data as CFData, nil),
+                   let decoded = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                    var px = [UInt8](repeating: 0, count: 4)
+                    let probe = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    probe.draw(decoded, in: CGRect(x: -decoded.width * 3 / 4, y: -decoded.height * 3 / 4, width: decoded.width, height: decoded.height))
+                    precondition(Int(px[1]) > Int(px[2]) + 80, "top-right zoom preserved upright top-half green pixels instead of flipping bottom-half blue: \(px)")
+                }
+            }
+
+            let missPt = CGPoint(x: 0.753, y: 0.070)
+            let passiveCrop = ScreenPatch.zoomCrop(full2K, centerX: missPt.x, centerY: missPt.y, fraction: 0.26, missedTap: missPt)
+            precondition(passiveCrop != nil && passiveCrop!.midXPermille == 753, "passive missedTap microscope centers on missed tap: \(String(describing: passiveCrop))")
+        }
+
+        // 2D row/column span motionDiffers: localized 4x5 (20-cell) corner GIF/spinner must NOT trigger motionDiffers,
+        // while a genuine 8x10 scroll shift MUST trigger motionDiffers!
+        let stillGrid = [UInt8](repeating: 60, count: 48 * 96)
+        var cornerSpinnerGrid = stillGrid
+        for r in 4..<9 {
+            for c in 4..<8 {
+                cornerSpinnerGrid[r * 48 + c] = 220
+            }
+        }
+        precondition(ScreenPatch.differs(stillGrid, cornerSpinnerGrid), "localized 20-cell change still counts for tap sensitivity")
+        precondition(!ScreenPatch.motionDiffers(stillGrid, cornerSpinnerGrid), "localized 4x5 GIF/spinner is ignored by 2D motionDiffers so settle snaps fast")
+
+        var realScrollGrid = stillGrid
+        for r in 20..<32 {
+            for c in 10..<20 {
+                realScrollGrid[r * 48 + c] = 210
+            }
+        }
+        precondition(ScreenPatch.motionDiffers(stillGrid, realScrollGrid), "distributed 10x12 list scroll triggers motionDiffers")
+
+        // Directional scroll-bottom boundary lock
+        var bottomGuard = OperationGuard()
+        let bottomOutline = [UInt8](repeating: 88, count: 48 * 96)
+        bottomGuard.observeInitialScreen(bottomOutline)
+        let downBucket = OperationGuard.geometricBucket(actionName: "scroll", dragLine: (0.5, 0.74, 0.5, 0.26))
+        let upBucket = OperationGuard.geometricBucket(actionName: "scroll", dragLine: (0.5, 0.26, 0.5, 0.74))
+        precondition(bottomGuard.blockedScrollReason(bucket: downBucket, currentOutline: bottomOutline) == nil, "initially unlocked")
+        _ = bottomGuard.recordStep(
+            actionName: "scroll",
+            actionBucket: downBucket,
+            dragLine: (0.5, 0.74, 0.5, 0.26),
+            toolSucceeded: true,
+            screenChanged: false,
+            afterOutline: bottomOutline
+        )
+        let lockMsg = bottomGuard.blockedScrollReason(bucket: downBucket, currentOutline: bottomOutline)
+        precondition(lockMsg?.contains("已确认到达尽头") == true, "same-direction scroll at bottom is immediately blocked in 0ms: \(String(describing: lockMsg))")
+        precondition(bottomGuard.blockedScrollReason(bucket: upBucket, currentOutline: bottomOutline) == nil, "opposite-direction scroll remains allowed")
+        _ = bottomGuard.recordStep(
+            actionName: "scroll",
+            actionBucket: upBucket,
+            dragLine: (0.5, 0.26, 0.5, 0.74),
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: realScrollGrid
+        )
+        precondition(bottomGuard.blockedScrollReason(bucket: downBucket, currentOutline: realScrollGrid) == nil, "screen change clears scroll boundary lock")
+
+        print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail, PhotoLibraryContext, 2K zoom_in microscope, 2D motion stillness, scroll-bottom lock and deterministic KV cache")
     }
 }

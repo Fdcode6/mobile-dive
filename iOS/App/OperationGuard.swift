@@ -92,7 +92,13 @@ struct OperationGuard: Sendable {
     private(set) var sameSpotStaticTaps = 0
     private var lastStaticTapPoint: CGPoint? = nil
     private var multiTapChainCount = 0
+    private struct BlockedScrollBoundary: Sendable {
+        let bucket: String
+        let outline: [UInt8]
+    }
+
     private(set) var consecutiveUnseenBacks = 0
+    private var blockedScroll: BlockedScrollBoundary? = nil
     private var recentViewports = [[UInt8]]()
     private var explored = [String: Int]()
     private var excursion: (parent: Int, detail: Int, fresh: Bool)?
@@ -103,6 +109,12 @@ struct OperationGuard: Sendable {
         self.maxSteps = max(6, maxSteps)
     }
 
+    /// 若同一画面下上一步已确认该方向 `scroll` 触底/触顶无变化，本地 `0ms` 直接拦截同方向重复空滑。
+    func blockedScrollReason(bucket: String?, currentOutline: [UInt8]) -> String? {
+        guard let blocked = blockedScroll, let bucket, !bucket.isEmpty, blocked.bucket == bucket else { return nil }
+        guard !currentOutline.isEmpty, Self.screensSimilar(blocked.outline, currentOutline) else { return nil }
+        return "未再重复空滑：上一步向该方向滑动后列表已确认到达尽头（触底或触顶，无更多新内容）。请直接基于已看到的内容点击操作、换其他入口，或调用 reply 如实汇报。"
+    }
     /// 记录任务开始时的初始画面，便于后续识别“兜圈回到起点”。
     mutating func observeInitialScreen(_ outline: [UInt8]) {
         guard !outline.isEmpty, uniqueStates.isEmpty else { return }
@@ -256,6 +268,9 @@ struct OperationGuard: Sendable {
         }
 
         if !screenChanged {
+            if actionName == "scroll", toolSucceeded, let bucket = actionBucket, !bucket.isEmpty, !afterOutline.isEmpty {
+                blockedScroll = BlockedScrollBoundary(bucket: bucket, outline: afterOutline)
+            }
             unchangedCount += 1
             if unchangedCount >= Self.noEffectWarn1 {
                 triggerBoost()
@@ -283,6 +298,7 @@ struct OperationGuard: Sendable {
 
         // 画面有变化：清零连续无效果计数，检查是否到达新页面还是在兜圈/同页动作回弹
         unchangedCount = 0
+        blockedScroll = nil
         guard !afterOutline.isEmpty else { return report }
 
         let beforeID = currentStateID
@@ -543,6 +559,7 @@ struct OperationGuard: Sendable {
         lastStaticTapPoint = nil
         multiTapChainCount = 0
         consecutiveUnseenBacks = 0
+        blockedScroll = nil
         excursion = nil
         explored.removeAll()
         shouldCloseout = false
