@@ -2,7 +2,7 @@
 //! app catalog, labels, or field values are needed to detect app switches.
 //! Lookups never hold the device while they wait, so a slow app in front can't
 //! delay a tap. Inputs and lookups run side by side.
-use super::{c_string, find_touchscreen, quoted, with_room, AdapterHandle, Link, RRDevice, Stop};
+use super::{ask_shown, c_string, find_touchscreen, quoted, with_room, AdapterHandle, Link, RRDevice, Stop};
 use ictl_ax::Session;
 use idevice::{core_device::{AppServiceClient, CoreDeviceServiceClient, IndigoHidClient, PasteboardServiceClient, UniversalHidServiceClient, GENERAL_PASTEBOARD}, ReadWrite, RsdService as _};
 use std::{ffi::{c_char, CStr}, sync::Mutex, time::{Duration, Instant}};
@@ -136,6 +136,42 @@ pub unsafe extern "C" fn flight_warm(dev:*mut RRDevice)->bool {
             Err(_) => {
                 // Outer timeout cancelled an in-flight RPC; discard `link.hid` so a half-read XPC stream isn't reused.
                 if link.touchscreen.is_none() { link.hid = None; }
+                Err("timeout".to_owned())
+            }
+        }
+    }).unwrap_or(false)
+}
+
+/// Drops any cached `UniversalHidServiceClient` and touchscreen surface handle,
+/// re-queries the active display, and opens a fresh HID touch channel so a
+/// silently stalled XPC HID stream or stale display surface self-heals in ~50 ms.
+/// # Safety
+/// `dev` is a live `RRDevice` or null.
+#[no_mangle]
+pub unsafe extern "C" fn flight_refresh_touch(dev: *mut RRDevice) -> bool {
+    let Some(device) = (unsafe { dev.as_ref() }) else { return false };
+    with_room(|| {
+        let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
+        if link.stop.raised() { return Err("stopped".into()) }
+        let link = &mut *link;
+        link.hid = None;
+        link.touchscreen = None;
+        link.fingers.clear();
+        let refreshed = device.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(2200), async {
+                ask_shown(link).await;
+                link.hid = UniversalHidServiceClient::connect_rsd(&mut link.handle, &mut link.handshake).await.ok();
+                if link.hid.is_some() {
+                    link.touchscreen = find_touchscreen(link).await;
+                }
+                link.hid.is_some() && link.touchscreen.is_some()
+            }).await
+        });
+        match refreshed {
+            Ok(ok) => Ok(ok),
+            Err(_) => {
+                link.hid = None;
+                link.touchscreen = None;
                 Err("timeout".to_owned())
             }
         }

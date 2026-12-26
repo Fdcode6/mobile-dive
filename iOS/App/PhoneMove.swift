@@ -11,6 +11,7 @@ enum PhoneMove: Equatable {
     case gestures([Gesture])
     /// Nothing to do but wait for the page.
     case look(Double)
+    case noteOnly(String)
     case reply(String)
     case confirm(String)
     case waitForOwner(String)
@@ -162,6 +163,11 @@ enum PhoneMove: Equatable {
             }
         case "wait":
             return .look(min(max((body["seconds"] as? NSNumber)?.doubleValue ?? 1, 0.3), 5))
+        case "memo":
+            let words = [text("memo"), text("text"), text("note"), text("content")].first { !$0.isEmpty } ?? ""
+            return words.isEmpty
+                ? .refused("memo 是各操作工具内的选填参数，请直接调用下一步屏幕操作工具。")
+                : .noteOnly(String(words.prefix(160)))
         case "copy_text":
             let raw = (body["text"] as? String ?? "")
                 .replacingOccurrences(of: "\u{200B}", with: "")
@@ -393,11 +399,19 @@ enum PhoneMove: Equatable {
         return cleaned.count > 80 ? String(cleaned.prefix(79)) + "…" : cleaned
     }
 
-    /// 从工具参数 JSON 中提取可选的随身记事栏 `memo`（折叠换行并限制在 160 字内，用于跨步/跨应用锁定已查实事实与阶段进度）。
-    static func memo(from arguments: String) -> String? {
+    /// 从工具参数 JSON 中提取可选的随身记事栏 `memo`（折叠换行并限制在 160 字内，用于跨步/跨应用锁定已查实事实与阶段进度；兼容误调独立 `memo` 工具时的 `text`/`note` 字段）。
+    static func memo(from arguments: String, toolName: String? = nil) -> String? {
         guard !arguments.isEmpty,
-              let body = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any],
-              let raw = body["memo"] as? String else { return nil }
+              let body = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] else { return nil }
+        let rawValue: String?
+        if let m = body["memo"] as? String, !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawValue = m
+        } else if toolName == "memo" {
+            rawValue = (body["text"] as? String) ?? (body["note"] as? String) ?? (body["content"] as? String)
+        } else {
+            rawValue = nil
+        }
+        guard let raw = rawValue else { return nil }
         let cleaned = raw
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -557,7 +571,7 @@ enum PhoneMove: Equatable {
         return "#\(stepIndex)\(mark)\(detail)" + (ok ? "✓" : "×")
     }
 
-    /// 根据当前每帧实时生成的图片宽高与折叠标记，动态生成注入截图标题的画布比例与坐标换算标签（零硬编码，中途开合/转屏实时跟随）。
+    /// 根据当前每帧实时生成的图片宽高与折叠标记，动态生成注入截图标题的姿态与坐标比例说明（不暴露具体压缩像素数，杜绝模型手算除法误填像素值）。
     static func canvasCoordinateTag(photoWidth: Int, photoHeight: Int, folds: Bool, pixels: Bool) -> String {
         guard photoWidth > 0, photoHeight > 0 else { return "" }
         if pixels {
@@ -566,8 +580,8 @@ enum PhoneMove: Equatable {
         let orientation = photoWidth > photoHeight ? "横屏" : "竖屏"
         let ratio = Double(max(photoWidth, photoHeight)) / Double(max(1, min(photoWidth, photoHeight)))
         let isExpanded = folds && ratio < 1.65
-        let poseLabel = isExpanded ? "折叠展开\(orientation)" : orientation
-        return "（\(poseLabel)，本图尺寸 \(photoWidth)×\(photoHeight)，横轴按 \(photoWidth)→1000、纵轴按 \(photoHeight)→1000 输出归一化坐标）"
+        let poseLabel = isExpanded ? "折叠宽屏\(orientation)" : orientation
+        return "（\(poseLabel)，直接按本图左上(0,0)至右下(1000,1000)比例取坐标，无需像素换算）"
     }
 
     /// 提取 `tap`（含 `then` 批量连点数组）中每一步对应的 `target` 标签，供连点前一次性离线 OCR 校准使用。
@@ -593,19 +607,19 @@ enum PhoneMove: Equatable {
 
             1. 理清意图与随身记事：
                - 第 1 步先在 `thought` 里理清真实意图、包含哪几项子任务及交付标准；若缺核心信息、对象重名或同音歧义会改变结果，立即以问号结尾调 `reply` 一句话问清，别盲猜。
-               - 跨应用、多步查找对比或需携带中间信息时，一旦查实关键事实（金额、名称、时间、单号或阶段结论），当步写入 `memo` 并立刻推进下一阶段，不在旧页反复逗留；调 `reply` 前对照【机主原始指令】与 `memo` 确认子任务全部落实。
+               - 跨应用、多步查找对比或需携带中间信息时，一旦查实关键事实（金额、名称、时间、单号或阶段结论），在调用下一步动作工具（如 `open_app` / `tap` / `scroll`）时顺手填入它的 `memo` 参数（无单独 `memo` 工具）并立刻推进下一阶段；调 `reply` 前对照【机主原始指令】与 `memo` 确认子任务全部落实。
 
             2. 看清画面与落点：
                - 避开灵动岛及「暂停 / 结束共享」状态条。多栏界面先看主内容区；点击或滚动某栏时传入该栏 `(x, y)`。
-               - 页面内点击、长按、横滑卡片一律落在该控件**视觉正中心**（贴上下边缘的条目先 `scroll` 到中部再点；九宫格角落有勾选圆圈时点**圆圈正中心**勾选，无圆圈点缩略图中心；退出全屏看图/视频预览轻点画面中心或下拉）。下拉通知中心（`x≈220, y=0→920`）或控制中心（`x≈900, y=0→780`）从**屏幕 0 极边**起手。
+               - 页面内点击、长按、横滑卡片一律落在该控件**视觉正中心**（贴上下边缘的条目先 `scroll` 到中部再点；九宫格角落有勾选圆圈时点**圆圈正中心**勾选，无圆圈点缩略图中心；全屏看图/视频预览左上角无返回键，退出全屏看图/视频预览直接点画面中心 `(500, 500)` 或下拉）。下拉通知中心（`x≈220, y=0→920`）或控制中心（`x≈900, y=0→780`）从**屏幕 0 极边**起手。
                - 输入先点输入框再调 `type_text`（弹「允许粘贴」点允许），字上屏后再确认或 `press(return)`；软键盘遮挡下半屏时传 `y=300` 滑动收起。同屏连按多键用 `tap` 的 `then` 一次发完，按前看清行列与键中心。
 
-            3. 干脆判断，不来回重翻：
-               - 留意时间戳、置顶、广告等标签（气泡或缩略图已看清文字或金额时直接使用，无需再点开大图）；找对象时，当前画面能看到就直接点，看不到且列表较长优先用搜索框。
+            3. 干脆判断，不重翻不死磕：
+               - 留意时间戳、置顶、广告等标签（气泡或缩略图已看清文字或金额时直接使用，无需再点开大图）；找对象或二级功能时，当前画面能看到就直接点（未直接写出功能文字或列表较长优先点顶部搜索框搜名称，别盲猜纯图标栏，也不重复点已高亮标签）。
                - 选图九宫格分两种顺序：系统「照片/精选集」浮层停在顶部（左上最新），底部带「预览/原图/发送」的相册及图库默认停在最底（最底行最右最新）；有本机相册参照时直接核对特征。
                - 分组或日期标题管着它下面直到下一个标题之前的全部内容（只标纯时刻如 `09:32` 代表今天；未单标日期的连续内容归属上方日期标题）。
                - 默认 `scroll(half)` 相邻两屏保留约 1/3 重叠无漏行，相信已看过的画面与轨迹，不要因为旧画面滚出屏幕了就倒回去重看：顺着列表从目标区间一头翻到另一头都未出现目标标题，说明确实没有，当场调 `reply` 如实告知。
-               - `thought` 用大白话记下本屏看到的标题或首尾内容与下一步打算（没滑到上方标题前别猜归属哪天）。目标达成（如删除后下一条原地顶替上来、原条目消失或结果已显示）立即调 `reply`；点偏时直读【落点高清放大镜】上的全屏坐标网格数字修正，`press(back)` 无变化时直点画面返回或关闭按钮。
+               - `thought` 用大白话记下本屏看到的标题或首尾内容与下一步打算（没滑到上方标题前别猜归属哪天）。目标达成（如删除后下一条原地顶替上来、原条目消失或结果已显示）立即调 `reply`；点后无变化时看红圈：红圈偏在控件外就微调一次，红圈已在目标控件上仍不跳转就别再点同一行，立刻改用顶部搜索框或换其他入口；`press(back)` 无变化时直点画面返回或关闭按钮。
 
             4. 沟通、接管与边界：
                - `reply` 用一两句自然中文直接说结果；查询确认目标范围内无对应条目时，“没有”即是答案，直接调 `reply` 说明。
@@ -646,7 +660,7 @@ enum PhoneMove: Equatable {
             }
             if chinese && withThought {
                 props["thought"] = words("用一句大白话记下本屏亲眼看到的标题或首尾内容，以及下一步打算")
-                props["memo"] = words("多步或跨应用任务的随身记事栏（选填）：记下已查实的关键信息（金额/名称/时间/单号）与待办阶段进度；单步简单操作或无新变化时无需填写")
+                props["memo"] = words("多步或跨应用任务的随身记事栏（本工具内的选填参数，无单独 memo 工具）：记下已查实的关键信息（金额/名称/时间/单号）与待办阶段进度；单步操作或无新变化时无需填写")
                 required.insert("thought", at: 0)
             }
             return ["type": "function", "name": name, "description": about,

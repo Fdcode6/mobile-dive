@@ -22,6 +22,7 @@ char *flight_screen_read(RRDevice *, uint32_t timeout_ms);
 
 // Open the touch and key channels before the first action. Sends no input.
 bool flight_warm(RRDevice *);
+bool flight_refresh_touch(RRDevice *);
 
 // App names, read once per session and matched here. Safe beside inputs. Free
 // after the last lookup has returned.

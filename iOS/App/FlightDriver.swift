@@ -51,6 +51,15 @@ final class FlightDriver:@unchecked Sendable {
         }
         _=await (hands,apps)
     }
+    /// 连续触控无界面响应时热重连底层 `UniversalHidService` 与当前亮屏 `touchscreen` 句柄，消除单向 HID 通道假死。
+    @discardableResult func refreshTouchChannel() async -> Bool {
+        await serial { [self] in
+            guard !stopped, let d = link.device else { return false }
+            let ok = flight_refresh_touch(d)
+            refreshPoseSync(device: d, budget: 1200)
+            return ok
+        }
+    }
     struct Sweep:Sendable {
         var port:UInt16?=nil
         var tried=0, milliseconds=0

@@ -890,6 +890,13 @@ import AVFAudio
             guard let self else {throw CancellationError()}
             return try await self.deliver(action,id:id)
         }
+        if let router = service as? RouterCall {
+            router.onRefreshTouch = { [weak self] in
+                guard let self, self.ticket == id, let driver = self.driver else { return }
+                self.link?.mark("touch-refresh")
+                _ = await driver.refreshTouchChannel()
+            }
+        }
     }
     /// Seconds before each try. The first is at once, so a short drop goes unnoticed.
     private static let pauses=[0.0,1,2,4,8]

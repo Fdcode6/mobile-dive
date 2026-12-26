@@ -270,7 +270,7 @@ struct OperationGuard: Sendable {
                     let mx = Int((tapPoint.x * 1000).rounded())
                     let my = Int((tapPoint.y * 1000).rounded())
                     report.warnings.append(
-                        "已连续 \(sameSpotStaticTaps) 次\(pressWord) (\(mx), \(my)) 附近，但该落点周围画面毫无变化（其他区域的微动来自通知横幅、计时器或背景动效）。请参考图中红圈调整落点，或换用其他操作方式推进。"
+                        "已连续 \(sameSpotStaticTaps) 次\(pressWord) (\(mx), \(my)) 附近，但该落点周围画面毫无变化（其他区域的微动来自通知横幅、计时器或背景动效）。请不要再重复点击该位置，立即改用页面顶部搜索框或换其他导航入口推进。"
                     )
                 }
             }
@@ -298,12 +298,12 @@ struct OperationGuard: Sendable {
                 report.closeoutReason = closeoutReason
             } else if unchangedCount >= Self.noEffectWarn2 {
                 report.warnings.append(
-                    "已连续 \(unchangedCount) 次操作后画面无变化。建议改用页面搜索、返回上一页换个入口，或直接向机主汇报目前已看到的信息。"
+                    "已连续 \(unchangedCount) 次操作后画面无变化。当前入口无法响应，请立即停止在同一行或同一区域尝试，改点首页/顶部搜索框直接搜索目标功能，或直接向机主如实汇报目前已查明的信息。"
                 )
             } else if unchangedCount >= Self.noEffectWarn1 {
                 let extra = actionName == "scroll"
-                    ? "可能已滑到尽头或需要传入目标分栏区域内的 x 坐标。"
-                    : "可参考红圈落点微调位置，或检查是否有弹窗遮挡。"
+                    ? "可能当前页面无需滚动或已到尽头，如需滑分栏请传入分栏内 x 坐标，否则请直接点击或换入口。"
+                    : "若红圈已在目标控件上仍点不动，请不要再继续点同一行/同一图标，立即改用页面顶部搜索框搜功能名称或换其他导航入口。"
                 report.warnings.append(
                     "连续 \(unchangedCount) 次操作后画面无变化。\(extra)"
                 )

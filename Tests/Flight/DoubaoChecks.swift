@@ -219,11 +219,14 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
             && cnPrompt.contains("memo")
-            && cnPrompt.contains("落点高清放大镜")
+            && cnPrompt.contains("无单独")
+            && cnPrompt.contains("红圈已在目标控件上")
+            && cnPrompt.contains("左上角无返回键")
             && cnPrompt.contains("只读")
             && cnPrompt.contains("直接执行到底无需二次确认")
             && !cnPrompt.contains("confirm")
             && !cnPrompt.contains("zoom_in")
+            && !cnPrompt.contains("放大镜")
             && !cnPrompt.contains("支付宝")
             && cnPrompt.count < 1900
             && !cnPrompt.contains("严禁")
@@ -1773,18 +1776,21 @@ enum RouterVault { static func read() -> String? { nil } }
         )
         precondition(foldedMilestone == "#6[顶边星期三 16:57]向下滑大半屏✓", "20-step folded milestone carries step index and landmark: \(foldedMilestone)")
 
-        // Verify per-frame dynamic canvas aspect-ratio & normalization denominator tag across unfolded portrait, unfolded landscape, folded outer, slab, and pixel mode
+        // Verify per-frame dynamic canvas orientation tag omits raw pixel dimensions in normalized 0~1000 mode (preventing 180/704 pixel-vs-permille confusion) while preserving exact pixel label in pixel mode
+        let foldedWideTag = PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: false)
         precondition(
-            PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: false)
-                == "（折叠展开竖屏，本图尺寸 704×1024，横轴按 704→1000、纵轴按 1024→1000 输出归一化坐标）"
+            foldedWideTag == "（折叠宽屏竖屏，直接按本图左上(0,0)至右下(1000,1000)比例取坐标，无需像素换算）"
+                && !foldedWideTag.contains("704")
+                && !foldedWideTag.contains("1024"),
+            "normalized tag never leaks compressed pixel numbers: \(foldedWideTag)"
         )
         precondition(
             PhoneMove.canvasCoordinateTag(photoWidth: 1024, photoHeight: 720, folds: true, pixels: false)
-                == "（折叠展开横屏，本图尺寸 1024×720，横轴按 1024→1000、纵轴按 720→1000 输出归一化坐标）"
+                == "（折叠宽屏横屏，直接按本图左上(0,0)至右下(1000,1000)比例取坐标，无需像素换算）"
         )
         precondition(
             PhoneMove.canvasCoordinateTag(photoWidth: 472, photoHeight: 1024, folds: true, pixels: false)
-                == "（竖屏，本图尺寸 472×1024，横轴按 472→1000、纵轴按 1024→1000 输出归一化坐标）"
+                == "（竖屏，直接按本图左上(0,0)至右下(1000,1000)比例取坐标，无需像素换算）"
         )
         precondition(
             PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: true)
@@ -2252,57 +2258,24 @@ enum RouterVault { static func read() -> String? { nil } }
             ".wakeStrict immediately re-locks after consuming the single clarifying answer"
         )
 
-        // Synthesize asymmetric 1800x2600 2K test screen (top-right quadrant pure green, bottom-right pure blue)
-        // to verify top-left coordinate orientation, corner clamping, global 0~1000 grid ticks, and compact JPEG output.
-        let canvasW = 1800, canvasH = 2600
-        if let simCtx = CGContext(
-            data: nil,
-            width: canvasW,
-            height: canvasH,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) {
-            // CGContext origin is bottom-left: y in [canvasH/2, canvasH] is TOP half of screen!
-            simCtx.setFillColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1)
-            simCtx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
-            // Top-right corner marker around normalized (0.92, 0.06) -> CGContext (x: 1656, y: 2444)
-            simCtx.setFillColor(red: 0.10, green: 0.88, blue: 0.30, alpha: 1)
-            simCtx.fill(CGRect(x: 1500, y: 2300, width: 280, height: 280))
-            // Bottom-right corner around normalized (0.92, 0.94) -> CGContext (x: 1656, y: 156)
-            simCtx.setFillColor(red: 0.15, green: 0.25, blue: 0.92, alpha: 1)
-            simCtx.fill(CGRect(x: 1500, y: 20, width: 280, height: 280))
-            let full2K = simCtx.makeImage()!
-
-            let cornerCrop = ScreenPatch.zoomCrop(full2K, centerX: 0.92, centerY: 0.06, fraction: ScreenPatch.zoomFraction(for: "small"))
-            precondition(cornerCrop != nil, "corner 2K zoomCrop succeeded")
-            if let crop = cornerCrop {
-                precondition(crop.maxXPermille == 1000 && crop.minYPermille == 0, "corner zoom clamps cleanly inside [0, 1000]: \(crop)")
-                precondition(!crop.xTicksPermille.isEmpty && !crop.yTicksPermille.isEmpty, "coordinate grid ticks generated: \(crop.xTicksPermille), \(crop.yTicksPermille)")
-                precondition(crop.data.count > 1000 && crop.data.count < 140_000, "2K zoom JPEG stays compact (\(crop.data.count) bytes)")
-                // Decode JPEG and confirm top-right green patch was cropped (G >> B), NOT bottom-right blue!
-                if let src = CGImageSourceCreateWithData(crop.data as CFData, nil),
-                   let decoded = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                    var px = [UInt8](repeating: 0, count: 4)
-                    let probe = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-                    probe.draw(decoded, in: CGRect(x: -decoded.width * 3 / 4, y: -decoded.height * 3 / 4, width: decoded.width, height: decoded.height))
-                    precondition(Int(px[1]) > Int(px[2]) + 80, "top-right zoom preserved upright top-half green pixels instead of flipping bottom-half blue: \(px)")
-                }
-            }
-
-            let missPt = CGPoint(x: 0.753, y: 0.070)
-            let passiveCrop = ScreenPatch.zoomCrop(full2K, centerX: missPt.x, centerY: missPt.y, fraction: 0.26, missedTap: missPt)
-            precondition(
-                passiveCrop != nil
-                    && passiveCrop!.midXPermille == 753
-                    && passiveCrop!.xTicksPermille == [650, 700, 750, 800, 850]
-                    && passiveCrop!.yTicksPermille == [50, 100, 150, 200],
-                "passive missedTap microscope centers on missed tap with exact 50-permille global coordinate grid labels: \(String(describing: passiveCrop))"
-            )
+        // Standalone memo tool fallback (zero error penalty if model accidentally calls `memo(...)` directly) + anti-dead-end search escalation warning
+        guard case let .noteOnly(savedNote) = PhoneMove.read("memo", #"{"thought":"记下第一阶段结果","memo":"付款图 -129.49 交易成功"}"#) else {
+            preconditionFailure("standalone memo fallback must succeed as .noteOnly without error")
         }
+        precondition(savedNote == "付款图 -129.49 交易成功")
+        precondition(
+            PhoneMove.memo(from: #"{"thought":"记下","text":"用 text 字段写的记事"}"#, toolName: "memo") == "用 text 字段写的记事",
+            "memo extractor tolerates text/note field when standalone memo tool is called"
+        )
+        var deadRowGuard = OperationGuard(maxSteps: 28)
+        let rowFrame = [UInt8](repeating: 72, count: 48 * 96)
+        deadRowGuard.observeInitialScreen(rowFrame)
+        _ = deadRowGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.24, y: 0.18), toolSucceeded: true, screenChanged: false, afterOutline: rowFrame)
+        let secondMiss = deadRowGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.40, y: 0.18), toolSucceeded: true, screenChanged: false, afterOutline: rowFrame)
+        precondition(
+            secondMiss.warnings.contains(where: { $0.contains("不要再继续点同一行") && $0.contains("顶部搜索框") }),
+            "2nd unchanged tap stops poking the same row and directs model to top search box: \(secondMiss.warnings)"
+        )
 
         // 2D row/column span motionDiffers: localized 4x5 (20-cell) corner GIF/spinner must NOT trigger motionDiffers,
         // while a genuine 8x10 scroll shift MUST trigger motionDiffers!

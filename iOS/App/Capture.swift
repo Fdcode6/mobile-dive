@@ -329,62 +329,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     private func described(_ text: String) { lock.withLock { detail = text } }
 
-    /// 生成指定长边上限的正向画面 `CIImage`（不提前栅格化全屏像素，可供按需提取 2K 原生局部高清特写）。
-    private func uprightCIImage(pixels: CVPixelBuffer, shape: Shape, pose: ScreenPose?, maxSideCap: CGFloat) -> CIImage {
-        let image = CIImage(cvPixelBuffer: pixels)
-        if let pose, pose.folds {
-            let size = image.extent.size
-            func place(_ part: CGRect) -> CGRect {
-                CGRect(x: part.minX, y: size.height - part.maxY, width: part.width, height: part.height)
-            }
-            let plan = ScreenFit.plan(size, marked: shape.marked, content: shape.content, pose: pose) { part in
-                var bytes = [UInt8](repeating: 255, count: 32 * 32 * 4)
-                let cut = image.cropped(to: place(part))
-                let small = cut.transformed(by: CGAffineTransform(translationX: -cut.extent.minX, y: -cut.extent.minY)
-                    .concatenating(CGAffineTransform(scaleX: 32 / cut.extent.width, y: 32 / cut.extent.height)))
-                renderer.render(small, toBitmap: &bytes, rowBytes: 128, bounds: CGRect(x: 0, y: 0, width: 32, height: 32),
-                                format: .RGBA8, colorSpace: space)
-                return bytes.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element < 12 }
-            }
-            let turns: [CGImagePropertyOrientation] = [.up, .right, .down, .left]
-            let part = image.cropped(to: place(plan.crop).integral).oriented(turns[plan.turn & 3])
-            let target = pose.size(within: maxSideCap)
-            return part.transformed(by: CGAffineTransform(translationX: -part.extent.minX, y: -part.extent.minY)
-                .concatenating(CGAffineTransform(scaleX: target.width / part.extent.width, y: target.height / part.extent.height)))
-                .cropped(to: CGRect(origin: .zero, size: target))
-        }
-        let maxSide = max(image.extent.width, image.extent.height)
-        let ratio = maxSide > 0 ? min(1, maxSideCap / maxSide) : 1
-        return image.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
-    }
-
-    /// 从当前内存原始高清帧（最高 2670px）中仅栅格化归一化区域 `normalizedRect`（左上角原点 0...1），
-    /// 供主动 `zoom_in` 与被动点偏显微镜提取 1:1 清晰局部特写，无需解码整张 2K 全屏图。
-    func highResRegion(normalizedRect r: CGRect) -> CGImage? {
-        renderLock.withLock {
-            let snapshot = lock.withLock { () -> (CVPixelBuffer, Shape, ScreenPose?)? in
-                guard sink != nil, let raw = rawFrame else { return nil }
-                return (raw.pixels, raw.shape, shown)
-            }
-            guard let (pixels, shape, pose) = snapshot else { return nil }
-            let upright = uprightCIImage(pixels: pixels, shape: shape, pose: pose, maxSideCap: 2670)
-            let ext = upright.extent.integral
-            guard ext.width >= 16, ext.height >= 16 else { return nil }
-            let clampedX = min(max(r.minX, 0), 1)
-            let clampedMaxX = min(max(r.maxX, clampedX + 0.02), 1)
-            let clampedY = min(max(r.minY, 0), 1)
-            let clampedMaxY = min(max(r.maxY, clampedY + 0.02), 1)
-            let px = ext.minX + clampedX * ext.width
-            let pw = max(16, (clampedMaxX - clampedX) * ext.width)
-            let ph = max(16, (clampedMaxY - clampedY) * ext.height)
-            // CIImage 坐标系原点在左下角，需将屏幕左上角纵轴翻转。
-            let py = ext.minY + (1.0 - clampedMaxY) * ext.height
-            let subRect = CGRect(x: px, y: py, width: pw, height: ph).integral.intersection(ext)
-            guard subRect.width >= 8, subRect.height >= 8 else { return nil }
-            return renderer.createCGImage(upright, from: subRect, format: .RGBA8, colorSpace: space)
-        }
-    }
-
     /// 按需惰性软渲染：仅在首帧握手、折叠屏姿态切换或 AI 实际读取 `latestFrame` 抓图时执行一次 CPU `CIContext` 转换，
     /// 避免待命或用户手动滑屏期间每秒 24 次空转软解全屏画面。
     private func materializeLatest(notifyChange: Bool) -> CGImage? {
@@ -443,7 +387,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var hasFrame: Bool { media?.hasFrame ?? false }
     var geometrySerial: UInt64 { media?.geometrySerial ?? 0 }
     var latestFrame: CGImage? { media?.latestFrame }
-    func highResRegion(normalizedRect: CGRect) -> CGImage? { media?.highResRegion(normalizedRect: normalizedRect) }
     var lastFrameAt: TimeInterval { media?.lastFrameAt ?? 0 }
     var lastAudioAt: TimeInterval { media?.lastAudioAt ?? 0 }
     var level: Float { media?.level ?? 0 }

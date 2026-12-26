@@ -35,6 +35,7 @@ import Foundation
     var onError: ((FlightFault?) -> Void)?
     var onHangup: (() -> Void)?
     var onTrouble: ((String) -> Void)?
+    var onRefreshTouch: (() async -> Void)?
 
     private var key = ""
     private var doubao: DoubaoConfig?
@@ -1293,7 +1294,6 @@ import Foundation
         var completedActions = [String]()
         var pendingWarnings = [String]()
         var pendingMissedTap: CGPoint? = nil
-        var pendingMissedTarget: String? = nil
         var closeoutReason: String? = nil
         var boostConsumedTurn = -1
         var boostActive = false
@@ -1325,7 +1325,6 @@ import Foundation
                 guardState.resetStuckForSteer()
                 pendingWarnings = []
                 pendingMissedTap = nil
-                pendingMissedTarget = nil
                 restarts = 0
             }
             if turn == 0 {
@@ -1363,7 +1362,6 @@ import Foundation
                 memo: workingMemo,
                 warnings: pendingWarnings,
                 missedTap: pendingMissedTap,
-                missedTarget: pendingMissedTarget,
                 chinese: chinese
             ) else {
                 missingFrames += 1
@@ -1560,7 +1558,7 @@ import Foundation
                 for outcome in outcomes {
                     loggedStepCount += 1
                     var logNote = outcome.note
-                    if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments) {
+                    if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments, toolName: outcome.step.name) {
                         workingMemo = (stepMemo, loggedStepCount)
                         logNote = logNote.isEmpty ? "记事：\(stepMemo)" : "\(logNote) · 记事：\(stepMemo)"
                     }
@@ -1657,7 +1655,6 @@ import Foundation
                 guardState.resetStuckForSteer()
                 pendingWarnings = []
                 pendingMissedTap = nil
-                pendingMissedTarget = nil
                 lastUnchanged = false
                 lastBouncedBack = false
                 _ = run.budget.assess(materialProgress: true)
@@ -1677,12 +1674,14 @@ import Foundation
                 stepReport = report
                 pendingWarnings = report.warnings
                 pendingMissedTap = report.missedTap
-                pendingMissedTarget = report.missedTap != nil ? primary.tapTarget : nil
                 budgetExtended = run.budget.assess(materialProgress: confirmedRecord || report.newViewport)
+                if guardState.unchangedCount >= 2 || guardState.sameSpotStaticTaps >= 2 {
+                    counters["touch-refreshed", default: 0] += 1
+                    await onRefreshTouch?()
+                }
             } else {
                 pendingWarnings = []
                 pendingMissedTap = nil
-                pendingMissedTarget = nil
             }
 
             var group: [[String: Any]] = [["role": "assistant", "content": said, "tool_calls": steps.map(\.toolCall)]]
@@ -1726,9 +1725,11 @@ import Foundation
 
                 loggedStepCount += 1
                 var logNote = outcome.note
-                if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments) {
+                if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments, toolName: outcome.step.name) {
                     workingMemo = (stepMemo, loggedStepCount)
-                    logNote = logNote.isEmpty ? "记事：\(stepMemo)" : "\(logNote) · 记事：\(stepMemo)"
+                    if outcome.step.name != "memo" {
+                        logNote = logNote.isEmpty ? "记事：\(stepMemo)" : "\(logNote) · 记事：\(stepMemo)"
+                    }
                 }
                 let baseDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                 let logStep = ExecutionLogStep(
@@ -1949,7 +1950,7 @@ import Foundation
         over: inout Bool,
         blockedScrollCheck: ((String?) -> String?)? = nil
     ) async -> Outcome {
-        let known = ["tap", "scroll", "type_text", "copy_text", "open_app", "open_url", "press", "drag", "long_press", "pinch", "wait", "wait_for_owner", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
+        let known = ["tap", "scroll", "type_text", "copy_text", "open_app", "open_url", "press", "drag", "long_press", "pinch", "wait", "memo", "wait_for_owner", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
         let thoughtNote = PhoneMove.thought(from: step.arguments)
         func outcome(_ ok: Bool, _ note: String = "", detail: String = "", bucket: String? = nil, replyText: String? = nil, tap: CGPoint? = nil, tapTarget: String? = nil, dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)? = nil, typed: String? = nil, opened: String? = nil, ownerDone: Bool = false) -> Outcome {
@@ -2022,6 +2023,12 @@ import Foundation
             let waitDetail = String(format: "等待加载 %.1fs", seconds)
             onStepNote?(stepLabel("等待加载"))
             patience = seconds; return outcome(true, detail: waitDetail)
+        case .noteOnly(let memoText):
+            onStepNote?(stepLabel("记录进度"))
+            let tip = setup.provider == .doubao
+                ? "已记入随身记事栏：\(memoText)（提示：memo 是 tap / open_app / scroll 等动作工具内的选填参数，下次请随动作工具一并传入，无需单独调用 memo）。请继续执行下一步操作。"
+                : "Noted."
+            return outcome(true, tip, detail: "记录进度")
         case .tap(let x, let y):
             #if DEBUG
             timings.append("tap \(step.arguments)")
@@ -2434,7 +2441,6 @@ import Foundation
         memo: (text: String, updatedStep: Int)? = nil,
         warnings: [String] = [],
         missedTap: CGPoint? = nil,
-        missedTarget: String? = nil,
         chinese: Bool = false
     ) async -> (message: [String: Any], rawImage: CGImage)? {
         guard let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) else { return nil }
@@ -2442,24 +2448,6 @@ import Foundation
         guard let photo = await Task.detached(priority: .userInitiated, operation: {
             ScreenPatch.photo(image, tall: side, mark: missedTap)
         }).value else { return nil }
-        var zoomAttachment: (label: String, jpeg: Data)? = nil
-        if chinese, let missedTap {
-            let frac = 0.26
-            let normRect = ScreenPatch.planZoomRect(centerX: missedTap.x, centerY: missedTap.y, fraction: frac)
-            let highResPatch = capture.highResRegion(normalizedRect: normRect)
-            let crop = await Task.detached(priority: .userInitiated) { () -> ScreenPatch.ZoomCropResult? in
-                if let highResPatch {
-                    return ScreenPatch.encodeZoomRegion(highResPatch, normalizedRect: normRect, missedTap: missedTap)
-                }
-                return ScreenPatch.zoomCrop(image, centerX: missedTap.x, centerY: missedTap.y, fraction: frac, missedTap: missedTap)
-            }.value
-            if let crop {
-                let mx = Int((missedTap.x * 1000).rounded()), my = Int((missedTap.y * 1000).rounded())
-                let targetNote = missedTarget.map { "（原目标：\($0)）" } ?? ""
-                let label = "【落点高清放大镜】上一步在 (\(mx), \(my))\(targetNote) 点击未生效（图中红圈处）。本特写已直接标出全屏 0~1000 坐标网格线与顶边/左边刻度数字（横轴范围 \(crop.minXPermille)~\(crop.maxXPermille)，纵轴范围 \(crop.minYPermille)~\(crop.maxYPermille)），请直接读取真实目标中心对应的全屏坐标数字修正："
-                zoomAttachment = (label, crop.data)
-            }
-        }
         shown = (image, view, (Double(photo.width), Double(photo.height)))
         counters["pictures", default: 0] += 1
         let unchanged = unchangedOverride ?? (step.map { changedAt < $0 } == true)
@@ -2479,7 +2467,7 @@ import Foundation
             if let missedTap {
                 let mx = Int((missedTap.x * 1000).rounded())
                 let my = Int((missedTap.y * 1000).rounded())
-                lines.append("【点偏标注】图中红圈是你上一步点击但画面无变化的位置 (\(mx), \(my))，请据此微调坐标或更换操作方式。")
+                lines.append("【点偏标注】图中红圈是你上一步点击但画面无变化的位置 (\(mx), \(my))：若红圈偏在目标控件外请微调一次；若红圈已在目标控件上仍无反应，请勿再点同一行，改用页面顶部搜索框或换其他入口。")
             } else if bouncedBack {
                 lines.append("【画面反馈】上一步操作后画面短暂滑动/回弹又恢复了原状（说明列表已到顶/底，或拖拽距离不够已回弹），请勿重复同一手势。")
             } else if unchanged {
@@ -2517,21 +2505,12 @@ import Foundation
             }
             parts.append(["type": "text", "text": caption])
             parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]])
-            if let zoomAttachment {
-                parts.append(["type": "text", "text": zoomAttachment.label])
-                parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + zoomAttachment.jpeg.base64EncodedString()]])
-            }
             content = parts
         } else {
-            var parts: [[String: Any]] = [
+            content = [
                 ["type": "text", "text": caption],
                 ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]],
             ]
-            if let zoomAttachment {
-                parts.append(["type": "text", "text": zoomAttachment.label])
-                parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + zoomAttachment.jpeg.base64EncodedString()]])
-            }
-            content = parts
         }
         return (["role": "user", "content": content], image)
     }
