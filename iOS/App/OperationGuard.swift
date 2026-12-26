@@ -198,9 +198,10 @@ struct OperationGuard: Sendable {
             }
         }
 
-        // 3. 点偏红圈与同位死区连点记录（不仅捕捉完全静止帧，也能揪出页面别处有动效但手指一直戳同一死区的情况）
+        // 3. 点偏红圈与同位死区连点/长按记录（不仅捕捉完全静止帧，也能揪出页面别处有横幅/动效但手指一直按在同一死区的情况）
+        let isPointPress = actionName == "tap" || actionName == "long_press"
         var repeatedDeadSpotTap = false
-        if actionName == "tap", toolSucceeded, let tapPoint {
+        if isPointPress, toolSucceeded, let tapPoint {
             if !screenChanged || tapSiteStatic {
                 if let prev = lastStaticTapPoint, hypot(tapPoint.x - prev.x, tapPoint.y - prev.y) <= 0.048 {
                     sameSpotStaticTaps += 1
@@ -220,9 +221,10 @@ struct OperationGuard: Sendable {
             lastStaticTapPoint = nil
         }
 
-        if actionName == "tap", toolSucceeded, (!screenChanged || repeatedDeadSpotTap), let tapPoint {
+        if isPointPress, toolSucceeded, (!screenChanged || repeatedDeadSpotTap), let tapPoint {
             lastMissedTap = tapPoint
             report.missedTap = tapPoint
+            let pressWord = actionName == "long_press" ? "长按" : "点击"
             if keyboardLikelyVisible, tapPoint.y >= 0.50 {
                 report.warnings.append(
                     "刚完成文字输入，屏幕下半部可能受软键盘遮挡。若需提交请调用 press(button=\"return\") 或点键盘右下角确认键；若需浏览下方列表，请传入上半屏坐标 scroll(direction=\"down\", amount=\"half\", x=500, y=300) 滑动列表收起键盘。"
@@ -232,7 +234,7 @@ struct OperationGuard: Sendable {
                 triggerBoost()
                 if sameSpotStaticTaps >= Self.sameSpotTapStop {
                     shouldCloseout = true
-                    closeoutReason = "在同一无效坐标反复连续点击无响应"
+                    closeoutReason = "在同一无效坐标反复连续\(pressWord)无响应"
                     report.shouldCloseout = true
                     report.closeoutReason = closeoutReason
                     return report
@@ -240,7 +242,7 @@ struct OperationGuard: Sendable {
                     let mx = Int((tapPoint.x * 1000).rounded())
                     let my = Int((tapPoint.y * 1000).rounded())
                     report.warnings.append(
-                        "已连续 \(sameSpotStaticTaps) 次点击 (\(mx), \(my)) 附近，但该落点周围画面毫无变化（其他区域的微动来自计时器或背景动效）。请参考图中红圈调整落点，或改用返回、点击弹窗外侧等方式推进。"
+                        "已连续 \(sameSpotStaticTaps) 次\(pressWord) (\(mx), \(my)) 附近，但该落点周围画面毫无变化（其他区域的微动来自通知横幅、计时器或背景动效）。请参考图中红圈调整落点，或换用其他操作方式推进。"
                     )
                 }
             }

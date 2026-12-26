@@ -900,6 +900,20 @@ pub unsafe extern "C" fn rr_device_tap(device: *mut RRDevice, x: f64, y: f64) ->
 /// # Safety
 /// `device` came from rr_device_open and wasn't closed.
 #[no_mangle]
+pub unsafe extern "C" fn rr_device_hold(device: *mut RRDevice, x: f64, y: f64, duration_ms: u32) -> *mut c_char {
+    let input = on_screen(&[x, y]).and_then(|()| {
+        if (200..=5000).contains(&duration_ms) {
+            Ok(Input::Touch(hold_steps(unit(x), unit(y), (duration_ms / 16).max(2), 16)))
+        } else {
+            Err("duration must be 200...5000 ms".into())
+        }
+    });
+    unsafe { run(device, input) }
+}
+
+/// # Safety
+/// `device` came from rr_device_open and wasn't closed.
+#[no_mangle]
 pub unsafe extern "C" fn rr_device_swipe(device: *mut RRDevice, x1: f64, y1: f64, x2: f64, y2: f64, duration_ms: u32) -> *mut c_char {
     let input = on_screen(&[x1, y1, x2, y2]).and_then(|()| {
         if (50..=5000).contains(&duration_ms) { Ok(Input::Touch(drag_steps((unit(x1), unit(y1)), (unit(x2), unit(y2)), (duration_ms / 16).max(2), 16))) }
@@ -1460,6 +1474,23 @@ fn tap_steps(x: u16, y: u16) -> Vec<Touch> {
 
 const TAP_HOLD: u64 = 20;
 
+/// A stationary press-and-hold: down at (x, y), kept alive every `every` ms with a 1-LSB
+/// (1/65535 screen ≈ 0.02 pt, far below UIKit's 10 pt allowableMovement) capacitive micro-breath
+/// so IOHIDFamily never drops stationary reports or expires the virtual contact mid-hold, then
+/// lifted cleanly in a single Up frame with no extra trailing Down pulse.
+fn hold_steps(x: u16, y: u16, samples: u32, every: u64) -> Vec<Touch> {
+    let samples = samples.max(2);
+    let nudge = if x < u16::MAX { x + 1 } else { x - 1 };
+    let mut steps = Vec::with_capacity(samples as usize * 2 + 1);
+    for i in 0..samples {
+        let px = if i % 2 == 1 { nudge } else { x };
+        steps.push(Touch::At(finger(true, px, y)));
+        steps.push(Touch::Wait(every));
+    }
+    steps.push(Touch::At(finger(false, x, y)));
+    steps
+}
+
 /// A drag: down at the start, on along the line a sample every `every` ms (slow enough to read
 /// as a drag, not a tap), down at the end, up.
 fn drag_steps(from: (u16, u16), to: (u16, u16), samples: u32, every: u64) -> Vec<Touch> {
@@ -1491,7 +1522,7 @@ fn drag_steps(from: (u16, u16), to: (u16, u16), samples: u32, every: u64) -> Vec
         }
     }
     steps.push(Touch::At(finger(true, to.0, to.1)));
-    if scroll {steps.push(Touch::Wait(50));}
+    steps.push(Touch::Wait(if scroll { 50 } else { every }));
     steps.push(Touch::At(finger(false, to.0, to.1)));
     steps
 }
@@ -1538,6 +1569,7 @@ fn pinch_steps(pinch: &Pinch, (w, h): (f64, f64)) -> Result<Vec<Touch>, String> 
         if i > 0 { steps.push(Touch::Wait(16)); }
         steps.push(Touch::At(last.clone()));
     }
+    steps.push(Touch::Wait(16));
     steps.push(Touch::At(lifted(&last)));
     Ok(steps)
 }
@@ -2746,8 +2778,18 @@ mod tests {
             one(TOUCHSCREEN_STATE_CONTACT, 0, 100), one(TOUCHSCREEN_STATE_CONTACT, 25, 75), one(TOUCHSCREEN_STATE_CONTACT, 50, 50),
             one(TOUCHSCREEN_STATE_CONTACT, 75, 25), one(TOUCHSCREEN_STATE_CONTACT, 100, 0), one(TOUCHSCREEN_STATE_RELEASE, 100, 0),
         ]);
-        assert_eq!(drag.iter().filter(|s| matches!(s, Touch::Wait(16))).count(), 4);
-        assert_eq!(drag_steps((5, 5), (9, 9), 0, 16).len(), 4);   // never no samples
+        assert_eq!(drag.iter().filter(|s| matches!(s, Touch::Wait(16))).count(), 5);
+        assert_eq!(drag_steps((5, 5), (9, 9), 0, 16).len(), 5);   // never no samples
+
+        let hold = hold_steps(30000, 40000, 50, 16);
+        assert_eq!(hold.len(), 101); // 50 * (Down + Wait(16)) + 1 final Up (zero trailing Down spike)
+        assert!(matches!(hold[hold.len() - 2], Touch::Wait(16)));
+        assert_eq!(hold.last(), Some(&Touch::At(finger(false, 30000, 40000))));
+        let hold_contacts: Vec<_> = hold.iter().filter_map(|s| if let Touch::At(c) = s { Some(c[0]) } else { None }).collect();
+        assert_eq!(hold_contacts.len(), 51);
+        assert!(hold_contacts[..50].iter().all(|c| c.touching && c.x.abs_diff(30000) <= 1 && c.y == 40000));
+        assert!(hold_contacts[..50].windows(2).all(|w| w[0].x != w[1].x), "every frame alternates 1-LSB micro-breath");
+        assert!(!hold_contacts[50].touching);
     }
 
     #[test]
@@ -2765,7 +2807,8 @@ mod tests {
             assert!(matches!(steps[steps.len()-2],Touch::Wait(50)));
         }
         let horizontal = drag_steps((30000,1000),(2000,1000),16,16);
-        assert_eq!(horizontal.len(),34);
+        assert_eq!(horizontal.len(),35);
+        assert!(matches!(horizontal[horizontal.len()-2], Touch::Wait(16)));
     }
 
     /// Each frame's two fingers, in pixels of a screen `size`.
@@ -2795,8 +2838,9 @@ mod tests {
             for f in &all {
                 assert!(((f[0].1 + f[1].1) / 2.0 - 0.5 * 1179.0).abs() < 1.0 && ((f[0].2 + f[1].2) / 2.0 - 0.4 * 2556.0).abs() < 1.0, "the centre stays");
             }
-            // A frame every 16 ms, both down until the last, which lifts both where they were.
-            assert_eq!(steps.iter().filter(|s| matches!(s, Touch::Wait(16))).count(), 31);
+            // A frame every 16 ms, plus 16 ms rest before final lift, both down until the last, which lifts both where they were.
+            assert_eq!(steps.iter().filter(|s| matches!(s, Touch::Wait(16))).count(), 32);
+            assert!(matches!(steps[steps.len() - 2], Touch::Wait(16)));
             assert!(all[..all.len() - 1].iter().all(|f| f[0].0 && f[1].0));
             let last = all.last().unwrap();
             assert!(!last[0].0 && !last[1].0 && (last[0].1, last[1].1) == (end[0].1, end[1].1));

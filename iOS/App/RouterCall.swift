@@ -1373,7 +1373,7 @@ import Foundation
             }
             let asked = now
             var steps = [Step](), outcomes = [Outcome](), text = "", first = 0.0
-            var moved = 0.0, jumped = false, patience = 0.0, over = false
+            var moved = 0.0, finishedMoveAt = 0.0, jumped = false, patience = 0.0, over = false
             var alreadyActed = false, confirmedRecord = false
             func act(_ index: Int) async -> Bool {
                 guard !steps[index].done else { return true }
@@ -1395,7 +1395,7 @@ import Foundation
                 alreadyActed = true
                 let change = run.record(step)
                 confirmedRecord = confirmedRecord || change.confirmed > 0
-                var result = await carryOut(step, words: activeGoal, alreadyTalked: talked, first: index == 0, moved: &moved, jumped: &jumped, patience: &patience, over: &over)
+                var result = await carryOut(step, words: activeGoal, alreadyTalked: talked, first: index == 0, moved: &moved, finishedMoveAt: &finishedMoveAt, jumped: &jumped, patience: &patience, over: &over)
                 guard !Task.isCancelled else { return false }
                 if let book = run.book, !book.items.isEmpty || change.invalid > 0 || run.pending {
                     result.note += "\n\(book.totals.text)；跳过 \(change.skipped)，格式错误 \(change.invalid)。"
@@ -1570,10 +1570,11 @@ import Foundation
 
             if moved > 0 {
                 onStep?(outcomes.allSatisfy(\.ok) ? .success : .failed)
+                let postRelease = max(moved, finishedMoveAt)
                 if chinese {
-                    await settle(since: moved, least: jumped ? 0.45 : 0.24, most: jumped ? 2.4 : 1.5, rest: jumped ? 0.26 : 0.22)
+                    await settle(since: postRelease, began: moved, least: jumped ? 0.45 : 0.24, most: jumped ? 2.4 : 1.5, rest: jumped ? 0.26 : 0.22)
                 } else {
-                    await settle(since: moved, least: jumped ? 0.3 : 0.12, most: jumped ? 2.2 : 1.2)
+                    await settle(since: postRelease, began: moved, least: jumped ? 0.3 : 0.12, most: jumped ? 2.2 : 1.2)
                 }
             }
             if patience > 0 { await change(within: patience) }
@@ -1894,7 +1895,7 @@ import Foundation
         onAnswer?(String(words.prefix(2048)))
     }
 
-    private func carryOut(_ step: Step, words: String, alreadyTalked: Bool = false, first: Bool, moved: inout Double, jumped: inout Bool, patience: inout Double, over: inout Bool) async -> Outcome {
+    private func carryOut(_ step: Step, words: String, alreadyTalked: Bool = false, first: Bool, moved: inout Double, finishedMoveAt: inout Double, jumped: inout Bool, patience: inout Double, over: inout Bool) async -> Outcome {
         let known = ["tap", "scroll", "type_text", "copy_text", "open_app", "open_url", "press", "drag", "long_press", "pinch", "wait", "wait_for_owner", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
         let thoughtNote = PhoneMove.thought(from: step.arguments)
@@ -1983,11 +1984,13 @@ import Foundation
                 return outcome(false, blocked, detail: tapDetail)
             }
             if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why, detail: tapDetail) }
-            moved = now
+            if moved == 0 { moved = now }
             let tapPoint = CGPoint(x: x, y: y)
             let tapBucket = OperationGuard.geometricBucket(actionName: "tap", tapPoint: tapPoint)
             let cleanTarget = targetTag.isEmpty ? nil : targetTag
-            return await deliver([.tap(x, y)]) ? outcome(true, detail: tapDetail, bucket: tapBucket, tap: tapPoint, tapTarget: cleanTarget) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.", detail: tapDetail, bucket: tapBucket, tapTarget: cleanTarget)
+            let deliveredTap = await deliver([.tap(x, y)])
+            finishedMoveAt = now
+            return deliveredTap ? outcome(true, detail: tapDetail, bucket: tapBucket, tap: tapPoint, tapTarget: cleanTarget) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.", detail: tapDetail, bucket: tapBucket, tapTarget: cleanTarget)
         case .taps(let points):
             let foldsFlag = capture?.pose?.folds == true
             let picSize = shown?.size ?? (1000, 1000)
@@ -2021,11 +2024,13 @@ import Foundation
                         : (index == 0 ? why : "Only the first \(index) taps were done. " + why)
                     return outcome(false, note, detail: tapsDetail, bucket: "taps:chain")
                 }
-                moved = now
+                if moved == 0 { moved = now }
                 guard await deliver([.tap(point.x, point.y)]) else {
+                    finishedMoveAt = now
                     let note = setup.provider == .doubao ? "仅完成了前 \(index) 次点击。" : "Only the first \(index) taps arrived."
                     return outcome(false, note, detail: tapsDetail, bucket: "taps:chain")
                 }
+                finishedMoveAt = now
             }
             return outcome(true, detail: tapsDetail, bucket: "taps:chain", tap: points.last)
         case .gestures(let gestures):
@@ -2100,6 +2105,16 @@ import Foundation
                     let lpBase = String(format: "长按 %.0f,%.0f (%.1fs)", lx * 1000, ly * 1000, lt)
                     actionDetail = targetTag.isEmpty ? lpBase : "\(lpBase) [\(targetTag)]"
                     onStepNote?(stepLabel(lpBase))
+                    if let blocked = OperationGuard.systemOverlayBlockReason(
+                        x: lx, y: ly, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
+                    ) {
+                        counters["overlay-blocked", default: 0] += 1
+                        return outcome(false, blocked, detail: actionDetail)
+                    }
+                    if let why = outdated(lx, ly, first: first) {
+                        counters["moved", default: 0] += 1
+                        return outcome(false, why, detail: actionDetail)
+                    }
                 } else {
                     actionDetail = "长按"
                     onStepNote?(stepLabel("长按"))
@@ -2140,13 +2155,19 @@ import Foundation
             }
             var gestureBucket: String? = nil
             var gestureLine: (x1: Double, y1: Double, x2: Double, y2: Double)? = nil
+            var gesturePoint: CGPoint? = nil
+            var gestureTarget: String? = nil
             if let g = gestures.first {
                 switch g {
                 case let .drag(x1, y1, x2, y2, _):
                     gestureLine = (x1, y1, x2, y2)
                     gestureBucket = OperationGuard.geometricBucket(actionName: step.name, dragLine: (x1, y1, x2, y2))
                 case let .longPress(lx, ly, _):
-                    gestureBucket = OperationGuard.geometricBucket(actionName: step.name, tapPoint: CGPoint(x: lx, y: ly))
+                    let pt = CGPoint(x: lx, y: ly)
+                    gesturePoint = pt
+                    let rawTarget = (parsedArgs?["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    gestureTarget = rawTarget.isEmpty ? nil : rawTarget
+                    gestureBucket = OperationGuard.geometricBucket(actionName: step.name, tapPoint: pt)
                 default:
                     if step.name == "press" {
                         let btn = (parsedArgs?["button"] as? String ?? "").lowercased()
@@ -2155,8 +2176,15 @@ import Foundation
                 }
             }
             if gestures.contains(where: \.navigation) || pasted { jumped = true }
-            let ok = await deliver(gestures) { at = $0 }
-            if !copied { moved = at }
+            var firstDispatch = 0.0
+            let ok = await deliver(gestures) {
+                if firstDispatch == 0 { firstDispatch = $0 }
+                at = $0
+            }
+            if !copied {
+                if moved == 0 { moved = firstDispatch > 0 ? firstDispatch : at }
+                finishedMoveAt = now
+            }
             if pasted {
                 counters[ok ? "paste-ok" : "paste-fail", default: 0] += 1
             }
@@ -2175,9 +2203,9 @@ import Foundation
                     } else {
                         failMsg = "手势未能送达屏幕。"
                     }
-                    return outcome(false, failMsg, detail: actionDetail, bucket: gestureBucket, dragLine: gestureLine)
+                    return outcome(false, failMsg, detail: actionDetail, bucket: gestureBucket, tap: gesturePoint, tapTarget: gestureTarget, dragLine: gestureLine)
                 }
-                return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : (step.name == "open_url" ? "Couldn't open that URL directly. Try opening the browser." : "It didn't arrive."), detail: actionDetail, bucket: gestureBucket, dragLine: gestureLine)
+                return outcome(false, step.name == "open_app" ? "No app opened under that name. Try search." : (step.name == "open_url" ? "Couldn't open that URL directly. Try opening the browser." : "It didn't arrive."), detail: actionDetail, bucket: gestureBucket, tap: gesturePoint, tapTarget: gestureTarget, dragLine: gestureLine)
             }
             if locking {
                 let lockMsg = setup.provider == .doubao ? "已为你锁屏。" : "Locked the screen."
@@ -2195,7 +2223,7 @@ import Foundation
                     : "Pasted. Look at the new screen first: if an '允许粘贴' / 'Allow Paste' dialog appeared, tap the '允许粘贴' / 'Allow Paste' button; then verify the text appeared in the field before pressing Return or tapping Send."
                 return outcome(true, note, detail: actionDetail, bucket: gestureBucket, dragLine: gestureLine, typed: typedArg)
             }
-            return outcome(true, detail: actionDetail, bucket: gestureBucket, dragLine: gestureLine, typed: step.name == "type_text" ? typedArg : nil, opened: step.name == "open_app" ? openedArg : nil)
+            return outcome(true, detail: actionDetail, bucket: gestureBucket, tap: gesturePoint, tapTarget: gestureTarget, dragLine: gestureLine, typed: step.name == "type_text" ? typedArg : nil, opened: step.name == "open_app" ? openedArg : nil)
         }
     }
 
@@ -2311,15 +2339,18 @@ import Foundation
             seen = next
         }
     }
-    private func settle(since: Double, least: Double, most: Double, rest: Double = 0.12) async {
+    private func settle(since: Double, began: Double? = nil, least: Double, most: Double, rest: Double = 0.12) async {
+        let origin = began ?? since
         while active, !Task.isCancelled {
             if !pendingSteers.isEmpty { return }
             let spent = now - since
             if spent >= most * slack { return }
-            // A frame from before the step says nothing about after it.
-            let still = now - changedAt >= rest && seenAt > since
+            // A frame from before the step began says nothing about after it.
+            let frameArrived = seenAt > origin
+            let still = now - changedAt >= rest && frameArrived
+            let observedChange = changedAt >= since || (changedAt >= origin && spent >= least + 0.04)
             // Nothing moved at all: it may only be slow to start.
-            if spent >= least, still, changedAt >= since || spent >= least + 0.25 { return }
+            if spent >= least, still, observedChange || spent >= least + 0.25 { return }
             try? await Task.sleep(for: .milliseconds(12))
         }
     }

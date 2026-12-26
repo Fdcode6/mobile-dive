@@ -105,8 +105,8 @@ enum ScreenPatch {
         let effective: Bool
         if major || cells >= 24 {
             effective = true
-        } else if actionName == "tap", let delta = localDelta {
-            // 既能捕捉仅占 2~4 格的小复选框/小开关勾选（delta >= 3.5），又能拦截全局微噪 + 落点死区（cells < 8 && delta < 3.5）
+        } else if (actionName == "tap" || actionName == "long_press"), let delta = localDelta {
+            // 既能捕捉仅占 2~4 格的小复选框/小开关勾选或局部弹出气泡（delta >= 3.5），又能拦截全局微噪 + 落点死区（cells < 8 && delta < 3.5）
             effective = delta >= 3.5 || cells >= 8
         } else {
             effective = cells >= 8

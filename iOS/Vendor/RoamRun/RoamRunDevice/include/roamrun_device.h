@@ -105,6 +105,9 @@ uint8_t rr_device_way(RRDevice *device);
 /** One tap at (x, y): whatever is there gets pressed. */
 char *rr_device_tap(RRDevice *device, double x, double y);
 
+/** Press and hold at (x, y) over duration_ms (200...5000), then lift cleanly without a trailing down pulse. */
+char *rr_device_hold(RRDevice *device, double x, double y, uint32_t duration_ms);
+
 /** A finger down at (x1, y1), moved to (x2, y2) over duration_ms (50...5000), and lifted. */
 char *rr_device_swipe(RRDevice *device, double x1, double y1, double x2, double y2,
                       uint32_t duration_ms);

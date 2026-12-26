@@ -76,6 +76,7 @@ impl Device {
     pub fn info(&self) -> String { take(unsafe { rr_device_info(self.0) }) }
     pub fn screen(&self) -> String { take(unsafe { rr_device_screen(self.0) }) }
     pub fn tap(&self, x: f64, y: f64) -> String { take(unsafe { rr_device_tap(self.0, x, y) }) }
+    pub fn hold(&self, x: f64, y: f64, ms: u32) -> String { take(unsafe { rr_device_hold(self.0, x, y, ms) }) }
     pub fn swipe(&self, from: (f64, f64), to: (f64, f64), ms: u32) -> String {
         take(unsafe { rr_device_swipe(self.0, from.0, from.1, to.0, to.1, ms) })
     }

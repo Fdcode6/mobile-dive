@@ -10,6 +10,7 @@ void rr_device_bare_inputs(RRDevice *,bool);
 void rr_device_stop_at(RRDevice *, const uint8_t *);
 void rr_flag_raise(uint8_t *);
 char *rr_device_tap(RRDevice *,double,double);
+char *rr_device_hold(RRDevice *,double,double,uint32_t);
 void rr_string_free(char *);
 #include "Context.h"
 #include "SoloAudio.h"

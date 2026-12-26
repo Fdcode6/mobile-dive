@@ -2104,6 +2104,38 @@ enum RouterVault { static func read() -> String? { nil } }
             "real navigation stack pops to visited states never trigger gallery warning"
         )
 
+        // 50. long_press dead-spot red-circle & banner-noise guard parity with tap
+        var lpGuard = OperationGuard()
+        let baseChat = [UInt8](repeating: 40, count: 64)
+        var bannerNoise1 = baseChat; bannerNoise1[0] = 200; bannerNoise1[1] = 200
+        var bannerNoise2 = baseChat; bannerNoise2[2] = 220; bannerNoise2[3] = 220
+        lpGuard.observeInitialScreen(baseChat)
+        let lp1 = lpGuard.recordStep(
+            actionName: "long_press",
+            actionBucket: "long_press:1x2",
+            tapPoint: CGPoint(x: 0.610, y: 0.605),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: bannerNoise1
+        )
+        precondition(lp1.warnings.isEmpty && lpGuard.sameSpotStaticTaps == 1, "1st static long_press records spot without premature warning")
+        let lp2 = lpGuard.recordStep(
+            actionName: "long_press",
+            actionBucket: "long_press:1x2",
+            tapPoint: CGPoint(x: 0.605, y: 0.618),
+            tapSiteStatic: true,
+            toolSucceeded: true,
+            screenChanged: true,
+            afterOutline: bannerNoise2
+        )
+        precondition(
+            lpGuard.sameSpotStaticTaps == 2
+                && lp2.missedTap != nil
+                && lp2.warnings.contains(where: { $0.contains("连续 2 次长按") }),
+            "2nd static long_press despite banner noise marks missedTap and warns immediately: \(lp2.warnings)"
+        )
+
         print("Passed SSE winner isolation, retry limits, silence watchdog, ScreenOCR snap & batch keypad snap, proportional 1024/512 scaling, CallControl instant-idle sync, open_url, lock guard, wait_for_owner, copy_text, keyboard guard, scroll-reversal guard, dual-scale pixel diff, explicit commit tail, PhotoLibraryContext and deterministic KV cache")
     }
 }

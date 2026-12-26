@@ -260,7 +260,7 @@ final class FlightDriver:@unchecked Sendable {
             case let .longPress(x,y,t):
                 if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let at=spot(CGPoint(x:x,y:y))
-                p=rr_device_swipe(d,at.x,at.y,at.x,at.y,UInt32(t*1000))
+                p=rr_device_hold(d,at.x,at.y,UInt32(t*1000))
             case let .pinch(x,y,scale,degrees,t):
                 if !hasLivePose {refreshPoseSync(device:d,budget:1200)}
                 let at=spot(CGPoint(x:x,y:y))
