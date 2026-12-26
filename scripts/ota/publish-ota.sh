@@ -384,6 +384,27 @@ done
 remote_len="$(curl -sI "$ipa_url" | awk 'BEGIN{IGNORECASE=1}/^content-length:/{gsub(/\r/,"",$2); print $2; exit}')"
 [[ "${remote_len}" == "${ipa_size}" ]] || fail "公网 IPA 大小不匹配（本地 ${ipa_size} vs 远端 ${remote_len}）"
 
+# 8. 公网验收全部通过后，回收当次中间构建缓存并仅保留最近 2 版历史归档
+rm -rf "$derived_data" "$validation_dir"
+python3 - "$repo_root/.ota-build" "$build_root" <<'PY'
+import shutil, sys
+from pathlib import Path
+
+ota_root = Path(sys.argv[1])
+current_dir = Path(sys.argv[2]).resolve()
+candidates = [
+    p for p in ota_root.iterdir()
+    if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+]
+candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+kept = 0
+for p in candidates:
+    if p.resolve() == current_dir or kept < 2:
+        kept += 1
+        continue
+    shutil.rmtree(p, ignore_errors=True)
+PY
+
 cat <<EOF
 
 ========================================
