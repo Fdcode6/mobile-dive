@@ -1227,6 +1227,7 @@ import Foundation
         var loggedStepCount = 0
         var lastSpokenReply = ""
         var activeGoal = words
+        var workingMemo: (text: String, updatedStep: Int)? = nil
 
         func commitTaskSummary(_ summaryReply: String) {
             guard kept, !ignored, !historyCommitted else { return }
@@ -1234,9 +1235,12 @@ import Foundation
             let userLine = chinese ? "上一轮机主指令：\(activeGoal)" : "The owner says: \(activeGoal)"
             let stepTag = (chinese && loggedStepCount > 0) ? "（共执行 \(loggedStepCount) 步）" : ""
             let cleanReply = summaryReply.trimmingCharacters(in: .whitespacesAndNewlines)
-            let asstLine = cleanReply.isEmpty
+            var asstLine = cleanReply.isEmpty
                 ? (chinese ? "\(stepTag)已完成该轮操作。" : "Done.")
                 : "\(stepTag)\(cleanReply)"
+            if chinese, let memoText = workingMemo?.text, !memoText.isEmpty, !cleanReply.contains(memoText) {
+                asstLine += "（随身记事：\(memoText)）"
+            }
             history.append(["role": "user", "content": userLine])
             history.append(["role": "assistant", "content": asstLine])
             if history.count > 24 { trim() }
@@ -1290,8 +1294,6 @@ import Foundation
         var pendingWarnings = [String]()
         var pendingMissedTap: CGPoint? = nil
         var pendingMissedTarget: String? = nil
-        var pendingZoomRequest: (x: Double, y: Double, region: String)? = nil
-        var lastZoomSpot: CGPoint? = nil
         var closeoutReason: String? = nil
         var boostConsumedTurn = -1
         var boostActive = false
@@ -1324,8 +1326,6 @@ import Foundation
                 pendingWarnings = []
                 pendingMissedTap = nil
                 pendingMissedTarget = nil
-                pendingZoomRequest = nil
-                lastZoomSpot = nil
                 restarts = 0
             }
             if turn == 0 {
@@ -1350,7 +1350,6 @@ import Foundation
                 boostConsumedTurn = turn
                 boostActive = guardState.consumeBoost()
             }
-            let currentZoom = pendingZoomRequest
             guard let snap = await picture(
                 after: actedAt,
                 unchangedOverride: actedAt != nil ? lastUnchanged : nil,
@@ -1361,10 +1360,10 @@ import Foundation
                 unchangedCount: guardState.unchangedCount,
                 notebook: run.book,
                 goal: activeGoal,
+                memo: workingMemo,
                 warnings: pendingWarnings,
                 missedTap: pendingMissedTap,
                 missedTarget: pendingMissedTarget,
-                zoomRequest: currentZoom,
                 chinese: chinese
             ) else {
                 missingFrames += 1
@@ -1373,7 +1372,6 @@ import Foundation
                 continue
             }
             missingFrames = 0
-            pendingZoomRequest = nil
             let pictureMessage = snap.message
             let beforeImage = snap.rawImage
             let beforeFolds = capture?.pose?.folds == true
@@ -1398,8 +1396,8 @@ import Foundation
                 guard await gate.wait(), active, !Task.isCancelled else { return false }
                 keep()
                 let step = steps[index]
-                if over || !pendingSteers.isEmpty || outcomes.contains(where: { !$0.ok || $0.step.name == "confirm" || $0.step.name == "wait_for_owner" || $0.step.name == "zoom_in" }) || jumped {
-                    outcomes.append(Outcome(step: step, ok: false, note: chinese ? "暂未执行，请先查看最新屏幕或放大特写画面。" : "Not done yet. Look at the new screen first."))
+                if over || !pendingSteers.isEmpty || outcomes.contains(where: { !$0.ok || $0.step.name == "confirm" || $0.step.name == "wait_for_owner" }) || jumped {
+                    outcomes.append(Outcome(step: step, ok: false, note: chinese ? "暂未执行，请先查看最新屏幕画面。" : "Not done yet. Look at the new screen first."))
                     return true
                 }
                 if chinese, step.name == "reply", moved > 0 {
@@ -1409,9 +1407,6 @@ import Foundation
                 alreadyActed = true
                 let change = run.record(step)
                 confirmedRecord = confirmedRecord || change.confirmed > 0
-                if step.name != "zoom_in" {
-                    lastZoomSpot = nil
-                }
                 var result = await carryOut(
                     step,
                     words: activeGoal,
@@ -1422,13 +1417,7 @@ import Foundation
                     jumped: &jumped,
                     patience: &patience,
                     over: &over,
-                    blockedScrollCheck: { bucket in guardState.blockedScrollReason(bucket: bucket, currentOutline: beforeOutline) },
-                    onZoom: { zx, zy, region in
-                        let repeated = lastZoomSpot.map { hypot($0.x - zx, $0.y - zy) < 0.08 } ?? false
-                        lastZoomSpot = CGPoint(x: zx, y: zy)
-                        pendingZoomRequest = (zx, zy, region)
-                        return repeated ? "刚才已放大过该区域，请直接查看下方高清放大特写并执行下一步操作，无需重复调用 zoom_in。" : nil
-                    }
+                    blockedScrollCheck: { bucket in guardState.blockedScrollReason(bucket: bucket, currentOutline: beforeOutline) }
                 )
                 guard !Task.isCancelled else { return false }
                 if let book = run.book, !book.items.isEmpty || change.invalid > 0 || run.pending {
@@ -1570,6 +1559,11 @@ import Foundation
             if over && (moved == 0 || denied || suspendedOwnerWait || lockedScreen) {
                 for outcome in outcomes {
                     loggedStepCount += 1
+                    var logNote = outcome.note
+                    if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments) {
+                        workingMemo = (stepMemo, loggedStepCount)
+                        logNote = logNote.isEmpty ? "记事：\(stepMemo)" : "\(logNote) · 记事：\(stepMemo)"
+                    }
                     let baseDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                     let logStep = ExecutionLogStep(
                         index: loggedStepCount,
@@ -1577,7 +1571,7 @@ import Foundation
                         detail: "\(logModelPrefix)\(baseDetail)",
                         thought: outcome.thought,
                         ok: outcome.ok,
-                        toolNote: outcome.note.isEmpty ? nil : outcome.note,
+                        toolNote: logNote.isEmpty ? nil : logNote,
                         boosted: boostActive
                     )
                     if let logRunID {
@@ -1731,6 +1725,11 @@ import Foundation
                 }
 
                 loggedStepCount += 1
+                var logNote = outcome.note
+                if chinese, let stepMemo = PhoneMove.memo(from: outcome.step.arguments) {
+                    workingMemo = (stepMemo, loggedStepCount)
+                    logNote = logNote.isEmpty ? "记事：\(stepMemo)" : "\(logNote) · 记事：\(stepMemo)"
+                }
                 let baseDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                 let logStep = ExecutionLogStep(
                     index: loggedStepCount,
@@ -1738,7 +1737,7 @@ import Foundation
                     detail: "\(logModelPrefix)\(baseDetail)",
                     thought: outcome.thought,
                     ok: outcome.ok,
-                    toolNote: outcome.note.isEmpty ? nil : outcome.note,
+                    toolNote: logNote.isEmpty ? nil : logNote,
                     screenChanged: (isScreenStep && outcome.ok) ? netScreenChanged : nil,
                     boosted: boostActive
                 )
@@ -1749,7 +1748,7 @@ import Foundation
                     primaryLogStepID = logStep.id
                 }
                 group.append(["role": "tool", "tool_call_id": outcome.step.id, "content": toolFeedback])
-                if chinese, outcome.ok, (isScreenStep || outcome.step.name == "wait" || outcome.step.name == "zoom_in") {
+                if chinese, outcome.ok, (isScreenStep || outcome.step.name == "wait") {
                     let summaryDetail = outcome.actionDetail.isEmpty ? outcome.step.name : outcome.actionDetail
                     let tag: String
                     if isScreenStep {
@@ -1760,8 +1759,6 @@ import Foundation
                         } else {
                             tag = "已生效"
                         }
-                    } else if outcome.step.name == "zoom_in" {
-                        tag = "已放大"
                     } else {
                         tag = "已等待"
                     }
@@ -1834,6 +1831,7 @@ import Foundation
             chinese: chinese,
             taskMessages: (restored == nil ? history : []) + taskMessages,
             completedActions: completedActions,
+            memo: workingMemo?.text,
             boostThinking: guardState.boostLatched,
             run: run
         )
@@ -1847,12 +1845,16 @@ import Foundation
         chinese: Bool,
         taskMessages: [[String: Any]],
         completedActions: [String] = [],
+        memo: String? = nil,
         boostThinking: Bool = false,
         run: TaskRun
     ) async -> String {
         onStepNote?("正在整理已有结果…")
         let fallback = chinese ? "本轮任务暂未完全完成（\(reason)），已停止继续操作。" : "Stopped after reaching the limit (\(reason))."
         var contextBlocks = [String]()
+        if chinese, let memo, !memo.isEmpty {
+            contextBlocks.append("【随身记事栏】\(memo)")
+        }
         if let bookSummary = run.book?.summary, !bookSummary.isEmpty {
             contextBlocks.append(bookSummary)
         }
@@ -1918,17 +1920,19 @@ import Foundation
 
     private func tell(_ words: String) {
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isQuestion = PhoneMove.isClarifyingQuestion(trimmed)
         if setup.provider == .doubao, SpeechChoice.aloud, !trimmed.isEmpty, !VoicePacks.hasBundledClip(matching: trimmed) {
             activeRun?.addTTS(VolcPricing.ttsCharacters(trimmed))
         }
-        line.said(words, question: trimmed.hasSuffix("?") || trimmed.hasSuffix("？"))
+        line.said(words, question: isQuestion)
         if SpeechChoice.aloud { noteSpoken(words) }
-        // 推荐模式下，每次 AI 汇报完后自动开启 12 秒连续追问窗（扣除本次播报预计时长，保证听完后有完整 12 秒可追问）。
-        if VoiceTriggerChoice.mode == .wakeFollowUp {
+        // 连续追问模式下常规汇报开启 12 秒追问窗；若 AI 主动反问确认（带问号或“请问…”），即使处于单次严格唤醒模式也开启 15 秒免唤醒回答窗（收到回答后自动重新落锁）。
+        if VoiceTriggerChoice.mode == .wakeFollowUp || (isQuestion && VoiceTriggerChoice.mode == .wakeStrict) {
             let speakDur = SpeechChoice.aloud
                 ? min(18.0, DoubaoEcho.containsCJK(words) ? Double(words.count) * 0.28 : 0.45 * Double(Self.words(words).count))
                 : 0
-            wakeGate.openFollowUp(at: now, duration: VoiceTriggerChoice.followUpSeconds + speakDur + 1.0)
+            let windowSeconds = isQuestion ? max(15.0, VoiceTriggerChoice.followUpSeconds) : VoiceTriggerChoice.followUpSeconds
+            wakeGate.openFollowUp(at: now, duration: windowSeconds + speakDur + 1.0)
         }
         onAnswer?(String(words.prefix(2048)))
     }
@@ -1943,10 +1947,9 @@ import Foundation
         jumped: inout Bool,
         patience: inout Double,
         over: inout Bool,
-        blockedScrollCheck: ((String?) -> String?)? = nil,
-        onZoom: ((Double, Double, String) -> String?)? = nil
+        blockedScrollCheck: ((String?) -> String?)? = nil
     ) async -> Outcome {
-        let known = ["tap", "scroll", "type_text", "copy_text", "open_app", "open_url", "press", "drag", "long_press", "pinch", "wait", "zoom_in", "wait_for_owner", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
+        let known = ["tap", "scroll", "type_text", "copy_text", "open_app", "open_url", "press", "drag", "long_press", "pinch", "wait", "wait_for_owner", "reply", "confirm", "hang_up", "ignore"].contains(step.name)
         counters[known ? step.name : "other", default: 0] += 1
         let thoughtNote = PhoneMove.thought(from: step.arguments)
         func outcome(_ ok: Bool, _ note: String = "", detail: String = "", bucket: String? = nil, replyText: String? = nil, tap: CGPoint? = nil, tapTarget: String? = nil, dragLine: (x1: Double, y1: Double, x2: Double, y2: Double)? = nil, typed: String? = nil, opened: String? = nil, ownerDone: Bool = false) -> Outcome {
@@ -2019,14 +2022,6 @@ import Foundation
             let waitDetail = String(format: "等待加载 %.1fs", seconds)
             onStepNote?(stepLabel("等待加载"))
             patience = seconds; return outcome(true, detail: waitDetail)
-        case let .zoomIn(zx, zy, region):
-            let zxInt = Int((zx * 1000).rounded())
-            let zyInt = Int((zy * 1000).rounded())
-            let zoomDetail = "高清放大 \(zxInt),\(zyInt)"
-            onStepNote?(stepLabel(zoomDetail))
-            let extraNote = onZoom?(zx, zy, region)
-            let baseNote = "已在本地截取 (\(zxInt), \(zyInt)) 区域的原生高清放大特写，请查看下方特写图直接读取细小文字或核准坐标。"
-            return outcome(true, extraNote.map { "\(baseNote) \($0)" } ?? baseNote, detail: zoomDetail)
         case .tap(let x, let y):
             #if DEBUG
             timings.append("tap \(step.arguments)")
@@ -2436,10 +2431,10 @@ import Foundation
         unchangedCount: Int = 0,
         notebook: TaskNotebook?,
         goal: String = "",
+        memo: (text: String, updatedStep: Int)? = nil,
         warnings: [String] = [],
         missedTap: CGPoint? = nil,
         missedTarget: String? = nil,
-        zoomRequest: (x: Double, y: Double, region: String)? = nil,
         chinese: Bool = false
     ) async -> (message: [String: Any], rawImage: CGImage)? {
         guard let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) else { return nil }
@@ -2448,38 +2443,21 @@ import Foundation
             ScreenPatch.photo(image, tall: side, mark: missedTap)
         }).value else { return nil }
         var zoomAttachment: (label: String, jpeg: Data)? = nil
-        if chinese {
-            if let req = zoomRequest {
-                let frac = ScreenPatch.zoomFraction(for: req.region)
-                let normRect = ScreenPatch.planZoomRect(centerX: req.x, centerY: req.y, fraction: frac)
-                let highResPatch = capture.highResRegion(normalizedRect: normRect)
-                let crop = await Task.detached(priority: .userInitiated) { () -> ScreenPatch.ZoomCropResult? in
-                    if let highResPatch {
-                        return ScreenPatch.encodeZoomRegion(highResPatch, normalizedRect: normRect)
-                    }
-                    return ScreenPatch.zoomCrop(image, centerX: req.x, centerY: req.y, fraction: frac)
-                }.value
-                if let crop {
-                    let cx = Int((req.x * 1000).rounded()), cy = Int((req.y * 1000).rounded())
-                    let label = "【局部高清放大特写】中心 (\(cx), \(cy))，本图对应全屏横坐标 x: \(crop.minXPermille)~\(crop.maxXPermille)（蓝色竖中线 x=\(crop.midXPermille)）、纵坐标 y: \(crop.minYPermille)~\(crop.maxYPermille)（蓝色横中线 y=\(crop.midYPermille)）。可直接读取图中细小文字/金额；若需点击特写内控件，请换算为上述全屏 0~1000 坐标："
-                    zoomAttachment = (label, crop.data)
+        if chinese, let missedTap {
+            let frac = 0.26
+            let normRect = ScreenPatch.planZoomRect(centerX: missedTap.x, centerY: missedTap.y, fraction: frac)
+            let highResPatch = capture.highResRegion(normalizedRect: normRect)
+            let crop = await Task.detached(priority: .userInitiated) { () -> ScreenPatch.ZoomCropResult? in
+                if let highResPatch {
+                    return ScreenPatch.encodeZoomRegion(highResPatch, normalizedRect: normRect, missedTap: missedTap)
                 }
-            } else if let missedTap {
-                let frac = 0.26
-                let normRect = ScreenPatch.planZoomRect(centerX: missedTap.x, centerY: missedTap.y, fraction: frac)
-                let highResPatch = capture.highResRegion(normalizedRect: normRect)
-                let crop = await Task.detached(priority: .userInitiated) { () -> ScreenPatch.ZoomCropResult? in
-                    if let highResPatch {
-                        return ScreenPatch.encodeZoomRegion(highResPatch, normalizedRect: normRect, missedTap: missedTap)
-                    }
-                    return ScreenPatch.zoomCrop(image, centerX: missedTap.x, centerY: missedTap.y, fraction: frac, missedTap: missedTap)
-                }.value
-                if let crop {
-                    let mx = Int((missedTap.x * 1000).rounded()), my = Int((missedTap.y * 1000).rounded())
-                    let targetNote = missedTarget.map { "（原目标：\($0)）" } ?? ""
-                    let label = "【落点高清放大镜】上一步在 (\(mx), \(my))\(targetNote) 点击未生效（图中红圈处）。本特写对应全屏横坐标 x: \(crop.minXPermille)~\(crop.maxXPermille)（蓝色竖中线 x=\(crop.midXPermille)）、纵坐标 y: \(crop.minYPermille)~\(crop.maxYPermille)（蓝色横中线 y=\(crop.midYPermille)），请对比红圈与真实目标中心的偏移后精准修正："
-                    zoomAttachment = (label, crop.data)
-                }
+                return ScreenPatch.zoomCrop(image, centerX: missedTap.x, centerY: missedTap.y, fraction: frac, missedTap: missedTap)
+            }.value
+            if let crop {
+                let mx = Int((missedTap.x * 1000).rounded()), my = Int((missedTap.y * 1000).rounded())
+                let targetNote = missedTarget.map { "（原目标：\($0)）" } ?? ""
+                let label = "【落点高清放大镜】上一步在 (\(mx), \(my))\(targetNote) 点击未生效（图中红圈处）。本特写已直接标出全屏 0~1000 坐标网格线与顶边/左边刻度数字（横轴范围 \(crop.minXPermille)~\(crop.maxXPermille)，纵轴范围 \(crop.minYPermille)~\(crop.maxYPermille)），请直接读取真实目标中心对应的全屏坐标数字修正："
+                zoomAttachment = (label, crop.data)
             }
         }
         shown = (image, view, (Double(photo.width), Double(photo.height)))
@@ -2487,12 +2465,13 @@ import Foundation
         let unchanged = unchangedOverride ?? (step.map { changedAt < $0 } == true)
         let caption: String
         if chinese {
-            var lines = [String]()
-            let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-            let goalShort = trimmedGoal.count > 56 ? String(trimmedGoal.prefix(55)) + "…" : trimmedGoal
-            let goalSuffix = goalShort.isEmpty ? "" : " · 机主原始指令：\(goalShort)"
-            let bookPart = notebook.map { " · 已记入数据本 \($0.items.count) 条" } ?? ""
-            lines.append("【当前状态】已执行 \(stepCount) 步\(bookPart) · \(Self.runtimeClock())\(goalSuffix)")
+            var lines = PhoneMove.formatPinnedHeader(
+                goal: goal,
+                stepCount: stepCount,
+                clock: Self.runtimeClock(),
+                notebookCount: notebook?.items.count,
+                memo: memo
+            )
             if let notebook, !notebook.summary.isEmpty { lines.append(notebook.summary) }
             if let trailLine = PhoneMove.formatActionTrail(completedActions) {
                 lines.append(trailLine)

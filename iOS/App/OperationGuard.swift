@@ -62,8 +62,9 @@ struct OperationGuard: Sendable {
     let maxSteps: Int
     private(set) var unchangedCount = 0
     private(set) var consecutiveFailures = 0
-    /// 本轮一旦因折返、点偏、兜圈或重试触发轻度思考（low），即锁存保持至本轮结束（或长任务确认采集到新数据），避免多屏核验半途断电与 none↔low 反复切换破坏前缀 KV 缓存。
+    /// 守卫检测到折返、点偏、兜圈或重试时开启 2 步破局深度思考窗口；连续 2 步正常推进后自动回落至默认低延迟档位。
     private(set) var boostLatched = false
+    private(set) var boostRemainingSteps = 0
     private(set) var lastMissedTap: CGPoint? = nil
     private(set) var shouldCloseout = false
     private(set) var closeoutReason: String? = nil
@@ -142,11 +143,26 @@ struct OperationGuard: Sendable {
         var report = StepReport()
 
         func triggerBoost() {
+            boostRemainingSteps = 2
             boostLatched = true
             report.triggeredBoost = true
         }
 
+        func settleBoostWindow() {
+            if !report.triggeredBoost,
+               toolSucceeded,
+               screenChanged,
+               report.warnings.isEmpty,
+               !repeatedDeadSpotTap,
+               !report.revisitedViewport,
+               boostRemainingSteps > 0 {
+                boostRemainingSteps -= 1
+                boostLatched = boostRemainingSteps > 0
+            }
+        }
+
         if confirmedRecord {
+            boostRemainingSteps = 0
             boostLatched = false
             scrollReversals = 0
             lastScroll = nil
@@ -473,6 +489,7 @@ struct OperationGuard: Sendable {
         if exempt {
             if isRevisit { stateVisits[afterID] = max(1, visits - 1) }
             stateTrail = [afterID]
+            settleBoostWindow()
             return report
         }
 
@@ -537,11 +554,14 @@ struct OperationGuard: Sendable {
             }
         }
 
+        settleBoostWindow()
         return report
     }
 
     /// 用户中途温和插话补充新指引时，重置当前卡壳/红圈/回弹计数，给模型重新破局的空间。
     mutating func resetStuckForSteer() {
+        boostRemainingSteps = 0
+        boostLatched = false
         unchangedCount = 0
         consecutiveFailures = 0
         lastMissedTap = nil

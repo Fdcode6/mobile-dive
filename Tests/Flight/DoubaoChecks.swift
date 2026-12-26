@@ -218,9 +218,13 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("无需再点开大图")
             && cnPrompt.contains("wait_for_owner")
             && cnPrompt.contains("copy_text")
-            && cnPrompt.contains("zoom_in")
+            && cnPrompt.contains("memo")
+            && cnPrompt.contains("落点高清放大镜")
+            && cnPrompt.contains("只读")
             && cnPrompt.contains("直接执行到底无需二次确认")
             && !cnPrompt.contains("confirm")
+            && !cnPrompt.contains("zoom_in")
+            && !cnPrompt.contains("支付宝")
             && cnPrompt.count < 1900
             && !cnPrompt.contains("严禁")
             && !cnPrompt.contains("绝不")
@@ -238,23 +242,20 @@ enum RouterVault { static func read() -> String? { nil } }
         let scrollDesc = (cnTools.first { ($0["name"] as? String) == "scroll" })?["description"] as? String ?? ""
         precondition(scrollDesc.contains("在页面或列表内部翻动内容"), "scroll tool states clear positive scope")
         precondition(cnTools.first(where: { ($0["name"] as? String) == "confirm" }) == nil, "chinese doubao tools omit blocking confirm popup")
-        let zoomTool = cnTools.first { ($0["name"] as? String) == "zoom_in" }
-        let zoomParams = zoomTool?["parameters"] as? [String: Any]
-        let zoomReq = zoomParams?["required"] as? [String]
-        precondition(zoomTool != nil && zoomReq?.first == "thought", "chinese doubao tools expose zero-touch zoom_in with thought first")
+        precondition(cnTools.first(where: { ($0["name"] as? String) == "zoom_in" }) == nil, "active zoom_in tool is omitted so magnifying stays zero-turn passive on missed taps")
         let scrollTool = cnTools.first { ($0["name"] as? String) == "scroll" }
         let scrollParams = scrollTool?["parameters"] as? [String: Any]
         let scrollProps = scrollParams?["properties"] as? [String: Any]
         let scrollReq = scrollParams?["required"] as? [String]
-        precondition(scrollProps?["x"] != nil && scrollProps?["y"] != nil && scrollProps?["thought"] != nil, "scroll tool exposes x, y, and thought")
-        precondition(scrollReq?.first == "thought", "thought is first required field for chinese scroll")
+        precondition(scrollProps?["x"] != nil && scrollProps?["y"] != nil && scrollProps?["thought"] != nil && scrollProps?["memo"] != nil, "scroll tool exposes x, y, thought, and optional memo")
+        precondition(scrollReq?.first == "thought" && !(scrollReq?.contains("memo") ?? true), "thought is first required field while memo stays optional for zero-overhead simple steps")
         let replyTool = cnTools.first { ($0["name"] as? String) == "reply" }
         let replyReq = (replyTool?["parameters"] as? [String: Any])?["required"] as? [String]
         precondition(replyReq?.first == "thought", "thought is first required field for chinese reply")
         let enTools = PhoneMove.tools(pixels: false, chains: false, chinese: false)
         precondition(enTools.first(where: { ($0["name"] as? String) == "confirm" }) != nil, "english tools preserve upstream confirm schema")
         let enScrollProps = ((enTools.first { ($0["name"] as? String) == "scroll" })?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
-        precondition(enScrollProps?["thought"] == nil, "english tools keep original schema without thought")
+        precondition(enScrollProps?["thought"] == nil && enScrollProps?["memo"] == nil, "english tools keep original schema without thought or memo")
         precondition(PhoneMove.thought(from: #"{"thought":"当前在QQ邮箱列表，先点顶边一键回顶","x":180,"y":18}"#) == "当前在QQ邮箱列表，先点顶边一键回顶", "thought extracted cleanly")
         precondition(PhoneMove.thought(from: #"{"x":180,"y":18}"#) == nil, "missing thought handled gracefully")
         guard case .gestures(let leftPaneScroll) = PhoneMove.read("scroll", #"{"thought":"左栏下滑找条目","direction":"down","amount":"half","x":220,"y":500}"#) else {
@@ -317,17 +318,26 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
-        // 15. RouterSetup constant low thinking by default (zero KV-cache break, never escalates to high automatically) & manual thinking level mapping on DeepSeek V4.1 Flash
+        // 15. RouterSetup low thinking by default + stuck-recovery boostThinking (low -> high, 8000 max_tokens) & 2-step auto-return to low once unstuck
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
         precondition(
             calmOpts["reasoning_effort"] as? String == "low"
-                && boostedOpts["reasoning_effort"] as? String == "low"
+                && boostedOpts["reasoning_effort"] as? String == "high"
                 && (calmOpts["max_tokens"] as? Int ?? 0) >= 2400
-                && (boostedOpts["max_tokens"] as? Int ?? 0) >= 2400,
-            "default automatic mode keeps constant low thinking across normal and trouble steps without escalating to high"
+                && (boostedOpts["max_tokens"] as? Int ?? 0) == 8000,
+            "default automatic mode uses fast low thinking normally and escalates to high (8000 max_tokens) during stuck-recovery windows"
         )
+        var recoveryGuard = OperationGuard(maxSteps: 28)
+        recoveryGuard.observeInitialScreen(frameA)
+        _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.3, y: 0.3), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
+        _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.3, y: 0.3), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
+        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 2, "2 unchanged steps activate 2-step high-thinking recovery window")
+        _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.5, y: 0.5), toolSucceeded: true, screenChanged: true, afterOutline: frameB)
+        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 1, "1st clean unstuck step keeps high thinking to verify breakout")
+        _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.6, y: 0.6), toolSucceeded: true, screenChanged: true, afterOutline: frameC)
+        precondition(!recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 0, "2nd clean unstuck step drops back to fast low thinking")
         precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
         boostSetup.tuning.thinking = .minimal
         precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none", "minimal maps to none on DeepSeek V4.1 Flash")
@@ -2183,21 +2193,67 @@ enum RouterVault { static func read() -> String? { nil } }
             "2nd static long_press despite banner noise marks missedTap and warns immediately: \(lp2.warnings)"
         )
 
-        // 51. Active zoom_in + passive missedTap 2K high-res microscope + 2D motionDiffers + directional scroll-bottom lock
-        guard case let .zoomIn(zx1, zy1, zr1) = PhoneMove.read("zoom_in", #"{"thought":"放大看清聊天缩略图金额","x":270,"y":480}"#) else {
-            preconditionFailure("zoom_in default size parse failed")
-        }
-        precondition(abs(zx1 - 0.27) < 0.001 && abs(zy1 - 0.48) < 0.001 && zr1 == "medium", "zoom_in defaults to medium")
-        guard case let .zoomIn(_, _, zrSmall) = PhoneMove.read("zoom_in", #"{"thought":"看右上小叉号","x":753,"y":70,"size":"small"}"#) else {
-            preconditionFailure("zoom_in small size parse failed")
-        }
-        precondition(zrSmall == "small", "zoom_in parses explicit small size")
-        if case .refused = PhoneMove.read("zoom_in", #"{"thought":"越界","x":1500,"y":200}"#) {} else {
-            preconditionFailure("zoom_in must reject out-of-bounds coordinates")
+        // 51. Pinned memo scratchpad + untruncated full goal + clarifying-question strict-mode follow-up + passive missedTap 2K coordinate-grid microscope + 2D motionDiffers + directional scroll-bottom lock
+        if case .refused = PhoneMove.read("zoom_in", #"{"thought":"已移除主动放大","x":270,"y":480}"#) {} else {
+            preconditionFailure("removed zoom_in tool must return refused")
         }
 
+        precondition(
+            PhoneMove.memo(from: #"{"thought":"看到账单","memo":"  已查实账单 -129.49（今日13:26）；\n下一步去核对收款记录  ","x":500,"y":500}"#)
+                == "已查实账单 -129.49（今日13:26）； 下一步去核对收款记录",
+            "memo extracts and flattens multiline notes cleanly"
+        )
+        precondition(PhoneMove.memo(from: #"{"thought":"单步操作","memo":"   "}"#) == nil, "blank memo returns nil")
+        let overlongMemo = String(repeating: "记", count: 200)
+        let clippedMemo = PhoneMove.memo(from: #"{"thought":"长备注","memo":"\#(overlongMemo)"}"#) ?? ""
+        precondition(clippedMemo.count == 160 && clippedMemo.hasSuffix("…"), "overlong memo clips at 160 chars")
+
+        let longCrossAppGoal = "先去消息列表里看一下策略大师今天发来的两张截图具体是什么金额和时间，再去账单软件里查一下他今天有没有给我转过这笔钱，密码是852456"
+        let freshHeader = PhoneMove.formatPinnedHeader(
+            goal: longCrossAppGoal,
+            stepCount: 5,
+            clock: "2026-12-26 20:35 周六",
+            notebookCount: nil,
+            memo: (text: "图1账单 -129.49(13:26)，图2曲线截图；待去查收款记录", updatedStep: 4)
+        ).joined(separator: "\n")
+        precondition(
+            freshHeader.contains("【机主原始指令】\(longCrossAppGoal)")
+                && freshHeader.contains("密码是852456")
+                && freshHeader.contains("【随身记事栏（第4步更新）】图1账单 -129.49(13:26)"),
+            "formatPinnedHeader preserves full >56-char goal verbatim without truncation and pins fresh memo: \(freshHeader)"
+        )
+        let staleHeader = PhoneMove.formatPinnedHeader(
+            goal: longCrossAppGoal,
+            stepCount: 8,
+            clock: "2026-12-26 20:35 周六",
+            notebookCount: 2,
+            memo: (text: "图1账单 -129.49(13:26)", updatedStep: 4)
+        ).joined(separator: "\n")
+        precondition(
+            staleHeader.contains("已记入数据本 2 条")
+                && staleHeader.contains("第4步记录，若有新发现或阶段推进请传 memo 更新"),
+            "formatPinnedHeader adds staleness refresh hint when memo is >=3 steps old: \(staleHeader)"
+        )
+
+        precondition(PhoneMove.isClarifyingQuestion("列表里有两位同名联系人，请问要发给哪一位？"), "detects Chinese question mark")
+        precondition(PhoneMove.isClarifyingQuestion("「请问你要打开哪一个邮箱应用」"), "detects quoted 请问 clarifying prompt")
+        precondition(PhoneMove.isClarifyingQuestion("Which contact should I message?"), "detects English question mark")
+        precondition(!PhoneMove.isClarifyingQuestion("该日期范围内没有查到相关消息。"), "declarative '没有' report is never misclassified as question")
+        precondition(!PhoneMove.isClarifyingQuestion("已为你发送完成！"), "completion statement is not a question")
+        var clarifyGate = WakeWordGate()
+        // Simulate tell() opening 15s follow-up window on a clarifying question even in .wakeStrict mode:
+        clarifyGate.openFollowUp(at: 300, duration: 15)
+        precondition(
+            clarifyGate.routeFinal("第一个", mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 305) == .startCommand("第一个"),
+            "clarifying question window accepts direct wake-free answer in .wakeStrict mode"
+        )
+        precondition(
+            clarifyGate.routeFinal("顺便看看天气", mode: .wakeStrict, wakeWord: "小白", isWorking: false, now: 307) == .ignore,
+            ".wakeStrict immediately re-locks after consuming the single clarifying answer"
+        )
+
         // Synthesize asymmetric 1800x2600 2K test screen (top-right quadrant pure green, bottom-right pure blue)
-        // to verify top-left coordinate orientation, corner clamping, and compact JPEG output.
+        // to verify top-left coordinate orientation, corner clamping, global 0~1000 grid ticks, and compact JPEG output.
         let canvasW = 1800, canvasH = 2600
         if let simCtx = CGContext(
             data: nil,
@@ -2219,10 +2275,11 @@ enum RouterVault { static func read() -> String? { nil } }
             simCtx.fill(CGRect(x: 1500, y: 20, width: 280, height: 280))
             let full2K = simCtx.makeImage()!
 
-            let activeCrop = ScreenPatch.zoomCrop(full2K, centerX: 0.92, centerY: 0.06, fraction: ScreenPatch.zoomFraction(for: "small"))
-            precondition(activeCrop != nil, "active 2K zoomCrop succeeded")
-            if let crop = activeCrop {
+            let cornerCrop = ScreenPatch.zoomCrop(full2K, centerX: 0.92, centerY: 0.06, fraction: ScreenPatch.zoomFraction(for: "small"))
+            precondition(cornerCrop != nil, "corner 2K zoomCrop succeeded")
+            if let crop = cornerCrop {
                 precondition(crop.maxXPermille == 1000 && crop.minYPermille == 0, "corner zoom clamps cleanly inside [0, 1000]: \(crop)")
+                precondition(!crop.xTicksPermille.isEmpty && !crop.yTicksPermille.isEmpty, "coordinate grid ticks generated: \(crop.xTicksPermille), \(crop.yTicksPermille)")
                 precondition(crop.data.count > 1000 && crop.data.count < 140_000, "2K zoom JPEG stays compact (\(crop.data.count) bytes)")
                 // Decode JPEG and confirm top-right green patch was cropped (G >> B), NOT bottom-right blue!
                 if let src = CGImageSourceCreateWithData(crop.data as CFData, nil),
@@ -2238,7 +2295,13 @@ enum RouterVault { static func read() -> String? { nil } }
 
             let missPt = CGPoint(x: 0.753, y: 0.070)
             let passiveCrop = ScreenPatch.zoomCrop(full2K, centerX: missPt.x, centerY: missPt.y, fraction: 0.26, missedTap: missPt)
-            precondition(passiveCrop != nil && passiveCrop!.midXPermille == 753, "passive missedTap microscope centers on missed tap: \(String(describing: passiveCrop))")
+            precondition(
+                passiveCrop != nil
+                    && passiveCrop!.midXPermille == 753
+                    && passiveCrop!.xTicksPermille == [650, 700, 750, 800, 850]
+                    && passiveCrop!.yTicksPermille == [50, 100, 150, 200],
+                "passive missedTap microscope centers on missed tap with exact 50-permille global coordinate grid labels: \(String(describing: passiveCrop))"
+            )
         }
 
         // 2D row/column span motionDiffers: localized 4x5 (20-cell) corner GIF/spinner must NOT trigger motionDiffers,

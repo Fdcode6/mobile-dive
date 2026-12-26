@@ -177,11 +177,14 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 }
                 body["reasoning_effort"] = effort
             } else if boostThinking {
-                // 用户未手动锁死思考档位时，卡壳破局窗口临时从 none/minimal 抬升至 low
+                // 用户未手动锁死思考档位时，卡壳破局窗口临时升档（none/minimal -> low，low -> high/medium）以深度推理破局
                 let current = body["reasoning_effort"] as? String ?? (usesNoneScale ? "none" : "minimal")
                 if current == "none" || current == "minimal" {
                     body["reasoning_effort"] = "low"
                     body["max_tokens"] = max((body["max_tokens"] as? Int) ?? 1200, 2400)
+                } else if current == "low" {
+                    body["reasoning_effort"] = usesNoneScale ? "high" : "medium"
+                    body["max_tokens"] = 8000
                 }
             }
             for (key, value) in RouterTuning.object(hands.extra) ?? [:] where !["messages", "tools", "stream"].contains(key) {

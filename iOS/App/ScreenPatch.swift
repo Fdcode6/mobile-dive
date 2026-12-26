@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -236,8 +237,28 @@ enum ScreenPatch {
         let maxXPermille: Int
         let minYPermille: Int
         let maxYPermille: Int
+        let xTicksPermille: [Int]
+        let yTicksPermille: [Int]
         var midXPermille: Int { (minXPermille + maxXPermille) / 2 }
         var midYPermille: Int { (minYPermille + maxYPermille) / 2 }
+    }
+
+    /// 计算局部特写内可直接标绘的全屏 0~1000 整数网格线刻度（避开紧贴四边的 4% 窄边，保持清晰可读）。
+    static func gridTicksPermille(minPermille: Int, maxPermille: Int) -> [Int] {
+        let span = maxPermille - minPermille
+        guard span >= 60 else { return [] }
+        let step = span <= 320 ? 50 : 100
+        let margin = max(8, Int((Double(span) * 0.05).rounded()))
+        let first = ((minPermille + margin + step - 1) / step) * step
+        let last = maxPermille - margin
+        guard first <= last else { return [] }
+        var ticks = [Int]()
+        var value = first
+        while value <= last {
+            ticks.append(value)
+            value += step
+        }
+        return ticks
     }
 
     static func zoomFraction(for sizeName: String) -> Double {
@@ -320,8 +341,22 @@ enum ScreenPatch {
         context.interpolationQuality = .high
         context.draw(regionImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        // 绘制半透明中心十字刻度与四边 1/4、1/2、3/4 刻度短线，帮助模型直接对齐全局坐标。
-        drawZoomRuler(in: context, width: CGFloat(width), height: CGFloat(height))
+        let minXP = Int((normalizedRect.minX * 1000).rounded())
+        let maxXP = Int((normalizedRect.maxX * 1000).rounded())
+        let minYP = Int((normalizedRect.minY * 1000).rounded())
+        let maxYP = Int((normalizedRect.maxY * 1000).rounded())
+        let xTicks = gridTicksPermille(minPermille: minXP, maxPermille: maxXP)
+        let yTicks = gridTicksPermille(minPermille: minYP, maxPermille: maxYP)
+
+        // 直接在特写图上绘制全屏 0~1000 坐标网格线与高对比度数字标签，让模型零心算直读目标控件全局坐标。
+        drawZoomRuler(
+            in: context,
+            width: CGFloat(width),
+            height: CGFloat(height),
+            normalizedRect: normalizedRect,
+            xTicksPermille: xTicks,
+            yTicksPermille: yTicks
+        )
 
         if let missedTap {
             let localX = (missedTap.x - normalizedRect.minX) / normalizedRect.width
@@ -345,35 +380,91 @@ enum ScreenPatch {
             data: data as Data,
             width: width,
             height: height,
-            minXPermille: Int((normalizedRect.minX * 1000).rounded()),
-            maxXPermille: Int((normalizedRect.maxX * 1000).rounded()),
-            minYPermille: Int((normalizedRect.minY * 1000).rounded()),
-            maxYPermille: Int((normalizedRect.maxY * 1000).rounded())
+            minXPermille: minXP,
+            maxXPermille: maxXP,
+            minYPermille: minYP,
+            maxYPermille: maxYP,
+            xTicksPermille: xTicks,
+            yTicksPermille: yTicks
         )
     }
 
-    private static func drawZoomRuler(in context: CGContext, width: CGFloat, height: CGFloat) {
+    private static func drawZoomRuler(
+        in context: CGContext,
+        width: CGFloat,
+        height: CGFloat,
+        normalizedRect: CGRect,
+        xTicksPermille: [Int],
+        yTicksPermille: [Int]
+    ) {
         context.saveGState()
         context.setShouldAntialias(true)
-        context.setStrokeColor(red: 0.12, green: 0.55, blue: 1.0, alpha: 0.24)
-        context.setLineWidth(1.2)
-        context.move(to: CGPoint(x: width * 0.5, y: 0))
-        context.addLine(to: CGPoint(x: width * 0.5, y: height))
-        context.move(to: CGPoint(x: 0, y: height * 0.5))
-        context.addLine(to: CGPoint(x: width, y: height * 0.5))
-        context.strokePath()
 
-        let tick: CGFloat = max(6, min(width, height) * 0.028)
-        context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.85)
-        context.setLineWidth(2.4)
-        for frac: CGFloat in [0.25, 0.5, 0.75] {
-            let x = width * frac, y = height * frac
-            context.move(to: CGPoint(x: x, y: 0)); context.addLine(to: CGPoint(x: x, y: tick))
-            context.move(to: CGPoint(x: x, y: height - tick)); context.addLine(to: CGPoint(x: x, y: height))
-            context.move(to: CGPoint(x: 0, y: y)); context.addLine(to: CGPoint(x: tick, y: y))
-            context.move(to: CGPoint(x: width - tick, y: y)); context.addLine(to: CGPoint(x: width, y: y))
+        // 1. 全屏 0~1000 整数刻度网格细线
+        context.setStrokeColor(red: 0.10, green: 0.72, blue: 1.0, alpha: 0.24)
+        context.setLineWidth(1.1)
+        for tickP in xTicksPermille {
+            let normX = Double(tickP) / 1000.0
+            let fracX = CGFloat((normX - normalizedRect.minX) / normalizedRect.width)
+            guard (0.03...0.97).contains(fracX) else { continue }
+            let x = width * fracX
+            context.move(to: CGPoint(x: x, y: 0))
+            context.addLine(to: CGPoint(x: x, y: height))
+        }
+        for tickP in yTicksPermille {
+            let normY = Double(tickP) / 1000.0
+            let fracY = CGFloat((normY - normalizedRect.minY) / normalizedRect.height)
+            guard (0.03...0.97).contains(fracY) else { continue }
+            // CGContext 原点在左下角，顶部屏幕坐标需翻转 y
+            let y = height * (1.0 - fracY)
+            context.move(to: CGPoint(x: 0, y: y))
+            context.addLine(to: CGPoint(x: width, y: y))
         }
         context.strokePath()
+
+        // 2. 顶边 x 坐标胶囊数字与左边 y 坐标胶囊数字（深底白字，深浅色界面均清晰可读）
+        let fontSize = max(11, min(16, min(width, height) * 0.025))
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let textColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.98)
+
+        func drawCoordBadge(_ label: String, centerX: CGFloat, centerY: CGFloat) {
+            let attrs: CFDictionary = [
+                kCTFontAttributeName: font,
+                kCTForegroundColorAttributeName: textColor,
+            ] as CFDictionary
+            guard let attrStr = CFAttributedStringCreate(nil, label as CFString, attrs) else { return }
+            let line = CTLineCreateWithAttributedString(attrStr)
+            var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+            let textW = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            let textH = ascent + descent
+            let padX: CGFloat = 4.5, padY: CGFloat = 2.2
+            let pillW = textW + padX * 2
+            let pillH = textH + padY * 2
+            let clampedX = min(max(centerX, pillW * 0.5 + 2), width - pillW * 0.5 - 2)
+            let clampedY = min(max(centerY, pillH * 0.5 + 2), height - pillH * 0.5 - 2)
+            let pillRect = CGRect(x: clampedX - pillW * 0.5, y: clampedY - pillH * 0.5, width: pillW, height: pillH)
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+            context.setFillColor(red: 0.05, green: 0.08, blue: 0.14, alpha: 0.76)
+            context.addPath(pillPath)
+            context.fillPath()
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: pillRect.minX + padX, y: pillRect.minY + padY + descent)
+            CTLineDraw(line, context)
+        }
+
+        let topBadgeY = height - max(12, fontSize * 0.85)
+        for tickP in xTicksPermille {
+            let fracX = CGFloat(((Double(tickP) / 1000.0) - normalizedRect.minX) / normalizedRect.width)
+            guard (0.07...0.93).contains(fracX) else { continue }
+            drawCoordBadge("\(tickP)", centerX: width * fracX, centerY: topBadgeY)
+        }
+        let leftBadgeX = max(18, fontSize * 1.45)
+        for tickP in yTicksPermille {
+            let fracY = CGFloat(((Double(tickP) / 1000.0) - normalizedRect.minY) / normalizedRect.height)
+            guard (0.09...0.93).contains(fracY) else { continue }
+            drawCoordBadge("\(tickP)", centerX: leftBadgeX, centerY: height * (1.0 - fracY))
+        }
+
         context.restoreGState()
     }
 }
