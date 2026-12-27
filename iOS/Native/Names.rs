@@ -64,6 +64,12 @@ fn place(apps: &[Named], path: &str) -> Option<Place> {
     apps.iter().find(|app|!app.folder.is_empty() && plain(path).strip_prefix(plain(&app.folder).trim_end_matches('/')).is_some_and(|rest|rest.starts_with('/')))
         .map(|app|Place::App(app.id.clone()))
 }
+fn display_for_place(apps: &[Named], place: &Place) -> Option<String> {
+    match place {
+        Place::Home => Some("__HOME__".to_string()),
+        Place::App(id) => apps.iter().find(|a| a.id == *id).map(|a| a.display.clone()),
+    }
+}
 // Only an explicit lookup retries an unavailable read. A successful list,
 // including an empty one, is definitive. Leave time for activation inside
 // the 4.5 s navigation deadline. Never retry the activation itself.
@@ -189,4 +195,20 @@ pub unsafe extern "C" fn flight_bring_back(names:*mut FlightNames, device:*mut R
         Some(Place::App(id)) => CString::new(id).map_or(std::ptr::null_mut(),|id|unsafe{rr_device_activate(device,id.as_ptr())}),
         None => std::ptr::null_mut(),
     }
+}
+
+/// Human-readable display label of the foreground process `pid` (`"__HOME__"` when
+/// SpringBoard is frontmost), or null if unknown. Never returns bundle IDs or paths.
+/// Freed by the caller with `rr_string_free`.
+/// # Safety
+/// Both handles are live.
+#[no_mangle]
+pub unsafe extern "C" fn flight_foreground_label(names:*mut FlightNames, device:*mut RRDevice, pid:i32)->*mut c_char {
+    let (Some(list),Some(link))=(unsafe{names.as_ref()},unsafe{device.as_ref()}) else {return std::ptr::null_mut()};
+    let Some(path)=u32::try_from(pid).ok().and_then(|pid|program(link,pid)) else {return std::ptr::null_mut()};
+    let mut kept=list.0.lock().unwrap_or_else(|e|e.into_inner());
+    if kept.is_none() {*kept=fetch(link,2200).map(|apps|(Instant::now(),apps));}
+    let apps: &[Named] = kept.as_ref().map_or(&[], |(_, apps)| apps.as_slice());
+    let found=place(apps,&path).and_then(|p|display_for_place(apps,&p));
+    found.map(c_string).unwrap_or(std::ptr::null_mut())
 }

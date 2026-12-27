@@ -35,7 +35,8 @@ import Foundation
     var onError: ((FlightFault?) -> Void)?
     var onHangup: (() -> Void)?
     var onTrouble: ((String) -> Void)?
-    var onRefreshTouch: (() async -> Void)?
+    var onRefreshTouch: (() async -> Bool)?
+    var currentForegroundApp: (() async -> String?)?
 
     private var key = ""
     private var doubao: DoubaoConfig?
@@ -1297,6 +1298,8 @@ import Foundation
         var closeoutReason: String? = nil
         var boostConsumedTurn = -1
         var boostActive = false
+        var lastForegroundApp: String? = nil
+        var nextForegroundApp: String? = nil
 
         var missingFrames = 0
         while !run.budget.exhausted {
@@ -1360,6 +1363,7 @@ import Foundation
                 notebook: run.book,
                 goal: activeGoal,
                 memo: workingMemo,
+                foregroundAppOverride: restarts == 0 ? nextForegroundApp : nil,
                 warnings: pendingWarnings,
                 missedTap: pendingMissedTap,
                 chinese: chinese
@@ -1370,6 +1374,9 @@ import Foundation
                 continue
             }
             missingFrames = 0
+            nextForegroundApp = nil
+            let beforeForegroundApp = snap.foregroundApp ?? lastForegroundApp
+            if let fg = snap.foregroundApp { lastForegroundApp = fg }
             let pictureMessage = snap.message
             let beforeImage = snap.rawImage
             let beforeFolds = capture?.pose?.folds == true
@@ -1605,6 +1612,9 @@ import Foundation
             }
             if patience > 0 { await change(within: patience) }
             await follow()
+            let stepForegroundApp = chinese ? await currentForegroundApp?() : nil
+            nextForegroundApp = stepForegroundApp
+            if let fg = stepForegroundApp { lastForegroundApp = fg }
             actedAt = moved > 0 ? moved : nil
 
             // 先通过本地双尺度（全局去噪网格 + 点击落点局部像素）精确计算画面真实净变化，杜绝灵动岛读秒或角落微动骗过点偏检测
@@ -1675,9 +1685,14 @@ import Foundation
                 pendingWarnings = report.warnings
                 pendingMissedTap = report.missedTap
                 budgetExtended = run.budget.assess(materialProgress: confirmedRecord || report.newViewport)
-                if guardState.unchangedCount >= 2 || guardState.sameSpotStaticTaps >= 2 {
+                if guardState.shouldAttemptTouchRefresh(for: primary.step.name) {
                     counters["touch-refreshed", default: 0] += 1
-                    await onRefreshTouch?()
+                    if await onRefreshTouch?() == true {
+                        pendingWarnings = guardState.noteTouchChannelRefreshed(
+                            for: primary.step.name,
+                            existingWarnings: pendingWarnings
+                        )
+                    }
                 }
             } else {
                 pendingWarnings = []
@@ -1702,6 +1717,12 @@ import Foundation
                                 screenStatus = "当前已退回刚才浏览过的列表区间（未进入新内容区\(spanNote)）。"
                             } else if outcome.step.name == "scroll", let span = stepReport?.contiguousScrollSpan, span > 0 {
                                 screenStatus = "已稳步滑至新区域（与上一屏保留重叠衔接，本段连续 \(span) 步区间内无漏行）。"
+                            } else if outcome.step.name == "tap", let fg = stepForegroundApp {
+                                if fg != "iPhone 桌面/系统界面", (beforeForegroundApp == nil || beforeForegroundApp == fg) {
+                                    screenStatus = "已在「\(fg)」应用内打开新界面（系统内核确认当前前台进程仍为「\(fg)」，未跳出该应用）。"
+                                } else {
+                                    screenStatus = "页面已切换（系统内核确认当前前台：\(fg)）。"
+                                }
                             } else {
                                 screenStatus = "页面已切换或滚动到新区域。"
                             }
@@ -2037,12 +2058,6 @@ import Foundation
             let tapBase = String(format: "点击 %.0f,%.0f", x * 1000, y * 1000)
             let tapDetail = targetTag.isEmpty ? tapBase : "\(tapBase) [\(targetTag)]"
             onStepNote?(stepLabel(tapBase))
-            if let blocked = OperationGuard.systemOverlayBlockReason(
-                x: x, y: y, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
-            ) {
-                counters["overlay-blocked", default: 0] += 1
-                return outcome(false, blocked, detail: tapDetail)
-            }
             if let why = outdated(x, y, first: first) { counters["moved", default: 0] += 1; return outcome(false, why, detail: tapDetail) }
             if moved == 0 { moved = now }
             let tapPoint = CGPoint(x: x, y: y)
@@ -2052,19 +2067,11 @@ import Foundation
             finishedMoveAt = now
             return deliveredTap ? outcome(true, detail: tapDetail, bucket: tapBucket, tap: tapPoint, tapTarget: cleanTarget) : outcome(false, setup.provider == .doubao ? "点击未能送达屏幕。" : "The tap didn't arrive.", detail: tapDetail, bucket: tapBucket, tapTarget: cleanTarget)
         case .taps(let points):
-            let foldsFlag = capture?.pose?.folds == true
-            let picSize = shown?.size ?? (1000, 1000)
             let coordsPreview = points.prefix(6).map { String(format: "%.0f,%.0f", $0.x * 1000, $0.y * 1000) }.joined(separator: "→")
             let suffix = points.count > 6 ? "…" : ""
             let tapsDetail = "连点 \(points.count) 次 (\(coordsPreview)\(suffix))"
             onStepNote?(stepLabel("连点 \(points.count) 次"))
             for (index, point) in points.enumerated() {
-                if let blocked = OperationGuard.systemOverlayBlockReason(
-                    x: point.x, y: point.y, folds: foldsFlag, size: picSize
-                ) {
-                    counters["overlay-blocked", default: 0] += 1
-                    return outcome(false, index == 0 ? blocked : "仅完成了前 \(index) 次点击。" + blocked, detail: tapsDetail, bucket: "taps:chain")
-                }
                 let sameSpotTappedEarlier = index > 0 && points[..<index].contains {
                     hypot($0.x - point.x, $0.y - point.y) < 0.045
                 }
@@ -2165,12 +2172,6 @@ import Foundation
                     let lpBase = String(format: "长按 %.0f,%.0f (%.1fs)", lx * 1000, ly * 1000, lt)
                     actionDetail = targetTag.isEmpty ? lpBase : "\(lpBase) [\(targetTag)]"
                     onStepNote?(stepLabel(lpBase))
-                    if let blocked = OperationGuard.systemOverlayBlockReason(
-                        x: lx, y: ly, folds: capture?.pose?.folds == true, size: shown?.size ?? (1000, 1000)
-                    ) {
-                        counters["overlay-blocked", default: 0] += 1
-                        return outcome(false, blocked, detail: actionDetail)
-                    }
                     if let why = outdated(lx, ly, first: first) {
                         counters["moved", default: 0] += 1
                         return outcome(false, why, detail: actionDetail)
@@ -2439,15 +2440,22 @@ import Foundation
         notebook: TaskNotebook?,
         goal: String = "",
         memo: (text: String, updatedStep: Int)? = nil,
+        foregroundAppOverride: String? = nil,
         warnings: [String] = [],
         missedTap: CGPoint? = nil,
         chinese: Bool = false
-    ) async -> (message: [String: Any], rawImage: CGImage)? {
+    ) async -> (message: [String: Any], rawImage: CGImage, foregroundApp: String?)? {
         guard let capture, let image = capture.latestFrame, ScreenFrame.hasContrast(image) else { return nil }
         let view = view, side = setup.tuning.side ?? 1024
+        async let liveFG: String? = {
+            if let foregroundAppOverride { return foregroundAppOverride }
+            guard chinese else { return nil }
+            return await currentForegroundApp?()
+        }()
         guard let photo = await Task.detached(priority: .userInitiated, operation: {
             ScreenPatch.photo(image, tall: side, mark: missedTap)
         }).value else { return nil }
+        let resolvedFG = await liveFG
         shown = (image, view, (Double(photo.width), Double(photo.height)))
         counters["pictures", default: 0] += 1
         let unchanged = unchangedOverride ?? (step.map { changedAt < $0 } == true)
@@ -2458,7 +2466,8 @@ import Foundation
                 stepCount: stepCount,
                 clock: Self.runtimeClock(),
                 notebookCount: notebook?.items.count,
-                memo: memo
+                memo: memo,
+                foregroundApp: resolvedFG
             )
             if let notebook, !notebook.summary.isEmpty { lines.append(notebook.summary) }
             if let trailLine = PhoneMove.formatActionTrail(completedActions) {
@@ -2480,7 +2489,8 @@ import Foundation
                 photoWidth: photo.width,
                 photoHeight: photo.height,
                 folds: capture.pose?.folds == true,
-                pixels: hands.pixels
+                pixels: hands.pixels,
+                foregroundApp: resolvedFG
             )
             lines.append(!previousVisuals.isEmpty ? "【当前最新屏幕\(coordTag)】（所有操作坐标一律取自本图）：" : "当前屏幕\(coordTag)：")
             caption = lines.joined(separator: "\n")
@@ -2512,7 +2522,7 @@ import Foundation
                 ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + photo.data.base64EncodedString()]],
             ]
         }
-        return (["role": "user", "content": content], image)
+        return (["role": "user", "content": content], image, resolvedFG)
     }
 
     private static let clockFormatter: DateFormatter = {

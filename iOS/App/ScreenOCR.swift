@@ -79,7 +79,7 @@ enum ScreenOCR {
         }
     }
 
-    /// 对屏幕画面执行离线文字测距，返回左上角原点 `0~1000` 归一化中心坐标（自动拆分同行多标签、剔除灵动岛禁区）。
+    /// 对屏幕画面执行离线文字测距，返回左上角原点 `0~1000` 归一化中心坐标（自动拆分同行多标签并按目标词与落点邻域排序）。
     static func measureAnchors(
         in rawImage: CGImage,
         near missedTap: CGPoint?,
@@ -132,10 +132,6 @@ enum ScreenOCR {
             let gh = Double(localBox.height * roi.height)
             let topLeftY = 1.0 - gy
             guard gx >= 0.001, gx <= 0.999, topLeftY >= 0.001, topLeftY <= 0.999 else { return }
-            // 自动过滤系统灵动岛 / 录屏胶囊禁区，杜绝引导模型误触切走应用
-            if OperationGuard.systemOverlayBlockReason(x: gx, y: topLeftY, folds: folds, size: screenSize) != nil {
-                return
-            }
             let cx = min(999, max(1, Int((gx * 1000.0).rounded())))
             let cy = min(999, max(1, Int((topLeftY * 1000.0).rounded())))
             let w = max(1, Int((gw * 1000.0).rounded()))
@@ -275,9 +271,6 @@ enum ScreenOCR {
             let gh = Double(localBox.height * roi.height)
             let topLeftY = 1.0 - gy
             guard gx >= 0.001, gx <= 0.999, topLeftY >= 0.001, topLeftY <= 0.999 else { return }
-            if OperationGuard.systemOverlayBlockReason(x: gx, y: topLeftY, folds: folds, size: screenSize) != nil {
-                return
-            }
             let cx = min(999, max(1, Int((gx * 1000.0).rounded())))
             let cy = min(999, max(1, Int((topLeftY * 1000.0).rounded())))
             let w = max(1, Int((gw * 1000.0).rounded()))
@@ -366,9 +359,6 @@ enum ScreenOCR {
         }
 
         let snapped = CGPoint(x: Double(best.anchor.centerX) / 1000.0, y: Double(best.anchor.centerY) / 1000.0)
-        guard OperationGuard.systemOverlayBlockReason(x: snapped.x, y: snapped.y, folds: folds, size: screenSize) == nil else {
-            return nil
-        }
         guard hypot(snapped.x - estimated.x, snapped.y - estimated.y) >= 0.004 else {
             return nil
         }
@@ -424,9 +414,6 @@ enum ScreenOCR {
             let gx = Double(box.midX)
             let topLeftY = 1.0 - Double(box.midY)
             guard gx >= 0.001, gx <= 0.999, topLeftY >= 0.001, topLeftY <= 0.999 else { return }
-            if OperationGuard.systemOverlayBlockReason(x: gx, y: topLeftY, folds: folds, size: screenSize) != nil {
-                return
-            }
             let cx = min(999, max(1, Int((gx * 1000.0).rounded())))
             let cy = min(999, max(1, Int((topLeftY * 1000.0).rounded())))
             let w = max(1, Int((Double(box.width) * 1000.0).rounded()))
@@ -533,9 +520,6 @@ enum ScreenOCR {
                 }
             }
             let snapped = CGPoint(x: Double(best.anchor.centerX) / 1000.0, y: Double(best.anchor.centerY) / 1000.0)
-            guard OperationGuard.systemOverlayBlockReason(x: snapped.x, y: snapped.y, folds: folds, size: screenSize) == nil else {
-                continue
-            }
             let dx = Double(snapped.x - est.x)
             let dy = Double(snapped.y - est.y)
             directHits[idx] = DirectHit(snapped: snapped, label: best.anchor.text, dx: dx, dy: dy)
@@ -595,9 +579,6 @@ enum ScreenOCR {
                 if let shift = inferredShift, hypot(shift.dx, shift.dy) >= 0.006 {
                     let sx = min(max(Double(est.x) + shift.dx, 0.005), 0.995)
                     let sy = min(max(Double(est.y) + shift.dy, 0.005), 0.995)
-                    guard OperationGuard.systemOverlayBlockReason(x: sx, y: sy, folds: folds, size: screenSize) == nil else {
-                        continue
-                    }
                     outPoints[idx] = CGPoint(x: sx, y: sy)
                     calibrated += 1
                     let cx = Int((sx * 1000.0).rounded())
@@ -645,9 +626,6 @@ enum ScreenOCR {
             let gx = Double(box.midX)
             let topLeftY = 1.0 - Double(box.midY)
             guard gx >= 0.001, gx <= 0.999, topLeftY >= 0.001, topLeftY <= 0.999 else { return }
-            if OperationGuard.systemOverlayBlockReason(x: gx, y: topLeftY, folds: folds, size: screenSize) != nil {
-                return
-            }
             let cx = min(999, max(1, Int((gx * 1000.0).rounded())))
             let cy = min(999, max(1, Int((topLeftY * 1000.0).rounded())))
             let w = max(1, Int((Double(box.width) * 1000.0).rounded()))

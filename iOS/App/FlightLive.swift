@@ -892,9 +892,20 @@ import AVFAudio
         }
         if let router = service as? RouterCall {
             router.onRefreshTouch = { [weak self] in
-                guard let self, self.ticket == id, let driver = self.driver else { return }
+                guard let self, self.ticket == id, let driver = self.driver else { return false }
                 self.link?.mark("touch-refresh")
-                _ = await driver.refreshTouchChannel()
+                return await driver.refreshTouchChannel()
+            }
+            router.currentForegroundApp = { [weak self] in
+                guard let self, self.ticket == id, let driver = self.driver else { return nil }
+                var activePID = self.pid
+                if let front = await driver.current(budget: 350), front.valid, let top = front.pid, top > 0 {
+                    self.adopt(front, since: self.lastContext)
+                    activePID = top
+                }
+                guard activePID > 0 else { return nil }
+                if let cached = driver.cachedForegroundLabel(for: activePID) { return cached }
+                return await driver.resolveForegroundLabel(pid: activePID)
             }
         }
     }
@@ -994,6 +1005,12 @@ import AVFAudio
             self.speak(greeting)
         }
         Task { await self.desk.showControls(paused: false) }
+        if let driver {
+            Task { [weak self] in
+                guard let self, self.ticket == id, self.phase == .live else { return }
+                _ = await driver.refreshTouchChannel()
+            }
+        }
         link?.mark("live")
         audit("live")
         supervise(id)

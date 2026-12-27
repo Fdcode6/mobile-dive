@@ -243,6 +243,31 @@ final class FlightDriver:@unchecked Sendable {
             return TapReceipt.consume(rr_device_button(d,"home")){rr_string_free($0)} == .accepted ? .sent:.uncertain
         }
     }
+    private let pidNamesLock=NSLock()
+    private var pidDisplayNames=[Int32:String]()
+    func cachedForegroundLabel(for pid:Int32)->String? {
+        guard pid>0 else {return nil}
+        if pid==ProcessInfo.processInfo.processIdentifier {return "小白助手"}
+        return pidNamesLock.withLock {pidDisplayNames[pid]}
+    }
+    func resolveForegroundLabel(pid:Int32)async->String? {
+        guard pid>0 else {return nil}
+        if pid==ProcessInfo.processInfo.processIdentifier {return "小白助手"}
+        if let hit=pidNamesLock.withLock({pidDisplayNames[pid]}) {return hit}
+        return await run(on:labels) { [self] in
+            if let hit=pidNamesLock.withLock({pidDisplayNames[pid]}) {return hit}
+            guard !stopped,let device=link.device,
+                  let raw=flight_foreground_label(names.list,device,pid) else {return nil}
+            defer {rr_string_free(raw)}
+            guard let text=String(validatingCString:raw),!text.isEmpty,!stopped else {return nil}
+            let readable = (text == "__HOME__") ? "iPhone 桌面/系统界面" : text
+            pidNamesLock.withLock {
+                if pidDisplayNames.count > 128 {pidDisplayNames.removeAll(keepingCapacity:true)}
+                pidDisplayNames[pid]=readable
+            }
+            return readable
+        }
+    }
     /// Back to what was in front, known only by its process. The phone's own
     /// record says which app that is. Without an answer nothing moves.
     func bringBack(_ pid:Int32)async {

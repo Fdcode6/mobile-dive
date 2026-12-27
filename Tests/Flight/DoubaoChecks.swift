@@ -220,6 +220,8 @@ enum RouterVault { static func read() -> String? { nil } }
             && cnPrompt.contains("copy_text")
             && cnPrompt.contains("memo")
             && cnPrompt.contains("无单独")
+            && cnPrompt.contains("左右侧边的竖排图标栏")
+            && cnPrompt.contains("无需为找导航栏往下滑列表")
             && cnPrompt.contains("红圈已在目标控件上")
             && cnPrompt.contains("左上角无返回键")
             && cnPrompt.contains("只读")
@@ -227,6 +229,8 @@ enum RouterVault { static func read() -> String? { nil } }
             && !cnPrompt.contains("confirm")
             && !cnPrompt.contains("zoom_in")
             && !cnPrompt.contains("放大镜")
+            && !cnPrompt.contains("毛玻璃")
+            && !cnPrompt.contains("底端人像")
             && !cnPrompt.contains("支付宝")
             && cnPrompt.count < 1900
             && !cnPrompt.contains("严禁")
@@ -465,11 +469,11 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(perfMs < 600, "WakeWordMatcher too slow: \(perfMs)ms for 1000 scans")
         print(String(format: "WakeWordMatcher 1000x40-char scan: %.1f ms (%.3f ms/call)", perfMs, perfMs / 1000))
 
-        // 22. Dynamic Island tap guard on unfolded foldable & slab phones
-        precondition(OperationGuard.systemOverlayBlockReason(x: 0.90, y: 0.125, folds: true, size: (669, 951)) != nil, "blocks unfolded Duo Dynamic Island tap (900,125)")
-        precondition(OperationGuard.systemOverlayBlockReason(x: 0.42, y: 0.265, folds: true, size: (669, 951)) == nil, "allows normal QQ Mail tap (420,265)")
-        precondition(OperationGuard.systemOverlayBlockReason(x: 0.78, y: 0.125, folds: true, size: (669, 951)) == nil, "allows top-right inside app window (780,125)")
-        precondition(OperationGuard.systemOverlayBlockReason(x: 0.50, y: 0.03, folds: false, size: (466, 678)) != nil, "blocks slab top-center Dynamic Island")
+        // 22. Top-right controls across unfolded tall, unfolded wide, and slab orientations are never blocked by hardcoded overlay rectangles
+        guard case let .tap(txSearch, tySearch) = PhoneMove.read("tap", #"{"thought":"点右上搜索按钮","target":"搜索","x":950,"y":102}"#) else {
+            preconditionFailure("top-right search tap must parse cleanly")
+        }
+        precondition(abs(txSearch - 0.95) < 0.001 && abs(tySearch - 0.102) < 0.001, "top-right search tap coordinates preserved without magic-box rejection")
 
         // 23. OperationGuard in-place local updates (e.g., Calculator 8 consecutive digit taps) never false-alarm as revisit loop, & multi-tap chains parse cleanly
         var calcGuard = OperationGuard(maxSteps: 28)
@@ -1186,7 +1190,7 @@ enum RouterVault { static func read() -> String? { nil } }
         let historicalTurboCost = VolcPricing.calculateStepCost(modelID: "doubao-seed-2-2-turbo-261215", usage: sampleUsage, at: wedEvening)
         precondition(abs(historicalProCost.costRMB - 0.0372) < 1e-7 && abs(historicalTurboCost.costRMB - 0.0159) < 1e-7, "historical Doubao receipts retain accurate pricing")
 
-        // 32. ScreenOCR offline laser ranging (GPU-free, sub-word bounding boxes, Dynamic Island exclusion), wait_for_owner takeover, copy_text clipboard, and soft-keyboard occlusion guard
+        // 32. ScreenOCR offline laser ranging (GPU-free, sub-word bounding boxes, distant-noise filtering without magic-box censorship), wait_for_owner takeover, copy_text clipboard, and soft-keyboard occlusion guard
         precondition(!ScreenOCR.usesGPU, "ScreenOCR never binds Metal GPU for background safety")
         if let cs = CGColorSpace(name: CGColorSpace.sRGB),
            let ctx = CGContext(data: nil, width: 750, height: 1624, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
@@ -1206,9 +1210,7 @@ enum RouterVault { static func read() -> String? { nil } }
                 ctx.textPosition = CGPoint(x: px, y: py)
                 CTLineDraw(line, ctx)
             }
-            // Dynamic Island text at top center (500, 30) -> must be filtered out on slab
-            drawLabel("25:03", normX: 0.500, normTopY: 0.030)
-            // Small header buttons & horizontal multi-tab filter bar
+            // Small header buttons & horizontal multi-tab filter bar (including top-center / top-right controls)
             drawLabel("导出账单", normX: 0.850, normTopY: 0.085)
             drawLabel("统计", normX: 0.860, normTopY: 0.145)
             drawLabel("全部   转账   红包   群收款", normX: 0.500, normTopY: 0.215)
@@ -1221,7 +1223,7 @@ enum RouterVault { static func read() -> String? { nil } }
                     folds: false,
                     screenSize: (750, 1624)
                 )
-                precondition(!anchors.contains { $0.text.contains("25:03") }, "Dynamic Island text excluded from OCR anchors")
+                precondition(!anchors.contains { $0.text.contains("Telegram") }, "distant unrelated text (>420‰ away) excluded from missed-tap OCR anchors")
                 let isTransfer: (ScreenOCR.Anchor) -> Bool = { $0.text == "转账" || $0.text == "转帐" }
                 precondition(anchors.first.map(isTransfer) == true, "targetHint '转账' split out and ranked #1: \(anchors)")
                 if let transfer = anchors.first(where: isTransfer),
@@ -1529,8 +1531,8 @@ enum RouterVault { static func read() -> String? { nil } }
                 ctx.textPosition = CGPoint(x: px, y: py)
                 CTLineDraw(line, ctx)
             }
-            // Right-rail unfolded Dynamic Island timer (y <= 0.22) -> must never appear or snap
-            drawAt("25:03", normX: 0.906, normTopY: 0.185)
+            // Top-right app action button (e.g. unfolded tall search button at (950, 102)) -> must NOT be censored by hardcoded boxes
+            drawAt("搜索", normX: 0.950, normTopY: 0.102)
             // Target button "知道了" at (520, 610)
             drawAt("知道了", normX: 0.520, normTopY: 0.610)
             // Multi-tab row
@@ -1553,6 +1555,19 @@ enum RouterVault { static func read() -> String? { nil } }
                     precondition(abs(hit.snapped.x - 0.520) <= 0.020 && abs(hit.snapped.y - 0.610) <= 0.020, "snapTapPoint calibrates off-center tap to dead center: \(hit)")
                 } else {
                     preconditionFailure("expected snapTapPoint to snap '知道了按钮' near (465, 580)")
+                }
+
+                // Top-right button on unfolded screen (950, 102) snaps cleanly without magic-box censorship
+                if let topRightHit = ScreenOCR.snapTapPoint(
+                    in: snapImg,
+                    estimated: CGPoint(x: 0.925, y: 0.115),
+                    target: "搜索",
+                    folds: true,
+                    screenSize: (1080, 1536)
+                ) {
+                    precondition(abs(topRightHit.snapped.x - 0.950) <= 0.020 && abs(topRightHit.snapped.y - 0.102) <= 0.020, "top-right button snaps without magic-box censorship: \(topRightHit)")
+                } else {
+                    preconditionFailure("expected top-right '搜索' button on unfolded screen to snap cleanly")
                 }
 
                 // Multi-tab subword snap: off-center tap near "未读" snaps to "未读" subword center
@@ -1597,9 +1612,9 @@ enum RouterVault { static func read() -> String? { nil } }
                 )
                 precondition(twinSnap == nil, "ambiguous twin buttons skip auto-snap safely")
 
-                // Active read_screen_text preserves full long tracking number and filters unfolded Dynamic Island
+                // Active read_screen_text preserves full long tracking number and top-right controls
                 let fullRead = ScreenOCR.readScreenText(in: snapImg, query: nil, folds: true, screenSize: (1080, 1536))
-                precondition(fullRead.contains("SF1638291047281") && !fullRead.contains("25:03"), "readScreenText preserves long tracking number & filters Dynamic Island: \(fullRead)")
+                precondition(fullRead.contains("SF1638291047281") && fullRead.contains("搜索"), "readScreenText preserves long tracking number & top-right control: \(fullRead)")
                 let queriedRead = ScreenOCR.readScreenText(in: snapImg, query: "SF1638", folds: true, screenSize: (1080, 1536))
                 precondition(queriedRead.contains("匹配「SF1638」") && queriedRead.contains("SF1638291047281"), "readScreenText query filters matching lines: \(queriedRead)")
             }
@@ -2275,6 +2290,45 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(
             secondMiss.warnings.contains(where: { $0.contains("不要再继续点同一行") && $0.contains("顶部搜索框") }),
             "2nd unchanged tap stops poking the same row and directs model to top search box: \(secondMiss.warnings)"
+        )
+
+        // Touch-channel hot-refresh coordination: strips false dead-spot ban once so healed channel can click target,
+        // yet escalates normally on the very next miss if the spot truly is a non-clickable UI element.
+        var healGuard = OperationGuard(maxSteps: 28)
+        let bgMovingA = [UInt8](repeating: 70, count: 48 * 96)
+        var bgMovingB = bgMovingA
+        for i in 0..<40 { bgMovingB[i] = 180 }
+        var bgMovingC = bgMovingA
+        for i in 40..<80 { bgMovingC[i] = 180 }
+        healGuard.observeInitialScreen(bgMovingA)
+        _ = healGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.903, y: 0.918), tapSiteStatic: true, toolSucceeded: true, screenChanged: true, afterOutline: bgMovingB)
+        precondition(!healGuard.shouldAttemptTouchRefresh(for: "tap"), "single missed tap does not trigger touch refresh")
+        let preRefreshReport = healGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.905, y: 0.937), tapSiteStatic: true, toolSucceeded: true, screenChanged: true, afterOutline: bgMovingC)
+        precondition(healGuard.shouldAttemptTouchRefresh(for: "tap"), "2nd static tap arms touch refresh")
+        let healedWarnings = healGuard.noteTouchChannelRefreshed(for: "tap", existingWarnings: preRefreshReport.warnings)
+        precondition(
+            !healedWarnings.contains(where: { $0.contains("不要再重复点击该位置") })
+                && healedWarnings.contains(where: { $0.contains("重连并校准底层触控通道") }),
+            "touch refresh replaces false dead-spot ban with retry-allowed guidance: \(healedWarnings)"
+        )
+        precondition(!healGuard.shouldAttemptTouchRefresh(for: "tap"), "disarmed until a real touch succeeds")
+        let genuineDeadSpot = healGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.905, y: 0.937), tapSiteStatic: true, toolSucceeded: true, screenChanged: true, afterOutline: bgMovingA)
+        precondition(
+            !healGuard.shouldAttemptTouchRefresh(for: "tap")
+                && genuineDeadSpot.warnings.contains(where: { $0.contains("不要再重复点击该位置") }),
+            "if post-refresh verification tap still fails, normal dead-spot ban fires immediately without looping"
+        )
+
+        // Kernel foreground app header & coordinate tag (replaces brittle visual prompt patches with live OS PID identity)
+        let fgHeader = PhoneMove.formatPinnedHeader(goal: "查找联系人消息", stepCount: 2, clock: "2026-12-27 14:00", foregroundApp: "地图")
+        precondition(
+            fgHeader.contains(where: { $0.contains("【当前前台】地图") && $0.contains("iOS 内核实测当前进程") }),
+            "pinned header carries live kernel foreground app identity: \(fgHeader)"
+        )
+        let fgCoordTag = PhoneMove.canvasCoordinateTag(photoWidth: 704, photoHeight: 1024, folds: true, pixels: false, foregroundApp: "地图")
+        precondition(
+            fgCoordTag == "（折叠宽屏竖屏，前台：地图，直接按本图左上(0,0)至右下(1000,1000)比例取坐标，无需像素换算）",
+            "canvasCoordinateTag embeds live foreground app label cleanly: \(fgCoordTag)"
         )
 
         // 2D row/column span motionDiffers: localized 4x5 (20-cell) corner GIF/spinner must NOT trigger motionDiffers,

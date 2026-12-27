@@ -61,6 +61,8 @@ mod tests {
         assert_eq!(place(&apps,"/var/containers/Bundle/Application/A1/Tides.app/PlugIns/Share.appex/Share"),app("a.tides"));
         assert_eq!(place(&apps,"/private/Applications/Maps.app/Maps"),app("a.maps"));
         assert_eq!(place(&apps,"/System/Library/CoreServices/SpringBoard.app/SpringBoard"),Some(Place::Home));
+        assert_eq!(display_for_place(&apps,&Place::Home).as_deref(),Some("__HOME__"));
+        assert_eq!(display_for_place(&apps,&Place::App("a.tides".into())).as_deref(),Some("Tides"));
         for other in ["/private/var/containers/Bundle/Application/A1/Tides.app2/X","/usr/libexec/backboardd",""] {assert_eq!(place(&apps,other),None);}
     }
     #[test] fn missing_and_malformed_rows(){

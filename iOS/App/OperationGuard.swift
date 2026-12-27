@@ -93,6 +93,8 @@ struct OperationGuard: Sendable {
     private(set) var sameSpotStaticTaps = 0
     private var lastStaticTapPoint: CGPoint? = nil
     private var multiTapChainCount = 0
+    private(set) var touchRefreshRecoveries = 0
+    private(set) var touchRefreshArmed = true
     private struct BlockedScrollBoundary: Sendable {
         let bucket: String
         let outline: [UInt8]
@@ -243,10 +245,14 @@ struct OperationGuard: Sendable {
             } else {
                 sameSpotStaticTaps = 0
                 lastStaticTapPoint = nil
+                if touchRefreshRecoveries < 2 { touchRefreshArmed = true }
             }
         } else if toolSucceeded, screenChanged {
             sameSpotStaticTaps = 0
             lastStaticTapPoint = nil
+            if ["scroll", "drag", "pinch"].contains(actionName), touchRefreshRecoveries < 2 {
+                touchRefreshArmed = true
+            }
         }
 
         if isPointPress, toolSucceeded, (!screenChanged || repeatedDeadSpotTap), let tapPoint {
@@ -578,12 +584,37 @@ struct OperationGuard: Sendable {
         sameSpotStaticTaps = 0
         lastStaticTapPoint = nil
         multiTapChainCount = 0
+        touchRefreshRecoveries = 0
+        touchRefreshArmed = true
         consecutiveUnseenBacks = 0
         blockedScroll = nil
         excursion = nil
         explored.removeAll()
         shouldCloseout = false
         closeoutReason = nil
+    }
+
+    /// 连续 2 次触控手势无有效响应且当前允许尝试底层 `UniversalHidService` 热重连。
+    func shouldAttemptTouchRefresh(for actionName: String) -> Bool {
+        let isTouchGesture = ["tap", "long_press", "scroll", "drag", "pinch"].contains(actionName)
+        guard isTouchGesture, touchRefreshArmed, touchRefreshRecoveries < 2 else { return false }
+        return unchangedCount >= 2 || sameSpotStaticTaps >= 2
+    }
+
+    /// 底层触控通道热重连成功后调用：撤回把当前控件误判为“死区禁止再点”的警告，将连续计数回退 1 步，
+    /// 允许模型在刚修好的触控通道上对原控件正中心验证重试一次（若重试仍无变化则不再触发重连，立即按常规死区升级）。
+    mutating func noteTouchChannelRefreshed(for actionName: String, existingWarnings: [String]) -> [String] {
+        touchRefreshRecoveries += 1
+        touchRefreshArmed = false
+        if actionName == "tap" || actionName == "long_press" {
+            sameSpotStaticTaps = min(sameSpotStaticTaps, 1)
+        }
+        unchangedCount = min(unchangedCount, 1)
+        var kept = existingWarnings.filter {
+            !$0.contains("不要再重复点击该位置") && !$0.contains("不要再继续点同一行") && !$0.contains("连续")
+        }
+        kept.append("刚才连续触控未产生响应，系统已自动重连并校准底层触控通道：若红圈已在目标控件正中心，可直接在该控件正中心重试一次；若红圈偏在控件外则微调至正中心。")
+        return kept
     }
 
     /// 本步请求模型前调用：若已触发轻度思考锁存，保持返回 true（维持前缀 KV 缓存命中并保证跨多屏推理不断电）。
@@ -604,29 +635,6 @@ struct OperationGuard: Sendable {
             if diffCells >= 45 { return false }
         }
         return true
-    }
-
-    /// 检测坐标（0...1 归一化）是否落入系统灵动岛 / 录屏胶囊禁区（误点会切回小白助手导致死循环）。
-    /// 返回中文拦截说明；未落入禁区返回 nil。
-    static func systemOverlayBlockReason(x: Double, y: Double, folds: Bool, size: (Double, Double)) -> String? {
-        let landscape = size.0 > size.1
-        let hit: Bool
-        if folds {
-            if landscape {
-                // 折叠屏展开横屏：灵动岛在右上顶角
-                hit = x >= 0.84 && y <= 0.11
-            } else {
-                // 折叠屏展开竖屏：右侧系统栏上方黑色灵动岛 + 录屏红点胶囊
-                hit = x >= 0.85 && y <= 0.22
-            }
-        } else {
-            // 直板 / 外屏竖屏：顶部居中灵动岛胶囊
-            hit = !landscape && x >= 0.30 && x <= 0.70 && y <= 0.065
-        }
-        guard hit else { return nil }
-        let mx = Int((x * 1000).rounded())
-        let my = Int((y * 1000).rounded())
-        return "坐标 (\(mx), \(my)) 位于系统灵动岛/状态胶囊区域，点击会切离当前应用。若需回到列表顶部，请点击目标列表上方的应用顶边安全区（y≈18，避开灵动岛），或使用 scroll(direction=\"up\", amount=\"page\")。"
     }
 
     /// 根据手势几何轨迹或点击区域生成通用分桶标识（不绑任何具体机型或 App，纯几何方位划分）。
