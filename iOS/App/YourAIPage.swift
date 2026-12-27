@@ -20,18 +20,41 @@ struct YourAIPage: View {
 private struct DoubaoSections: View {
     @Binding var setup: RouterSetup
 
+    private func note(for candidate: RouterModel) -> LocalizedStringKey {
+        if candidate.id.hasPrefix("doubao-seed-2-2-turbo") {
+            return "高准度可选 · 全天 ¥3/¥15（缓存 ¥0.15）· 平时 minimal 极速，遇阻自动升 low"
+        }
+        return "默认主力 · 闲时 ¥1/¥4（缓存 ¥0.02）/ 忙时 ¥2/¥8 · 默认 low，遇阻升 high"
+    }
+
     var body: some View {
         FlightSection(
             title: "视觉操控引擎",
-            footer: "全程锁定单核 DeepSeek V4.1 Flash，确保多步与多轮前缀缓存 100% 连续命中不断裂（闲时缓存仅 ¥0.02/百万）。思考深度自动变速：首帧看屏规划与遇阻破局时自动开启轻度思考，常规步零思考极速执行。",
+            footer: "单次任务全程锁定所选单核引擎，确保多步前缀缓存连续命中不断裂。默认采用高性价比 DeepSeek V4.1 Flash，复杂任务也可手动切换 Doubao-Seed 2.2 Turbo。",
             inset: 18
         ) {
-            FlightRow(
-                title: "DeepSeek V4.1 Flash (VLM)",
-                note: "闲时 ¥1/¥4（缓存 ¥0.02）· 忙时 ¥2/¥8（缓存 ¥0.04）· 单核自动变速",
-                icon: "sparkles",
-                hue: .lilac
-            )
+            ForEach(RouterModel.doubaoTested) { candidate in
+                let picked = setup.hands.id == candidate.id
+                Button {
+                    var next = setup
+                    next.hands = candidate
+                    setup = next
+                } label: {
+                    FlightRow(
+                        title: LocalizedStringKey(candidate.name),
+                        note: note(for: candidate),
+                        icon: candidate.id.hasPrefix("doubao-seed-2-2-turbo") ? "bolt.sparkles.fill" : "sparkles",
+                        hue: candidate.id.hasPrefix("doubao-seed-2-2-turbo") ? .sky : .lilac
+                    ) {
+                        if picked {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(FlightPalette.action)
+                        }
+                    }
+                }
+                .buttonStyle(RowButton())
+            }
         }
         FlightSection(title: "语音链路") {
             FlightRow(title: "语音识别", note: "豆包流式 ASR 2.0（免费额度内 ¥0）", icon: "ear.fill", hue: .rose)

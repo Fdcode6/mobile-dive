@@ -152,39 +152,75 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(PhoneMove.opening("在设置里，") == "设置")
         precondition(PhoneMove.farewell("挂断", heard: "挂断吧"))
 
-        // 10. Doubao RouterSetup request body (single-core DeepSeek V4.1 Flash VLM, dedicated isolated endpoint, 0-1000 coords, legacy config compatibility)
+        // 10. Doubao RouterSetup request body (DeepSeek V4.1 Flash default + Doubao-Seed 2.2 Turbo selectable, dedicated isolated endpoints, 0-1000 coords)
         precondition(
             RouterModel.doubaoTested.map(\.id) == [
                 "deepseek-v4-1-flash-261214",
+                "doubao-seed-2-2-turbo-261215",
             ],
-            "only DeepSeek V4.1 Flash remains as the unified single-core visual model"
+            "DeepSeek V4.1 Flash is index 0 default and Doubao-Seed 2.2 Turbo remains selectable at index 1"
         )
         let doubao = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "deepseek-v4-1-flash-261214", "all Doubao presets converge to DeepSeek V4.1 Flash")
+        precondition(doubao.provider == .doubao && !doubao.hands.pixels && doubao.hands.id == "deepseek-v4-1-flash-261214", "default balanced Doubao preset converges to DeepSeek V4.1 Flash")
         let defaultOpts = doubao.options(for: doubao.hands)
         precondition(defaultOpts["provider"] == nil && defaultOpts["usage"] == nil, "no openrouter fields")
-        precondition(defaultOpts["model"] as? String == "ep-20261224184304-b98kw" && defaultOpts["service_tier"] == nil && defaultOpts["reasoning_effort"] as? String == "low" && (defaultOpts["max_tokens"] as? Int ?? 0) >= 2400, "deepseek-v4-1-flash routes to dedicated endpoint with constant effort=low")
+        precondition(defaultOpts["model"] as? String == "ep-20261224184304-b98kw" && defaultOpts["service_tier"] == nil && defaultOpts["reasoning_effort"] as? String == "low" && (defaultOpts["max_tokens"] as? Int ?? 0) >= 2400, "deepseek-v4-1-flash routes to dedicated endpoint with default effort=low")
 
         let enc = try JSONEncoder().encode(doubao)
         let dec = try JSONDecoder().decode(RouterSetup.self, from: enc)
         precondition(dec == doubao && dec.provider == .doubao, "setup codable roundtrip")
 
-        // Legacy saved config containing obsolete fastTier / autoRoute / retired Doubao visual model keys still decodes cleanly without failing.
+        // Legacy saved config containing obsolete fastTier / autoRoute keys still decodes cleanly without failing.
         let legacyJSON = Data(#"{"vendor":"doubao","fastTier":true,"autoRoute":true,"ears":"elevenlabs/scribe-v3-live","eager":true,"instant":true,"hands":{"id":"doubao-seed-2-2-turbo-261215","name":"2.2 Turbo","maker":"火山方舟","pixels":false}}"#.utf8)
         let legacy = try JSONDecoder().decode(RouterSetup.self, from: legacyJSON)
         precondition(legacy.provider == .doubao, "legacy JSON with retired fastTier/autoRoute keys decodes safely")
 
-        // Verify all presets map to single-core DeepSeek V4.1 Flash & retired Doubao visual endpoints are removed
-        let carefulDS = RouterSetup.Preset.careful.doubaoModel
+        // Verify presets & dedicated endpoints for both DeepSeek V4.1 Flash and Doubao-Seed 2.2 Turbo
         let ds41 = RouterSetup.Preset.fastest.doubaoModel
+        let carefulTurbo = RouterSetup.Preset.careful.doubaoModel
+        let turboOpts = doubao.options(for: carefulTurbo)
         precondition(
-            carefulDS.id == "deepseek-v4-1-flash-261214"
-            && ds41.id == "deepseek-v4-1-flash-261214"
-            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-2-turbo-261215"] == nil
-            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-1-pro-260915"] == nil,
-            "retired Doubao visual models removed from active endpoints and presets"
+            ds41.id == "deepseek-v4-1-flash-261214"
+            && carefulTurbo.id == "doubao-seed-2-2-turbo-261215"
+            && RouterModel.doubaoDedicatedEndpoints["deepseek-v4-1-flash-261214"] == "ep-20261224184304-b98kw"
+            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-2-turbo-261215"] == "ep-20261224183837-kkwsf"
+            && RouterModel.doubaoDedicatedEndpoints["doubao-seed-2-1-pro-260915"] == nil
+            && turboOpts["model"] as? String == "ep-20261224183837-kkwsf"
+            && turboOpts["reasoning_effort"] as? String == "minimal"
+            && (turboOpts["max_tokens"] as? Int) == 1200,
+            "both active endpoints map cleanly with model-appropriate default reasoning tiers"
         )
-        precondition(RouterModel.doubaoTested.allSatisfy { !$0.pixels && $0.extra == nil }, "single-core model uses 0-1000 without hardcoded extra")
+        precondition(RouterModel.doubaoTested.allSatisfy { !$0.pixels && $0.extra == nil }, "Doubao models use 0-1000 without hardcoded extra")
+
+        // Verify legacy 2.2 Turbo flag resets back to DeepSeek default once while preserving subsequent manual 2.2 Turbo selection
+        do {
+            let prevSetupData = UserDefaults.standard.data(forKey: "doubao-setup")
+            let prevFlag = UserDefaults.standard.object(forKey: RouterSetup.legacy22TurboDefaultFlag)
+            defer {
+                if let prevSetupData {
+                    UserDefaults.standard.set(prevSetupData, forKey: "doubao-setup")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "doubao-setup")
+                }
+                if let prevFlag {
+                    UserDefaults.standard.set(prevFlag, forKey: RouterSetup.legacy22TurboDefaultFlag)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: RouterSetup.legacy22TurboDefaultFlag)
+                }
+                RouterSetup.resetDoubaoCacheForTesting()
+            }
+            let flaggedTurbo = RouterSetup(hands: carefulTurbo, provider: .doubao)
+            UserDefaults.standard.set(try JSONEncoder().encode(flaggedTurbo), forKey: "doubao-setup")
+            UserDefaults.standard.set(true, forKey: RouterSetup.legacy22TurboDefaultFlag)
+            RouterSetup.resetDoubaoCacheForTesting()
+            let revertedDefault = RouterSetup.doubaoSaved
+            precondition(revertedDefault.hands.id == "deepseek-v4-1-flash-261214" && !UserDefaults.standard.bool(forKey: RouterSetup.legacy22TurboDefaultFlag), "legacy 2.2 Turbo auto-default flag resets back to DeepSeek once")
+            var manualPick = revertedDefault
+            manualPick.hands = carefulTurbo
+            RouterSetup.doubaoSaved = manualPick
+            RouterSetup.resetDoubaoCacheForTesting()
+            precondition(RouterSetup.doubaoSaved.hands.id == "doubao-seed-2-2-turbo-261215", "manual 2.2 Turbo selection persists across subsequent launches")
+        }
 
         // 11. Real Chinese input via clipboard paste (`rr_device_paste`) in Doubao mode.
         // P1-2: submit=true MUST NOT bundle .enter in the same batch as .paste!
@@ -325,7 +361,7 @@ enum RouterVault { static func read() -> String? { nil } }
         precondition(UserMemory.formattedBlock("   ") == nil, "blank memory omitted")
         precondition(UserMemory.formattedBlock("常用邮箱是QQ邮箱")?.contains("用户偏好记忆") == true, "non-blank memory formatted")
 
-        // 15. RouterSetup low thinking by default + stuck-recovery boostThinking (low -> high, 8000 max_tokens) & 2-step auto-return to low once unstuck
+        // 15. RouterSetup thinking tiers: DeepSeek V4.1 Flash default (low -> high on stuck boost) & Doubao-Seed 2.2 Turbo selectable (minimal -> low on stuck boost)
         var boostSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
         let calmOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         let boostedOpts = boostSetup.options(for: boostSetup.hands, boostThinking: true)
@@ -334,24 +370,35 @@ enum RouterVault { static func read() -> String? { nil } }
                 && boostedOpts["reasoning_effort"] as? String == "high"
                 && (calmOpts["max_tokens"] as? Int ?? 0) >= 2400
                 && (boostedOpts["max_tokens"] as? Int ?? 0) == 8000,
-            "default automatic mode uses fast low thinking normally and escalates to high (8000 max_tokens) during stuck-recovery windows"
+            "DeepSeek V4.1 Flash default uses low normally and escalates to high (8000 max_tokens) during stuck-recovery windows"
+        )
+        let turboCalmOpts = boostSetup.options(for: carefulTurbo, boostThinking: false)
+        let turboBoostedOpts = boostSetup.options(for: carefulTurbo, boostThinking: true)
+        precondition(
+            turboCalmOpts["reasoning_effort"] as? String == "minimal"
+                && turboBoostedOpts["reasoning_effort"] as? String == "low"
+                && (turboCalmOpts["max_tokens"] as? Int) == 1200
+                && (turboBoostedOpts["max_tokens"] as? Int ?? 0) >= 2400,
+            "Doubao-Seed 2.2 Turbo uses minimal normally and escalates to low (2400 max_tokens) during stuck-recovery windows"
         )
         var recoveryGuard = OperationGuard(maxSteps: 28)
         recoveryGuard.observeInitialScreen(frameA)
         _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.3, y: 0.3), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
         _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.3, y: 0.3), toolSucceeded: true, screenChanged: false, afterOutline: frameA)
-        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 2, "2 unchanged steps activate 2-step high-thinking recovery window")
+        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 2, "2 unchanged steps activate 2-step thinking recovery window")
         _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.5, y: 0.5), toolSucceeded: true, screenChanged: true, afterOutline: frameB)
-        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 1, "1st clean unstuck step keeps high thinking to verify breakout")
+        precondition(recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 1, "1st clean unstuck step keeps boosted thinking to verify breakout")
         _ = recoveryGuard.recordStep(actionName: "tap", tapPoint: CGPoint(x: 0.6, y: 0.6), toolSucceeded: true, screenChanged: true, afterOutline: frameC)
-        precondition(!recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 0, "2nd clean unstuck step drops back to fast low thinking")
+        precondition(!recoveryGuard.consumeBoost() && recoveryGuard.boostRemainingSteps == 0, "2nd clean unstuck step drops back to calm thinking")
         precondition(boostSetup.doubaoThinkingTitle == "自动" && boostSetup.doubaoThinkingBadge == nil, "auto thinking labels")
         boostSetup.tuning.thinking = .minimal
+        precondition(boostSetup.options(for: carefulTurbo)["reasoning_effort"] as? String == "minimal", "Doubao-Seed 2.2 Turbo natively preserves minimal")
         precondition(boostSetup.options(for: ds41)["reasoning_effort"] as? String == "none", "minimal maps to none on DeepSeek V4.1 Flash")
         boostSetup.tuning.thinking = .low
         let lowOpts = boostSetup.options(for: boostSetup.hands, boostThinking: false)
         precondition(lowOpts["reasoning_effort"] as? String == "low" && (lowOpts["max_tokens"] as? Int ?? 0) >= 2400 && boostSetup.doubaoThinkingBadge == "轻度思考", "manual low thinking bumps max_tokens")
         boostSetup.tuning.thinking = .medium
+        precondition(boostSetup.options(for: carefulTurbo, boostThinking: false)["reasoning_effort"] as? String == "medium", "Doubao-Seed 2.2 Turbo natively preserves medium")
         let dsMedOpts = boostSetup.options(for: ds41, boostThinking: false)
         precondition(dsMedOpts["reasoning_effort"] as? String == "high" && (dsMedOpts["max_tokens"] as? Int ?? 0) == 8000, "deepseek-v4-1-flash maps medium -> high safely")
         boostSetup.tuning.thinking = .high
@@ -1126,14 +1173,14 @@ enum RouterVault { static func read() -> String? { nil } }
             preconditionFailure("use_keyboard=true falls back to hardware HID strokes")
         }
 
-        // 31. Single-core DeepSeek V4.1 Flash setup, VolcPricing peak/off-peak & cache savings, SSE usage capture, ChatHistory receipt & UsageLedgerStore
+        // 31. DeepSeek V4.1 Flash default setup, VolcPricing peak/off-peak & cache savings, SSE usage capture, ChatHistory receipt & UsageLedgerStore
         let autoSetup = RouterSetup(hands: RouterSetup.Preset.balanced.doubaoModel, provider: .doubao)
-        precondition(autoSetup.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "single-core model title")
+        precondition(autoSetup.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "default single-core model title")
         let streamOpts = autoSetup.options(for: autoSetup.hands)["stream_options"] as? [String: Any]
         precondition(streamOpts?["include_usage"] as? Bool == true, "stream_options.include_usage enabled for Doubao/Ark")
 
         let manualRoundtrip = try JSONDecoder().decode(RouterSetup.self, from: try JSONEncoder().encode(autoSetup))
-        precondition(manualRoundtrip.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "single-core model setup persists cleanly")
+        precondition(manualRoundtrip.doubaoModelTitle == "DeepSeek V4.1 Flash (VLM)", "default model setup persists cleanly")
 
         // Verify VolcPricing peak vs off-peak Beijing timestamps & cache savings
         let bjCal = VolcPricing.beijingCalendar
@@ -1185,7 +1232,15 @@ enum RouterVault { static func read() -> String? { nil } }
         let thuNow = bjCal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12, minute: 0))!
         precondition(ledger.yesterdaySummary(now: thuNow).turns == 1 && ledger.todaySummary(now: thuNow).turns == 0, "Beijing day bucketing")
         let reloadedLedger = UsageLedgerStore(persist: true, filename: ledgerFile, directory: directory)
-        precondition(reloadedLedger.lifetimeSummary.turns == 1 && reloadedLedger.sourceBreakdown().count == 2, "UsageLedgerStore persistence roundtrip shows single-core DeepSeek + TTS")
+        precondition(
+            reloadedLedger.lifetimeSummary.turns == 1
+                && reloadedLedger.sourceBreakdown().map(\.id) == [
+                    "deepseek-v4-1-flash-261214",
+                    "doubao-seed-2-2-turbo-261215",
+                    "vivi-tts-2.0",
+                ],
+            "UsageLedgerStore persistence roundtrip shows DeepSeek V4.1 Flash + Doubao-Seed 2.2 Turbo + TTS"
+        )
         let historicalProCost = VolcPricing.calculateStepCost(modelID: "doubao-seed-2-1-pro-260915", usage: sampleUsage, at: wedEvening)
         let historicalTurboCost = VolcPricing.calculateStepCost(modelID: "doubao-seed-2-2-turbo-261215", usage: sampleUsage, at: wedEvening)
         precondition(abs(historicalProCost.costRMB - 0.0372) < 1e-7 && abs(historicalTurboCost.costRMB - 0.0159) < 1e-7, "historical Doubao receipts retain accurate pricing")

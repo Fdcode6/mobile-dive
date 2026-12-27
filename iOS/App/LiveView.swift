@@ -66,7 +66,33 @@ struct LiveView: View {
         String(format: "%d:%02d", model.activeSeconds / 60, model.activeSeconds % 60)
     }
     private var shortModelTag: String {
-        "DeepSeek V4.1"
+        VolcPricing.shortModelName(doubao.hands.id)
+    }
+
+    private func selectQuickModel(_ chosen: RouterModel) {
+        softPulse += 1
+        if model.brain != .doubao { model.use(.doubao) }
+        var next = doubao
+        next.hands = chosen
+        RouterSetup.doubaoSaved = next
+        doubao = next
+    }
+
+    private func quickModelBadge(for candidate: RouterModel) -> (text: String, fill: Color)? {
+        if candidate.id.hasPrefix("deepseek-v4-1-flash") {
+            return ("默认省钱", FlightPalette.sea)
+        }
+        if candidate.id.hasPrefix("doubao-seed-2-2-turbo") {
+            return ("高准度可选", FlightPalette.quiet)
+        }
+        return nil
+    }
+
+    private func quickModelSubtitle(for candidate: RouterModel) -> String {
+        if candidate.id.hasPrefix("doubao-seed-2-2-turbo") {
+            return "字节原生手机 GUI 引擎 · 平时极速 ~1.8s、遇阻自动轻度思考（¥3/¥15，缓存 ¥0.15）"
+        }
+        return "日常省钱主力 · 默认轻度思考、遇阻深度思考（闲时 ¥1/¥4，缓存 ¥0.02）"
     }
 
     private func send() {
@@ -157,7 +183,7 @@ struct LiveView: View {
         }
         .sheet(isPresented: $showModelSheet) {
             quickModelSheet
-                .presentationDetents([.height(455), .large])
+                .presentationDetents([.height(545), .large])
                 .presentationDragIndicator(.visible)
         }
         .alert("管理历史对话（共 \(history.entries.count) 条）", isPresented: $confirmingClear) {
@@ -369,40 +395,56 @@ struct LiveView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("当前视觉引擎")
+                        Text("选择视觉引擎")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(FlightPalette.detail)
                             .padding(.horizontal, 4)
 
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text("DeepSeek V4.1 Flash (VLM)")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(FlightPalette.ink)
-                                    Text("单核满缓存")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(FlightPalette.sea, in: Capsule())
+                        VStack(spacing: 10) {
+                            ForEach(RouterModel.doubaoTested) { candidate in
+                                let picked = doubao.hands.id == candidate.id
+                                Button {
+                                    selectQuickModel(candidate)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(candidate.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(FlightPalette.ink)
+                                                if let badge = quickModelBadge(for: candidate) {
+                                                    Text(badge.text)
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1.5)
+                                                        .background(badge.fill, in: Capsule())
+                                                }
+                                            }
+                                            Text(quickModelSubtitle(for: candidate))
+                                                .font(.caption)
+                                                .foregroundStyle(FlightPalette.detail)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(picked ? FlightPalette.action : FlightPalette.quiet)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .fill(picked ? FlightPalette.actionSoft.opacity(0.45) : FlightPalette.card)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(picked ? FlightPalette.action.opacity(0.45) : FlightPalette.border.opacity(0.65), lineWidth: picked ? 1 : 0.75)
+                                    )
                                 }
-                                Text("全程不切模型 100% 保持缓存 · 首步看屏与遇阻自动开启轻度思考，常规步零思考极速（闲时 ¥1/¥4，缓存 ¥0.02）")
-                                    .font(.caption)
-                                    .foregroundStyle(FlightPalette.detail)
+                                .buttonStyle(.plain)
                             }
-                            Spacer(minLength: 8)
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(FlightPalette.action)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(FlightPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(FlightPalette.border.opacity(0.65), lineWidth: 0.75)
-                        )
                     }
 
                     Button {

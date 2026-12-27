@@ -127,9 +127,10 @@ struct RouterSetup: Codable, Equatable, Sendable {
     /// How many of the settings under Advanced its owner has changed.
     var changes: Int { tuning.changes + (eager ? 0 : 1) + (instant ? 0 : 1) }
 
-    /// DeepSeek V4.1 Flash 的 reasoning_effort 枚举为 none/low/high，不支持 minimal/medium。
+    /// DeepSeek V4.1 Flash 的 reasoning_effort 枚举为 none/low/high，不支持 minimal/medium；Doubao-Seed 2.2 Turbo 原生支持全部 5 档（none/minimal/low/medium/high）。
     static func usesNoneReasoningScale(_ modelID: String) -> Bool {
         modelID.hasPrefix("deepseek-v4-1-flash")
+            || modelID == RouterModel.doubaoDedicatedEndpoints["deepseek-v4-1-flash-261214"]
     }
 
     /// Everything in a request but its words, picture and tools.
@@ -221,8 +222,14 @@ struct RouterSetup: Codable, Equatable, Sendable {
 
     private static let slot = "router-setup"
     private static let doubaoSlot = "doubao-setup"
+    static let legacy22TurboDefaultFlag = "doubao-default-22turbo-v1"
     @MainActor private static var kept: Self?
     @MainActor private static var keptDoubao: Self?
+
+    @MainActor static func resetDoubaoCacheForTesting() {
+        keptDoubao = nil
+    }
+
     @MainActor static var saved: Self {
         get {
             if let kept { return kept }
@@ -243,11 +250,12 @@ struct RouterSetup: Codable, Equatable, Sendable {
     @MainActor static var doubaoSaved: Self {
         get {
             if let keptDoubao { return keptDoubao }
+            let hadLegacy22TurboDefault = UserDefaults.standard.bool(forKey: legacy22TurboDefaultFlag)
             var migrated = false
-            let read = UserDefaults.standard.data(forKey: doubaoSlot).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }.map { setup in
+            var read = UserDefaults.standard.data(forKey: doubaoSlot).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }.map { setup in
                 var setup = setup
                 setup.provider = .doubao
-                // 思考深度全程自动托管（平时零思考极速，卡壳自动升模型 + 临时开启轻度思考破局）
+                // 思考深度全程自动托管（DeepSeek 平时 low、遇阻升 high；2.2 Turbo 平时 minimal 极速、遇阻升 low）
                 if setup.tuning.thinking != nil {
                     var t = setup.tuning
                     t.thinking = nil
@@ -257,12 +265,19 @@ struct RouterSetup: Codable, Equatable, Sendable {
                 if let known = RouterModel.doubaoTested.first(where: { $0.id == setup.hands.id }) {
                     setup.hands = known
                 } else {
-                    // 已下线的旧版豆包视觉模型配置自动收敛到单核主力 DeepSeek V4.1 Flash
+                    // 已下线的旧版豆包视觉模型配置自动收敛到默认省钱主力 DeepSeek V4.1 Flash
                     setup.hands = Preset.balanced.doubaoModel
                     migrated = true
                 }
                 return setup
             } ?? Self(hands: Preset.balanced.doubaoModel, provider: .doubao)
+            if hadLegacy22TurboDefault {
+                UserDefaults.standard.removeObject(forKey: legacy22TurboDefaultFlag)
+                if read.hands.id != Preset.balanced.doubaoModel.id {
+                    read.hands = Preset.balanced.doubaoModel
+                    migrated = true
+                }
+            }
             if migrated {
                 UserDefaults.standard.set(try? JSONEncoder().encode(read), forKey: doubaoSlot)
             }
@@ -273,6 +288,7 @@ struct RouterSetup: Codable, Equatable, Sendable {
             var copy = newValue
             copy.provider = .doubao
             keptDoubao = copy
+            UserDefaults.standard.removeObject(forKey: legacy22TurboDefaultFlag)
             UserDefaults.standard.set(try? JSONEncoder().encode(copy), forKey: doubaoSlot)
         }
     }

@@ -448,6 +448,7 @@ struct TurnUsageReceipt: Codable, Identifiable, Equatable, Sendable {
     func sourceBreakdown() -> [SourceBreakdownItem] {
         let orderedModelIDs = [
             "deepseek-v4-1-flash-261214",
+            "doubao-seed-2-2-turbo-261215",
         ]
         var buckets = archivedModels
         for receipt in receipts {

@@ -23,15 +23,18 @@ extension RouterModel {
 
     /// 火山方舟专属隔离接入点映射（独立限流与账单隔离）。
     static let doubaoDedicatedEndpoints: [String: String] = [
+        "doubao-seed-2-2-turbo-261215": "ep-20261224183837-kkwsf",
         "deepseek-v4-1-flash-261214": "ep-20261224184304-b98kw",
     ]
 
     var doubaoDedicatedEndpoint: String? { Self.doubaoDedicatedEndpoints[id] }
 
-    /// 火山方舟单核视觉多模态主力模型（全程恒定 low 轻度思考、不切模型不切档，100% 保持前缀缓存不断裂；统一使用 0–1000 归一化坐标）。
+    /// 火山方舟可选单核视觉多模态主力引擎（单次任务全程锁定所选模型，100% 保持前缀缓存不断裂；统一使用 0–1000 归一化坐标）。
     static let doubaoTested = [
         RouterModel(id: "deepseek-v4-1-flash-261214", name: "DeepSeek V4.1 Flash (VLM)", maker: "火山方舟", pixels: false,
                     chains: true, reasoning: #"{"effort":"low"}"#, pace: 1.5, passed: nil, cents: 8),
+        RouterModel(id: "doubao-seed-2-2-turbo-261215", name: "Doubao-Seed 2.2 Turbo", maker: "火山方舟", pixels: false,
+                    chains: true, reasoning: #"{"effort":"minimal"}"#, pace: 1.8, passed: nil, cents: 20),
     ]
 }
 extension RouterSetup.Preset {
@@ -43,6 +46,9 @@ extension RouterSetup.Preset {
         }
     }
     var doubaoModel: RouterModel {
-        RouterModel.doubaoTested[0]
+        switch self {
+        case .fastest, .balanced: RouterModel.doubaoTested[0]
+        case .careful: RouterModel.doubaoTested[1]
+        }
     }
 }

@@ -50,7 +50,7 @@ struct HelpPage: View {
                 .buttonStyle(RowButton())
                 .accessibilityIdentifier("flight.shortcuts")
                 HelpTopic(title: "单核满缓存与实时账单", icon: "yensign.circle", hue: .lilac,
-                    words: "全程采用 DeepSeek V4.1 Flash 单核驱动，100% 保持多步前缀缓存不断裂（闲时缓存仅 ¥0.02/百万），并在首步看屏与遇阻时自动开启轻度思考。每轮气泡底部直接展示真实花费，点击可查看逐步计费小票。")
+                    words: "默认采用高性价比 DeepSeek V4.1 Flash 单核驱动（也可在顶部面板随时切换字节原生手机 GUI 引擎 Doubao-Seed 2.2 Turbo），单轮全程不切模型保持前缀缓存连续命中，遇阻自动开启思考破局。每轮气泡底部直接展示真实花费，点击可查看逐步计费小票。")
                 HelpTopic(title: "本地通道与蜂窝网络", icon: "lock.shield.fill", hue: .rose,
                     words: "操控期间本地通道会临时接管 VPN，结束后自动恢复。纯蜂窝数据下若首次建连受阻，开关一次飞行模式即可恢复。")
             }

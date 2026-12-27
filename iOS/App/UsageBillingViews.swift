@@ -290,7 +290,7 @@ struct UsageBillingPage: View {
 
             FlightSection(
                 title: "模型与语音费用构成",
-                footer: "单位：人民币（元）。DeepSeek V4.1 Flash 自动区分工作日高峰与晚间/周末闲时半价；Vivi 2.0 播报按 ¥0.0003/字计算（本地预置短语音与流式 ASR 均为 ¥0）。",
+                footer: "单位：人民币（元）。Doubao-Seed 2.2 Turbo 全天按 ¥3/¥15（缓存 ¥0.15）/百万计费；DeepSeek V4.1 Flash 自动区分工作日高峰与晚间/周末闲时半价；Vivi 2.0 播报按 ¥0.0003/字计算（本地预置短语音与流式 ASR 均为 ¥0）。",
                 inset: 18
             ) {
                 VStack(spacing: 0) {
